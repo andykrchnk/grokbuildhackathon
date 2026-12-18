@@ -19,7 +19,7 @@ export const DesignRecordZod = z.object({
 });
 export type DesignRecord = z.infer<typeof DesignRecordZod>;
 
-export const DesignCreateInputZod = z.object({ name: DesignNameZod });
+export const DesignCreateInputZod = z.object({ name: DesignNameZod.optional() });
 export type DesignCreateInput = z.input<typeof DesignCreateInputZod>;
 
 export const DesignIdInputZod = z.object({ designId: IdentifierZod });

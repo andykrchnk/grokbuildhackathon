@@ -4,8 +4,6 @@ import type { DesignRecord } from '@repo/types';
 
 import { createDesign, DesignError, getDesign, listDesigns } from '../api/designs.ts';
 
-import { checkDesignName } from './name.ts';
-
 export const designKeys = {
     all: ['designs'] as const,
     list: () => [...designKeys.all, 'list'] as const,
@@ -39,20 +37,12 @@ export function useDesign(designId: string | undefined) {
     });
 }
 
-/** Creates a design from a raw name; rejects blank or over-long names without a request. */
 export function useCreateDesign() {
 
     const client = useQueryClient();
 
     return useMutation({
-        mutationFn: async (name: string) => {
-
-            const check = checkDesignName(name);
-
-            if (!check.ok) throw new DesignError('invalid', check.message);
-
-            return createDesign({ name: check.name });
-        },
+        mutationFn: () => createDesign({}),
         retry: false,
         onSuccess: (design) => {
 

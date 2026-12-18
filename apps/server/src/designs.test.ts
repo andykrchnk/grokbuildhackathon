@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 
 import { DESIGN_NAME_MAX } from '@repo/types';
 
+import { $$designs } from './designs.ts';
 import { appRouter, createContext } from './index.ts';
 import { testBackends, type TestDatabase } from './test-db.ts';
 
@@ -50,6 +51,24 @@ for (const backend of testBackends()) {
             expect(first.experimentId).toBeUndefined();
             expect((await caller().design.list()).map((design) => design.id)).toEqual([second.id, first.id]);
             expect(await caller().design.get({ designId: first.id })).toEqual(first);
+        });
+
+        test('names blank projects once from their first request and preserves explicit titles', async () => {
+
+            const created = await caller().design.create({});
+
+            expect(created.name).toBe('Untitled project');
+
+            const reserve = (designId: string, requirements: string) => $$designs.reserveExperiment({ db: database.db, designId, experimentId: crypto.randomUUID(), requirements });
+
+            expect(await reserve(created.id, 'Please design a four-bar windshield wiper that sweeps 70 degrees.')).toBe(true);
+            expect(await reserve(created.id, 'Build a motor')).toBe(false);
+            expect((await caller().design.get({ designId: created.id })).name).toBe('Four-bar windshield wiper');
+
+            const custom = await caller().design.create({ name: 'Custom' });
+
+            await reserve(custom.id, 'Build a motor');
+            expect((await caller().design.get({ designId: custom.id })).name).toBe('Custom');
         });
 
         test('rejects blank and too-long names', async () => {

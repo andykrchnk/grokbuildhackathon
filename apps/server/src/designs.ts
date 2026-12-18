@@ -1,6 +1,6 @@
 import { TRPCError } from '@trpc/server';
 
-import { DesignRecordZod, type DesignRecord } from '@repo/types';
+import { DESIGN_NAME_MAX, DesignRecordZod, type DesignRecord } from '@repo/types';
 
 import type { Collection, Db } from 'mongodb';
 
@@ -9,6 +9,7 @@ import type { Collection, Db } from 'mongodb';
 export interface DesignDocument {
     id: string;
     name: string;
+    inferName?: boolean;
     experimentId?: string;
     /** Last message sequence number handed out; incremented atomically. */
     messageSeq: number;
@@ -64,11 +65,11 @@ function toRecord(document: DesignDocument): DesignRecord {
     });
 }
 
-async function create({ db, name }: { db: Db; name: string }): Promise<DesignRecord> {
+async function create({ db, name }: { db: Db; name?: string }): Promise<DesignRecord> {
 
     const now = new Date();
 
-    const document: DesignDocument = { id: crypto.randomUUID(), name, messageSeq: 0, createdAt: now, updatedAt: now };
+    const document: DesignDocument = { id: crypto.randomUUID(), name: name ?? 'Untitled project', inferName: name === undefined, messageSeq: 0, createdAt: now, updatedAt: now };
 
     await (await collection({ db })).insertOne({ ...document });
 
@@ -90,10 +91,47 @@ async function get({ db, designId }: { db: Db; designId: string }): Promise<Desi
     return document ? toRecord(document) : notFound();
 }
 
-/** Links an experiment ID only when the design has none yet; false when another link won. */
-async function reserveExperiment({ db, designId, experimentId }: { db: Db; designId: string; experimentId: string }) {
+// Use the first noun phrase so naming adds no model call to the critical path.
+function projectName(prompt: string) {
 
-    const result = await (await collection({ db })).updateOne({ id: designId, experimentId: { $exists: false } }, { $set: { experimentId, updatedAt: new Date() } });
+    const text = prompt.trim().replace(/\s+/gu, ' ');
+
+    const subject = text.replace(
+        /^(?:(?:please|can you|could you|i want|i need|i'd like|help me|let's)\s+)*(?:(?:design|build|create|generate|make|model|simulate|draw|construct|develop)\s+)?(?:me\s+)?(?:(?:a|an|the)\s+)?/iu,
+        '',
+    );
+
+    const phrase = subject.split(/(?:[.!?,;:\n](?:\s|$)|\s+(?:that|which|with|using|capable of|to|so that|and then)\s+)/iu)[0].trim() || text;
+
+    const words = phrase.split(' ').slice(0, 8).join(' ');
+
+    const title = words.charAt(0).toUpperCase() + words.slice(1);
+
+    return (
+        title
+            .slice(0, DESIGN_NAME_MAX)
+            .replace(/[\uD800-\uDBFF]$/, '')
+            .trimEnd() || 'Untitled project'
+    );
+}
+
+/** The first successful reservation owns the title, even when two prompts race. */
+async function reserveExperiment({ db, designId, experimentId, requirements }: { db: Db; designId: string; experimentId: string; requirements?: string }) {
+
+    const designs = await collection({ db });
+
+    const filter = { id: designId, experimentId: { $exists: false } };
+
+    const link = { experimentId, updatedAt: new Date() };
+
+    if (requirements) {
+
+        const named = await designs.updateOne({ ...filter, inferName: true }, { $set: { ...link, name: projectName(requirements) }, $unset: { inferName: '' } });
+
+        if (named.modifiedCount) return true;
+    }
+
+    const result = await designs.updateOne(filter, { $set: link });
 
     return result.modifiedCount === 1;
 }

@@ -1,16 +1,13 @@
-import { useState } from 'react';
 import { useNavigate, useSearch } from '@tanstack/react-router';
 import { ChevronsUpDown, LayoutGrid, Plus } from 'lucide-react';
 
-import { useDesign, useDesigns } from '@/entities/workspace';
+import { useDesign, useDesigns, useCreateDesign } from '@/entities/workspace';
 import { useConversation } from '@/features/send-prompt';
 import { useShape } from '@/shared/lib/shape-context';
 import { typeClass } from '@/shared/lib/size-context';
 import { cn } from '@/shared/lib/utils';
 import { DropdownContent, DropdownLabel, DropdownMenu, DropdownSeparator, DropdownTrigger } from '@/shared/ui/dropdown';
 import { MenuItem } from '@/shared/ui/menu-item';
-
-import { NewProjectDialog } from './NewProjectDialog';
 
 /** The open project's name in the project bar, as a switcher: every project, New project and All projects. */
 export function WorkspaceSwitcher() {
@@ -25,7 +22,7 @@ export function WorkspaceSwitcher() {
 
     const live = useConversation((state) => state.phase === 'submitted' || state.phase === 'streaming');
 
-    const [creating, setCreating] = useState(false);
+    const create = useCreateDesign();
 
     const list = designs.data ?? [];
 
@@ -72,7 +69,13 @@ export function WorkspaceSwitcher() {
                     ))}
                     {designs.isError && <MenuItem index={list.length} label="Try again" onSelect={() => void designs.refetch()} />}
                     <DropdownSeparator />
-                    <MenuItem index={list.length + (designs.isError ? 1 : 0)} icon={Plus} label="New project…" disabled={live} onSelect={() => setCreating(true)} />
+                    <MenuItem
+                        index={list.length + (designs.isError ? 1 : 0)}
+                        icon={Plus}
+                        label="Create project"
+                        disabled={live || create.isPending}
+                        onSelect={() => create.mutate(undefined, { onSuccess: (design) => open(design.id) })}
+                    />
                     <MenuItem
                         index={list.length + (designs.isError ? 2 : 1)}
                         icon={LayoutGrid}
@@ -82,7 +85,11 @@ export function WorkspaceSwitcher() {
                     />
                 </DropdownContent>
             </DropdownMenu>
-            <NewProjectDialog open={creating} onOpenChange={setCreating} onCreated={(design) => open(design.id)} />
+            {create.error && (
+                <p role="alert" className="absolute left-3 top-14 rounded-lg bg-panel px-3 py-2 text-caption">
+                    {create.error.message}
+                </p>
+            )}
         </>
     );
 }

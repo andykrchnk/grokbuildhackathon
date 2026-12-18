@@ -24,7 +24,8 @@ export interface HomeScreenProps {
     designs: DesignRecord[];
     status: 'loading' | 'error' | 'ready';
     onOpen: (designId: string) => void;
-    /** Opens the New project dialog, which the caller owns. */
+    creating?: boolean;
+    createError?: string;
     onCreate: () => void;
     onRetry: () => void;
 }
@@ -55,11 +56,11 @@ function byLastEdit(a: DesignRecord, b: DesignRecord) {
 }
 
 /**
- * Where the app opens: every project, newest edit first, and New project.
+ * Where the app opens: every project, newest edit first, and Create project.
  * Presentational: the caller supplies the designs and their load status, and
  * owns opening and creating.
  */
-export function HomeScreen({ designs, status, onOpen, onCreate, onRetry }: HomeScreenProps) {
+export function HomeScreen({ designs, status, onOpen, onCreate, onRetry, creating, createError }: HomeScreenProps) {
 
     const { dark, toggle } = useTheme();
 
@@ -147,14 +148,15 @@ export function HomeScreen({ designs, status, onOpen, onCreate, onRetry }: HomeS
                                 {status === 'loading' ? 'Loading…' : status === 'ready' && sorted.length > 0 ? `${count}, last edited first` : '\u00a0'}
                             </p>
                         </div>
-                        {/* The empty state carries its own New project; one is enough. */}
+                        {/* The empty state carries its own Create project; one is enough. */}
                         {!(status === 'ready' && sorted.length === 0) && (
-                            <Button leadingIcon={Plus} shortcut="N" className="shrink-0 pointer-coarse:[&_kbd]:hidden" aria-keyshortcuts="N" onClick={onCreate}>
-                                New project
+                            <Button loading={creating} leadingIcon={Plus} shortcut="N" className="shrink-0 pointer-coarse:[&_kbd]:hidden" aria-keyshortcuts="N" onClick={onCreate}>
+                                Create project
                             </Button>
                         )}
                     </div>
 
+                    {createError && <p role="alert">{createError}</p>}
                     {/* The title holds still; what loads fades in under it. */}
                     <div className="reveal-product flex flex-col gap-5">
                         {filterable && (

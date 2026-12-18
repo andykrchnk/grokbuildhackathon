@@ -1,8 +1,6 @@
-import { useState } from 'react';
 import { useNavigate } from '@tanstack/react-router';
 
-import { useDesigns } from '@/entities/workspace';
-import { NewProjectDialog } from '@/widgets/toolbar';
+import { useDesigns, useCreateDesign } from '@/entities/workspace';
 
 import { HomeScreen } from './HomeScreen';
 
@@ -13,16 +11,26 @@ export function HomePage() {
 
     const designs = useDesigns();
 
-    const [creating, setCreating] = useState(false);
+    const create = useCreateDesign();
 
     const open = (designId: string) => void navigate({ search: { design: designId } });
 
     const status = designs.data ? 'ready' : designs.isError ? 'error' : 'loading';
 
+    function start() {
+
+        if (!create.isPending) create.mutate(undefined, { onSuccess: (design) => open(design.id) });
+    }
+
     return (
-        <>
-            <HomeScreen designs={designs.data ?? []} status={status} onOpen={open} onCreate={() => setCreating(true)} onRetry={() => void designs.refetch()} />
-            <NewProjectDialog open={creating} onOpenChange={setCreating} onCreated={(design) => open(design.id)} />
-        </>
+        <HomeScreen
+            designs={designs.data ?? []}
+            status={status}
+            onOpen={open}
+            onCreate={start}
+            creating={create.isPending}
+            createError={create.error?.message}
+            onRetry={() => void designs.refetch()}
+        />
     );
 }

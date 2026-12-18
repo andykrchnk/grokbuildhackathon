@@ -180,7 +180,7 @@ const MOVES: Record<string, (index: number, last: number, columns: number) => nu
 };
 
 /**
- * Projects as cards, newest edit first, then a New project tile. One tab
+ * Projects as cards, newest edit first, then a Create project tile. One tab
  * stop: arrows move in two dimensions, Home and End jump, Enter opens. A
  * ring glides from card to card under the pointer and follows focus.
  */
@@ -284,7 +284,7 @@ export const ProjectGrid = forwardRef<ProjectGridHandle, { designs: DesignRecord
                             <Plus className="size-4" />
                         </span>
                         <span className="flex items-center gap-2">
-                            <span className={typeClass('subtitle')}>New project</span>
+                            <span className={typeClass('subtitle')}>Create project</span>
                             <KeyCap aria-hidden className="pointer-coarse:hidden">
                                 N
                             </KeyCap>

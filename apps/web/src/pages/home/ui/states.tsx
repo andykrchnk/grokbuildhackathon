@@ -95,7 +95,7 @@ export function ProjectsEmpty({ onCreate }: { onCreate: () => void }) {
                 </ol>
                 <div>
                     <Button leadingIcon={Plus} shortcut="N" aria-keyshortcuts="N" className="pointer-coarse:[&_kbd]:hidden" onClick={onCreate}>
-                        New project
+                        Create project
                     </Button>
                 </div>
             </section>
