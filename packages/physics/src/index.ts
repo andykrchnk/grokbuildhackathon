@@ -15,6 +15,9 @@ import {
     type Motor,
 } from '@repo/types';
 
+import { cylinder } from './cylinder.ts';
+import { drive, type Drive } from './motor.ts';
+
 export interface PhysicsRuntime {
     version: string;
 }
@@ -32,6 +35,14 @@ interface State {
     engine: R.World;
     bodies: Map<string, R.RigidBody>;
     step: number;
+    substeps: number;
+    drives: Map<string, Drive>;
+    torque: number;
+    work: number;
+    contacts: number;
+    contactPairs: Map<string, [string, string]>;
+    speed: number;
+    acceleration: number;
 }
 
 export interface PhysicsWorld {
@@ -66,6 +77,13 @@ function shape(collider: Collider, dynamic: boolean) {
 
     const points = collider.type === 'mesh' ? collider.mesh.vertices : collider.points;
 
+    if (dynamic && collider.type === 'mesh') {
+
+        const round = cylinder(points);
+
+        if (round) return round;
+    }
+
     const vertices = new Float32Array(points.flatMap(({ x, y, z }) => [x, y, z]));
 
     if (collider.type === 'mesh' && !dynamic) return R.ColliderDesc.trimesh(vertices, new Uint32Array(collider.mesh.triangles.flat()));
@@ -95,6 +113,7 @@ function createBody(world: PhysicsWorld, part: Part) {
     const body = engine.createRigidBody(desc.setTranslation(x, y, z).setRotation(rotation));
 
     for (const collider of part.colliders) engine.createCollider(shape(collider, dynamic).setDensity(part.material.density).setFriction(part.material.friction), body);
+    body.userData = part.id;
     bodies.set(part.id, body);
 }
 
@@ -125,8 +144,6 @@ function createJoint(world: PhysicsWorld, joint: Joint) {
 
     const { frameA: a, frameB: b } = joint;
 
-    if (joint.type === 'revolute' && joint.motor) throw new NotImplementedError('Torque-limited motor');
-
     if (joint.type !== 'fixed' && [a, b].some((frame) => Math.abs(frame.rotation.w) < 0.999999)) throw new NotImplementedError('Rotated moving joint frames');
 
     const data =
@@ -139,6 +156,8 @@ function createJoint(world: PhysicsWorld, joint: Joint) {
     const link = active(world).engine.createImpulseJoint(data, lookup(world, joint.partA), lookup(world, joint.partB), true);
 
     link.setContactsEnabled(false);
+
+    if (joint.type === 'revolute' && joint.motor) configureMotor(world, joint.id, joint.motor);
 }
 
 function createWorld(config: WorldConfig): PhysicsWorld {
@@ -147,7 +166,22 @@ function createWorld(config: WorldConfig): PhysicsWorld {
 
     const engine = new R.World(environment.gravity);
 
-    const world: PhysicsWorld = { config, [internal]: { engine, bodies: new Map<string, R.RigidBody>(), step: 0 } };
+    const world: PhysicsWorld = {
+        config,
+        [internal]: {
+            engine,
+            bodies: new Map<string, R.RigidBody>(),
+            step: 0,
+            substeps: 1,
+            drives: new Map(),
+            torque: 0,
+            work: 0,
+            contacts: 0,
+            contactPairs: new Map(),
+            speed: 0,
+            acceleration: 0,
+        },
+    };
 
     try {
 
@@ -180,14 +214,83 @@ function frame(world: PhysicsWorld): SimulationFrame {
 
     const state = active(world);
 
-    return { step: state.step, transforms: Object.fromEntries(Array.from(state.bodies.keys(), (id) => [id, getTransform(world, id)])), measurements: [] };
+    const transforms = Object.fromEntries(Array.from(state.bodies.keys(), (id) => [id, getTransform(world, id)]));
+
+    const measurements = [
+        { metric: 'motorTorque', value: state.torque, unit: 'N·m' },
+        { metric: 'motorWork', value: state.work, unit: 'J' },
+        { metric: 'contacts', value: state.contacts, unit: '1' },
+    ];
+
+    const tracked = world.config.config.trackPartId;
+
+    if (tracked) {
+
+        const body = lookup(world, tracked);
+
+        const omega = body.angvel();
+
+        measurements.push(
+            { metric: 'speed', value: state.speed, unit: 'm/s' },
+            { metric: 'acceleration', value: state.acceleration, unit: 'm/s²' },
+            { metric: 'angularSpeed', value: Math.hypot(omega.x, omega.y, omega.z), unit: 'rad/s' },
+        );
+    }
+
+    return { step: state.step, transforms, measurements };
 }
 
 function step(world: PhysicsWorld) {
 
     const state = active(world);
 
-    state.engine.step();
+    const { timeStep, trackPartId } = world.config.config;
+
+    state.torque = 0;
+
+    for (let i = 0; i < state.substeps; i++) {
+
+        for (const motor of state.drives.values()) {
+
+            const { work, torque } = drive(motor, timeStep / state.substeps);
+
+            state.work += work;
+            state.torque = Math.max(state.torque, torque);
+        }
+
+        state.engine.step();
+    }
+
+    if (trackPartId) {
+
+        const v = lookup(world, trackPartId).linvel();
+
+        const speed = Math.hypot(v.x, v.y, v.z);
+
+        state.acceleration = (speed - state.speed) / timeStep;
+        state.speed = speed;
+    }
+
+    state.contacts = 0;
+    state.engine.forEachCollider((collider) =>
+        state.engine.contactPairsWith(collider, (other) => {
+
+            if (collider.handle < other.handle)
+                state.engine.contactPair(collider, other, (manifold) => {
+
+                    if (!manifold.numSolverContacts()) return;
+                    state.contacts++;
+
+                    if (state.contactPairs.size >= 16) return;
+
+                    const a = collider.parent()?.userData;
+
+                    const b = other.parent()?.userData;
+
+                    if (typeof a === 'string' && typeof b === 'string') state.contactPairs.set(a + ':' + b, [a, b]);
+                });
+        }),
+    );
     state.step++;
 
     return frame(world);
@@ -197,11 +300,13 @@ function simulate(world: PhysicsWorld): SimulationResult {
 
     const { config } = world.config;
 
+    active(world).contactPairs.clear();
+
     const frames = [frame(world)];
 
     for (let i = 0; i < config.steps; i++) frames.push(step(world));
 
-    return { config, frames };
+    return { config, frames, contactPairs: Array.from(active(world).contactPairs.values()) };
 }
 
 function dispose(world: PhysicsWorld) {
@@ -220,7 +325,30 @@ function reset(world: PhysicsWorld) {
 
 function configureMotor(world: PhysicsWorld, jointId: string, motor: Motor): void {
 
-    throw new NotImplementedError('Torque-limited motor');
+    const joint = world.config.design.joints.find((item) => item.id === jointId);
+
+    if (joint?.type !== 'revolute') throw new Error('Motor requires a revolute joint');
+
+    const state = active(world);
+
+    // Refresh torque and contacts together. Repeated internal solver steps with
+    // a single motor impulse leave the wheel coasting between corrections.
+    const dt = world.config.config.timeStep;
+
+    if (dt > 1 / 8) throw new RangeError('Motor simulation requires a timestep of 1/8 s or smaller');
+
+    const a = lookup(world, joint.partA);
+
+    const b = lookup(world, joint.partB);
+
+    // Long arms on fixed drives amplify hinge error under changing loads.
+    const frequency = a.isFixed() || b.isFixed() ? 1920 : 480;
+
+    state.substeps = Math.max(state.substeps, Math.ceil(dt * frequency));
+    state.engine.timestep = dt / state.substeps;
+    state.engine.numSolverIterations = 1;
+    state.engine.numInternalPgsIterations = 24;
+    state.drives.set(jointId, { a, b, axis: joint.axis, motor, loadImpulse: 0 });
 }
 
 export const $$world = { initialize, create: createWorld, step, simulate, reset, dispose } as const;

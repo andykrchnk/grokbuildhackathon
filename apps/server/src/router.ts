@@ -2,7 +2,7 @@ import { initTRPC, TRPCError } from '@trpc/server';
 import { z } from 'zod';
 
 import { StalePreviewError, $$harness, $$experiment, $$artifact, type ExperimentStore } from '@repo/harness';
-import { IdentifierZod, ExperimentInputZod, ExperimentEventZod, NotImplementedError, type ExperimentEvent, type Artifact } from '@repo/types';
+import { IdentifierZod, ExperimentInputZod, ExperimentEventZod, NotImplementedError, type ExperimentEvent } from '@repo/types';
 
 import type { AgentAuth } from './agent-auth.ts';
 import type { createSessions } from './sessions.ts';
@@ -46,10 +46,15 @@ const session = experiment.extend({ sessionId: IdentifierZod });
 
 export const appRouter = t.router({
     experiment: {
-        create: procedure.input(ExperimentInputZod).mutation(({ ctx, input }) => $$experiment.create({ ...ctx.store, experimentId: crypto.randomUUID() }, input)),
+        create: procedure.input(ExperimentInputZod).mutation(({ ctx, input }) => $$experiment.create({ ...ctx.store, experimentId: crypto.randomUUID() }, $$harness.plan(input))),
         get: procedure.input(experiment).query(({ ctx, input }) => $$experiment.get({ ...ctx.store, ...input })),
         list: procedure.query(({ ctx }) => $$experiment.list(ctx.store)),
-        preview: procedure.input(experiment).query(({ ctx, input }) => $$experiment.preview({ ...ctx.store, ...input })),
+        preview: procedure
+            .input(experiment.extend({ iterationId: IdentifierZod.optional() }))
+            .query(({ ctx, input }) => $$experiment.preview({ ...ctx.store, ...input }, input.iterationId)),
+        replay: procedure
+            .input(experiment.extend({ iterationId: IdentifierZod }))
+            .query(({ ctx, input }) => $$experiment.replay({ ...ctx.store, experimentId: input.experimentId }, input.iterationId)),
         simulate: procedure
             .input(experiment.extend({ revision: z.uuid() }))
             .mutation(({ ctx, input }) =>
@@ -95,12 +100,14 @@ export const appRouter = t.router({
 
             return ctx.auth.login();
         }),
-        sendMessage: procedure.input(experiment.extend({ message: z.string().trim().min(1) })).mutation(({ ctx, input }) => {
+        sendMessage: procedure
+            .input(experiment.extend({ message: z.string().trim().min(1), autoEvaluate: z.boolean().optional(), visualReview: z.boolean().optional() }))
+            .mutation(({ ctx, input }) => {
 
-            if (!ctx.sessions) throw new NotImplementedError('Agent session creation');
+                if (!ctx.sessions) throw new NotImplementedError('Agent session creation');
 
-            return ctx.sessions.sendMessage(input.experimentId, input.message);
-        }),
+                return ctx.sessions.sendMessage(input.experimentId, input.message, input.visualReview, input.autoEvaluate);
+            }),
         cancel: procedure.input(session).mutation(({ ctx, input }) => {
 
             if (!ctx.sessions) throw new NotImplementedError('Agent cancellation');
@@ -128,10 +135,32 @@ export const appRouter = t.router({
         }),
     },
     viewport: {
-        submitScreenshot: procedure.input(experiment.extend({ requestId: IdentifierZod, artifactId: IdentifierZod })).mutation(async (): Promise<Artifact> => {
+        submitScreenshot: procedure
+            .input(
+                session.extend({
+                    requestId: z.uuid(),
+                    revision: z.int().positive(),
+                    png: z.string().max(2000000).base64().nullable(),
+                }),
+            )
+            .mutation(({ ctx, input }) => {
 
-            throw new NotImplementedError('Screenshot submission');
-        }),
+                const image = input.png === null ? null : Buffer.from(input.png, 'base64');
+
+                if (
+                    image &&
+                    (image.length < 45 ||
+                        image.subarray(0, 16).toString('hex') !== '89504e470d0a1a0a0000000d49484452' ||
+                        image.readUInt32BE(16) !== 1024 ||
+                        image.readUInt32BE(20) !== 512 ||
+                        image.subarray(-8).toString('hex') !== '49454e44ae426082')
+                )
+                    throw new TRPCError({ code: 'BAD_REQUEST', message: 'Expected a 1024 × 512 PNG' });
+
+                if (!ctx.sessions?.submitScreenshot(input, image)) throw new TRPCError({ code: 'CONFLICT', message: 'Screenshot request expired' });
+
+                return { accepted: true };
+            }),
     },
 });
 export type AppRouter = typeof appRouter;

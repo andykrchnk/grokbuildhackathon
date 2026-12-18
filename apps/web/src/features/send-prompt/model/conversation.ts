@@ -3,9 +3,10 @@ import { useNavigate, useSearch } from '@tanstack/react-router';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { create } from 'zustand';
 
-import { useAssembly } from '@/entities/assembly';
+import { revisionPreview } from '@/entities/simulation';
+import { useAssembly, renderReview } from '@/entities/assembly';
 
-import { ChatError, loadDraft, loadPreview, cancel, createExperiment, stream } from '../api/agent.ts';
+import { ChatError, submitScreenshot, loadDraft, loadPreview, cancel, createExperiment, stream } from '../api/agent.ts';
 
 import { noteEngineering, type DesignResult } from './results.ts';
 
@@ -78,11 +79,17 @@ async function sendPrompt({ text }: { text: string }) {
 
     let built = false;
 
+    let reviewing = false;
+
     let pending: AbortController | undefined;
 
     let showingDraft = false;
 
-    const saved = useAssembly.getState().model;
+    const saved = useAssembly.getState().latest;
+
+    if (saved !== useAssembly.getState().model) useAssembly.getState().display(saved);
+
+    const assessments = new Map<string, string>();
 
     try {
 
@@ -101,7 +108,7 @@ async function sendPrompt({ text }: { text: string }) {
         const message = [viewport, history && 'Recent conversation:\n' + history, saved || history ? 'Current user request: ' + text : text].filter(Boolean).join('\n');
 
         await stream(
-            { experimentId, message },
+            { experimentId, message, visualReview: true, autoEvaluate: true },
             (session) => update({ session, notice: saved ? 'Reviewing assembly…' : 'Reading request…' }),
             (event) => {
 
@@ -110,6 +117,44 @@ async function sendPrompt({ text }: { text: string }) {
                 if (result) update({ turns: withAssistant(useConversation.getState().turns, (turn) => ({ ...turn, result })) });
 
                 switch (event.type) {
+                    case 'agent.progress': {
+
+                        update({ notice: event.message });
+
+                        if (/^(Frozen checks|Unverified|Attempt limit|Test planning)/.test(event.message)) {
+
+                            reply += (reply ? '\n\n' : '') + event.message + '\n\n';
+                            update({ turns: withAssistant(useConversation.getState().turns, (turn) => ({ ...turn, text: reply })) });
+                        }
+
+                        if (event.iteration) {
+
+                            const { id } = event.iteration;
+
+                            assessments.set(id, event.message);
+                            reply += (reply ? '\n\n' : '') + '**' + event.message + '**\n\n';
+                            update({ turns: withAssistant(useConversation.getState().turns, (turn) => ({ ...turn, text: reply })) });
+                            pending?.abort();
+
+                            const request = new AbortController();
+
+                            pending = request;
+                            void revisionPreview(experimentId, id)
+                                .then((model) => {
+
+                                    if (request.signal.aborted) return;
+                                    showingDraft = true;
+                                    useAssembly.getState().display(model);
+                                })
+                                .catch(() => {
+
+                                    if (!request.signal.aborted) update({ notice: 'Could not open iteration.' });
+                                });
+                        }
+
+                        break;
+                    }
+
                     case 'agent.message':
                         if (!event.message) break;
 
@@ -155,7 +200,9 @@ async function sendPrompt({ text }: { text: string }) {
 
                         pending = request;
 
-                        const { sessionId, revision } = event;
+                        const { sessionId, revision, requestId } = event;
+
+                        if (requestId) reviewing = true;
 
                         void loadDraft({ experimentId, sessionId, revision }, request.signal)
                             .then((draft) => {
@@ -163,6 +210,16 @@ async function sendPrompt({ text }: { text: string }) {
                                 if (!draft || request.signal.aborted) return;
                                 showingDraft = true;
                                 useAssembly.getState().display(draft);
+
+                                if (requestId) {
+
+                                    afterTool = true;
+                                    update({ notice: 'Preparing visual review…' });
+
+                                    const png = renderReview(draft);
+
+                                    return submitScreenshot({ experimentId, sessionId, requestId, revision, png });
+                                }
 
                                 if (useConversation.getState().notice === 'Building 3D model…') update({ notice: 'Preview updated. Still designing…' });
                             })
@@ -195,9 +252,19 @@ async function sendPrompt({ text }: { text: string }) {
 
         pending?.abort();
 
+        if (reviewing && !built) {
+
+            useAssembly.getState().display(await loadPreview(experimentId));
+            showingDraft = false;
+
+            return experimentId;
+        }
+
         if (built) {
 
             const preview = await loadPreview(experimentId);
+
+            const assessment = assessments.get(preview.iterationId ?? '');
 
             useAssembly.getState().display(preview);
             showingDraft = false;
@@ -210,9 +277,9 @@ async function sendPrompt({ text }: { text: string }) {
                         command: { type: 'viewport.focus', partId: null },
                         ...turn.result,
                         revision: preview.revision,
-                        title: turn.result?.title ?? 'CAD',
+                        title: assessment ? 'Tested' : (turn.result?.title ?? 'CAD'),
                         name: preview.assembly.name,
-                        summary: preview.parts.map((part) => part.name).join(' · '),
+                        summary: assessment || preview.parts.map((part) => part.name).join(' · '),
                     },
                 })),
             });

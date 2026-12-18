@@ -67,7 +67,18 @@ function create({ executable, model, effort, loginHome, apiKey, timeoutMs = 300_
                     ...(model ? ['--model', model] : []),
                     ...(effort ? ['--reasoning-effort', effort] : []),
                     '--rules',
-                    instructions + ' Use the built-in write tool directly for edits. The only files are ' + join(cwd, 'design.ts') + ' and ' + join(cwd, 'assembly.json') + '.',
+                    request.role === 'planner' || request.role === 'repair'
+                        ? instructions
+                        : request.role === 'observer'
+                          ? instructions + ' Read ' + join(cwd, 'preview.png') + ' first.'
+                          : instructions +
+                            (request.visualReview
+                                ? ' First use Read on ' + join(cwd, 'preview.png') + ' to see the rendered design. Only edit '
+                                : ' Use the built-in write tool directly for edits. The only files are ') +
+                            join(cwd, 'design.ts') +
+                            ' and ' +
+                            join(cwd, 'assembly.json') +
+                            '.',
                     '--cwd',
                     cwd,
                     '--output-format',
@@ -75,13 +86,10 @@ function create({ executable, model, effort, loginHome, apiKey, timeoutMs = 300_
                     '--sandbox',
                     'strict',
                     '--tools',
-                    'Read,Write,Edit',
+                    request.role ? 'Read' : 'Read,Write,Edit',
                     '--disallowed-tools',
                     'search_tool,use_tool',
-                    '--allow',
-                    'Write',
-                    '--allow',
-                    'Edit',
+                    ...(request.role ? ['--deny', 'Write', '--deny', 'Edit'] : ['--allow', 'Write', '--allow', 'Edit']),
                     '--deny',
                     'Bash',
                     '--permission-mode',
@@ -122,7 +130,7 @@ function create({ executable, model, effort, loginHome, apiKey, timeoutMs = 300_
 
             controller.signal.addEventListener('abort', stop, { once: true });
 
-            const timeout = setTimeout(() => controller.abort(), timeoutMs);
+            const timeout = setTimeout(() => controller.abort(new DOMException('Grok timed out', 'TimeoutError')), timeoutMs);
 
             const calls = new Map<string, { callId: string; tool: string }>();
 
@@ -179,7 +187,11 @@ function create({ executable, model, effort, loginHome, apiKey, timeoutMs = 300_
                     }
                 }
 
-                if (!(await exited) || !complete || controller.signal.aborted) throw new Error('Grok session did not finish');
+                const success = await exited;
+
+                controller.signal.throwIfAborted();
+
+                if (!success || !complete) throw new Error('Grok session did not finish');
             } finally {
 
                 clearTimeout(timeout);

@@ -1,10 +1,11 @@
 import { useLayoutEffect } from 'react';
-import { useQuery } from '@tanstack/react-query';
-import { useSearch } from '@tanstack/react-router';
+import { useMutation, useQuery } from '@tanstack/react-query';
 import { Play, Pause, RotateCcw } from 'lucide-react';
 
+import { useConversation } from '@/features/send-prompt';
+import type { Iteration, Objective } from '@repo/types';
 import { useAssembly } from '@/entities/assembly';
-import { useSimulation, playback, simulate, StalePreviewError, speeds } from '@/entities/simulation';
+import { useSimulation, playback, history, replay, revisionPreview, simulate, StalePreviewError, speeds } from '@/entities/simulation';
 import { Tool } from '@/shared/components/tool';
 import { TooltipGroup } from '@/shared/ui/tooltip';
 import { Select, SelectTrigger, SelectItem, SelectContent } from '@/shared/ui/select';
@@ -14,18 +15,31 @@ export function SimulationTimeline() {
 
     const model = useAssembly((state) => state.model);
 
-    const { experiment } = useSearch({ from: '/' });
+    const experiment = useConversation((state) => state.experimentId);
+
+    const iteration = model?.iterationId;
+
+    const saved = useAssembly((state) => state.latest);
+
+    const iterations = useQuery({
+        queryKey: ['iterations', experiment, saved?.iterationId],
+        enabled: Boolean(experiment && iteration),
+        queryFn: ({ signal }) => history(experiment ?? '', signal),
+        retry: false,
+    });
 
     const revision = model?.revision;
 
     const loaded = useSimulation((state) => state.result);
 
-    const ready = !!(experiment && revision && model?.joints?.length && model.parts.some((part) => part.motion === 'dynamic'));
+    const ready = !!(experiment && (iteration || (revision && model?.joints?.length && model.parts.some((part) => part.motion === 'dynamic'))));
 
     const query = useQuery({
-        queryKey: ['simulation', experiment, revision],
+        queryKey: ['simulation', experiment, revision, iteration],
         enabled: ready,
         queryFn: ({ signal }) => {
+
+            if (experiment && iteration) return replay(experiment, iteration, signal);
 
             if (!experiment || !revision) throw new Error('Missing design revision');
 
@@ -58,7 +72,12 @@ export function SimulationTimeline() {
             </section>
         );
 
-    return <PlaybackControls />;
+    return (
+        <>
+            {iteration && experiment && iterations.data && <IterationPicker experiment={experiment} iteration={iteration} {...iterations.data} />}
+            <PlaybackControls />
+        </>
+    );
 }
 
 function PlaybackControls() {
@@ -113,5 +132,73 @@ function PlaybackControls() {
                 </div>
             </div>
         </section>
+    );
+}
+
+function measurement(item: Iteration, objective?: Objective) {
+
+    if (!objective) return '';
+
+    const metric = item.evaluation.metrics.find((m) => m.metric === objective.metric && m.unit === objective.unit);
+
+    const name = objective.metric.replace(/([A-Z])/g, ' $1').toLowerCase();
+
+    if (!metric) return name + ' unavailable';
+
+    return (name === metric.unit ? '' : name + ' ') + Number(metric.value.toFixed(3)) + (metric.unit === 'deg' ? '°' : ' ' + metric.unit);
+}
+
+function IterationPicker({ experiment, iteration, items, objectives, partial }: { experiment: string; iteration: string } & Awaited<ReturnType<typeof history>>) {
+
+    function label(item: Iteration, index: number) {
+
+        const outcome = item.evaluation.passed ? (partial ? 'Partial' : 'Passed') : 'Failed';
+
+        return ['Iteration ' + String(index + 1).padStart(2, '0'), outcome, measurement(item, objectives[0])].filter(Boolean).join(' · ');
+    }
+
+    const latest = useAssembly((state) => state.latest);
+
+    const current = items.find((item) => item.id === iteration);
+
+    const change = useMutation({
+        mutationFn: (id: string) => revisionPreview(experiment, id),
+        onSuccess: (model) => {
+
+            if (useAssembly.getState().latest === latest) useAssembly.getState().inspect(model.iterationId === latest?.iterationId ? (latest ?? model) : model);
+        },
+    });
+
+    if (!current) return null;
+
+    const summary = objectives
+        .slice(1)
+        .map((o) => measurement(current, o))
+        .join(' · ');
+
+    return (
+        <div className="flex items-center justify-between border-t bg-panel px-3 h-10 text-caption shrink-0">
+            <Select
+                size="compact"
+                value={iteration}
+                disabled={change.isPending}
+                onValueChange={(value) => {
+
+                    if (value) change.mutate(String(value));
+                }}
+            >
+                <SelectTrigger aria-label="Design iteration" variant="borderless" className="min-w-0 px-1.5" />
+                <SelectContent className="min-w-56">
+                    {items.map((item, index) => (
+                        <SelectItem index={index} key={item.id} value={item.id}>
+                            {label(item, index)}
+                        </SelectItem>
+                    ))}
+                </SelectContent>
+            </Select>
+            <span title={summary} className="text-muted-foreground truncate">
+                {change.isError ? 'Could not load iteration' : summary}
+            </span>
+        </div>
     );
 }

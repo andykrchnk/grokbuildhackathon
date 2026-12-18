@@ -41,7 +41,31 @@ Run `pnpm cad:setup` once with Docker running. From the repository root, run `bu
 
 The viewport requests 10 seconds at 120 Hz for saved designs with joints and dynamic parts. The server checks the revision before simulating. Frames include the initial pose. Playback interpolates position and quaternion rotation in the original CAD coordinate system. Drafts and older previews without revision IDs stay static until rebuilt. The CLI `simulate` command rebuilds the workspace from source and accepts its own step count and timestep.
 
-Each run uses a separate Rapier world. Fixed meshes retain their triangles. Moving meshes use convex hulls, so holes and cavities are approximated for collisions and mass. Connected parts ignore mutual contacts. Moving joints require identity frame rotations and the same local axis on both bodies. Torque-limited motors are unsupported. The visible grid is not a collider.
+Each run uses a separate Rapier world. Fixed meshes retain their triangles. Moving meshes use convex hulls, so holes and cavities are approximated for collisions and mass. Dense, centered cylindrical meshes with two complete circular rims on a local coordinate axis use smooth Rapier cylinders instead. Connected parts ignore mutual contacts. Moving joints require identity frame rotations and the same local axis on both bodies. Revolute motors apply equal and opposite angular impulses limited by maximum torque times the timestep. The visible grid is not a collider.
+
+Motorized worlds subdivide each output interval into equal steps of at most 1/480 s. Worlds with a motor attached to a fixed body use at most 1/1920 s to reduce hinge separation on long arms. Each step refreshes torque and contacts and runs 24 internal constraint iterations. Output intervals above 1/8 s are unsupported for motorized worlds. Measurements such as peak tilt are sampled at the requested output rate. Stored replays retain the original physics results.
+
+Run `CAD_INTEGRATION=1 pnpm --filter @repo/harness test` to check the [compact car](../examples/compact-car/) at 30–960 Hz. Rates dividing 480 share a solver step. The 500, 600 and 960 Hz cases test finer integration independently.
+
+## Design and test
+
+Start a new chat with “Build a vehicle that travels 5 m in 3 s without tipping. Limit drift to 0.5 m.” Vehicle prompts with a forward distance (up to 100 m) and deadline (0.1–30 s) retain the existing ground test. Explicit experiment settings take priority. For other new web prompts, `agent.sendMessage` sets `autoEvaluate`. A separate read-only provider call receives the original requirements and a menu of supported measurements. It returns JSON, never executable test code. The harness freezes the validated plan in `tests.json` outside the design workspace. Check the targets and any unverified requirements in chat. Start a new experiment to change the criteria.
+
+A plan selects one tracked part, a world axis, an optional rotary input, a duration (0.1–30 s at 120 Hz) and up to 20 checks. See `TestPlanZod` for supported metrics. Dimensions measure the initial bounding box. Motion checks use recorded poses. A cycle requires a full driver revolution, a reversal of the output and the requested sweep. The harness interpolates output angle at each full turn, reports the worst return error and measures hinge separation at every recorded frame. Rotary checks assume planar motion about the chosen axis. They cannot establish strength, wear, sealing or other unmodeled properties. Unsupported requirements remain unverified. Empty plans use ordinary CAD review.
+
+For scored designs, the browser renders eight chronological poses from an immutable replay into a 1024 × 512 PNG. A failed trial supplies the next designer with measurements, failures and, when available, the image. The source stays at the best revision. Rapier records up to 16 distinct part contact pairs to help diagnose interference. Resuming a failed rotary design reuses its recorded feedback and recovers missing contact names from older geometry when needed. For a failed rotary design with reported contact, the server first asks a read-only observer about the motion. A separate repair request proposes one literal replacement in the saved TypeScript. The host checks that it matches a unique location in the scratch copy and sends the result through the same sandbox and tests. The repair consumes one attempt. A separate read-only call reviews the final saved replay. Only deterministic measurements determine pass or fail. Without a renderer, retries still use measurements.
+
+The harness supplies a flat floor and gravity and tracks the dynamic `chassis` at 120 Hz. Distance is final displacement along +X. Tilt is the largest deviation from +Y (default limit 30 degrees). An explicit drift limit checks peak absolute Z displacement. Results describe the simulated model only.
+
+Generated tests allow three design attempts with up to five minutes each. The existing vehicle test retains its shared five-minute budget. Planning and final observation run separately. Validation failures consume attempts. Each simulated design gets an immutable snapshot. The agent receives the measured failures and edits the best published source. A passing result stops retries. Use the timeline menu to replay any saved attempt. To compare two scripted motor settings without an agent, run `bun apps/server/src/seed-vehicle.ts` from the root with Docker and the same experiment root as the server. Open the printed path in the web app.
+
+## Physical connections
+
+Run `bun apps/cli/src/main.ts inspect --workspace "$PWD/experiments/<id>" --json` to rebuild a design and list joint warnings. Agent previews and publication use the same CAD inspection. A rejected edit stays in the disposable workspace for up to two corrections. Only a passing draft replaces the saved files. Scored tests share one three-attempt budget.
+
+Place both anchors at the same physical point (within 0.5 mm). Model a cylindrical pin on one part and cut a matching bore in the other. Put the anchors inside the bearing length. Use 0.2 mm radial clearance. The inspector samples oriented CAD triangles around the hinge axis, checks alignment, and checks for material at fixed and sliding anchors. These are local assembly checks. They do not prove manufacturability, full travel, or dynamic performance. Existing saved replays are unchanged.
+
+The [four-bar wiper](../examples/wiper/) uses a frame-mounted motor. Its controller integrates persistent speed error to counter the linkage load within the specified torque cap. The CAD integration test checks three 70° round trips in 4.8 s, return within 3° and anchor separation at most 0.5 mm. This regression uses Rapier. It is not an official FunCADBench result.
 
 ## Replicad previews
 
@@ -76,6 +100,7 @@ experiments/<experiment-id>/
   task.json
   environment.json
   objectives.json
+  tests.json    # optional, generated once before design
   preview.json  # after a successful CAD build
   workspace/
     design.ts
@@ -97,9 +122,13 @@ File permissions and frozen objects alone cannot isolate untrusted processes. Be
 
 ## Events
 
-`agent.events` is a tRPC SSE subscription scoped by experiment ID. The server relay is per process and live only. Preserve event IDs and UTC timestamps for future replay. Inject viewport delivery through `send` and optional screenshot capture through `capture`. A missing renderer returns `unavailable`. Screenshots travel as artifact references.
+`agent.events` is a tRPC SSE subscription scoped by experiment ID. The server relay is per process and live only. Preserve event IDs and UTC timestamps for future replay. Inject viewport delivery through `send` and optional screenshot capture through `capture`. A missing renderer returns `unavailable`. Screenshot pixels stay out of SSE. The web chat opts into one static review for ordinary CAD edits and motion review for scored experiments.
 
-CLI-to-server transport, STEP/STL export, motor control, scoring and artifact delivery remain unimplemented. Use the contracts in the package entry points. Do not pass evaluation criteria to generated code or import engine runtimes into the SPA.
+After a successful build, `agent.preview` with a request ID asks the browser to render two 512 px views from the specified revision. Only the assembly goes into the image. Chat content, user camera settings, selection and screen pixels are excluded. The client calls `viewport.submitScreenshot` with a base64 PNG or null. The server checks the experiment, session, revision, request ID, size and PNG header. A request expires after 15 seconds or cancellation.
+
+The server writes `preview.png` in the temporary review workspace. A provider with `visualReview` enabled should inspect it before revising the source. Grok uses Read. The same CAD and joint checks apply to revisions. Missing renders, unchanged files and failed revisions leave the first model saved. The host removes the temporary PNG with the workspace. The provider may retain the image in its own session history.
+
+CLI-to-server transport, STEP/STL export, and artifact delivery remain unimplemented. Use the contracts in the package entry points. Do not pass evaluation criteria to generated code or import engine runtimes into the SPA.
 
 ## Local Grok Build
 
@@ -119,7 +148,7 @@ With the same provider environment, run `AGENT_PROVIDER=grok bun apps/server/src
 
 Set `GROK_BIN` to the absolute path of your installation if different. The CLI manages its own saved login. When `GROK_LOGIN_HOME` is set the server omits any API key from the CLI environment. For API access instead, unset `GROK_LOGIN_HOME` and provide `XAI_API_KEY`. xAI receives prompts, history and any source read by Grok. Requests can incur charges.
 
-Start the web app with `pnpm --filter @repo/web dev` and send a message in Design agent. The first message becomes the design brief for a new experiment with no evaluation objectives. Further messages reuse its source and include up to ten recent messages (12,000 characters). Reloading a model link restores the geometry and editable workspace without the chat transcript. The root URL opens an empty grid. The square button stops the active request.
+Start the web app with `pnpm --filter @repo/web dev` and send a message in Design agent. The first message becomes the design brief for a new experiment and sets its test when the brief matches a supported task. Further messages reuse its source and include up to ten recent messages (12,000 characters). Reloading a model link restores the geometry and editable workspace without the chat transcript. The root URL opens an empty grid. The square button stops the active request.
 
 To test without the browser, initialize `lift` as above. Subscribe first in another terminal. In a third terminal send a message. The mutation returns a session ID.
 
@@ -130,6 +159,6 @@ curl -H 'Content-Type: application/json' -d '{"experimentId":"lift","message":"D
 
 To stop a run, POST the experiment ID and session ID as JSON to `/trpc/agent.cancel`. Wait for `agent.completed`, `agent.cancelled` or `agent.failed`. One run per experiment per server is allowed. Use one server per root. Each message starts a fresh CLI process with the current source, task and iteration history. The server does not store transcripts. The CLI may retain local session data in its login home.
 
-Grok receives a temporary prompt, a copy of the two source files, a file tool allowlist and a five-minute deadline. Only successful runs can publish regular source files back to the workspace. The host supplies history directly. The agent cannot run shell commands. The harness runs the generated design separately in Docker. The CLI's strict sandbox does not enforce network isolation on macOS. Keep this unauthenticated server on loopback for trusted local use.
+Grok receives a temporary prompt, a copy of the two source files, an optional review image, a file tool allowlist and a five-minute deadline. Only successful runs can publish regular source files back to the workspace. The host supplies history directly. The agent cannot run shell commands. The harness runs the generated design separately in Docker. The CLI's strict sandbox does not enforce network isolation on macOS. Keep this unauthenticated server on loopback for trusted local use.
 
 To switch providers, implement `AgentProvider` inside `@repo/agent` and select it in `apps/server/src/agent-provider.ts`. Emit only public messages and tool status, throw on failure, and stop the process on cancellation. The server owns terminal events and the harness owns file publication.

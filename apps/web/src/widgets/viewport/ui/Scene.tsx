@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, type ComponentRef } from 'react';
-import { Canvas, useThree } from '@react-three/fiber';
+import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import { ContactShadows, Environment, GizmoHelper, GizmoViewport, Grid, Lightformer, OrbitControls } from '@react-three/drei';
 import { Vector3 } from 'three';
 
@@ -17,6 +17,41 @@ function Controls({ prepared }: { prepared: ReturnType<typeof usePreparedModel> 
     const aspectScale = useThree(({ size }) => Math.max(1, size.height / Math.max(1, size.width)));
 
     const previousScale = useRef(aspectScale);
+
+    const followed = useRef(new Vector3());
+
+    useFrame(() => {
+
+        const controls = ref.current;
+
+        if (!controls) return;
+
+        const { result, time } = useSimulation.getState();
+
+        const key = result?.config.trackPartId;
+
+        const origin = key === 'chassis' ? result?.frames[0].transforms[key]?.position : undefined;
+
+        const index = result ? time / result.config.timeStep : 0;
+
+        const position = origin && result ? result.frames[Math.floor(index)]?.transforms.chassis.position : undefined;
+
+        const next = result?.frames[Math.ceil(index)]?.transforms.chassis?.position ?? position;
+
+        const fraction = index - Math.floor(index);
+
+        const x = origin && position && prepared && next ? (position.x + fraction * (next.x - position.x) - origin.x) * prepared.scale : 0;
+
+        const z = origin && position && prepared && next ? (position.z + fraction * (next.z - position.z) - origin.z) * prepared.scale : 0;
+
+        if (x === followed.current.x && z === followed.current.z) return;
+        controls.object.position.sub(followed.current);
+        controls.target.sub(followed.current);
+        followed.current.set(x, 0, z);
+        controls.object.position.add(followed.current);
+        controls.target.add(followed.current);
+        controls.update();
+    });
 
     const framed = useRef(false);
 
@@ -49,7 +84,7 @@ function Controls({ prepared }: { prepared: ReturnType<typeof usePreparedModel> 
 
             const sphere = prepared?.parts.find((part) => part.id === target)?.sphere;
 
-            controls.target.copy(sphere?.center ?? prepared?.center ?? new Vector3());
+            controls.target.copy(sphere?.center ?? prepared?.center ?? new Vector3()).add(followed.current);
 
             const distance = previousScale.current * (sphere ? Math.max(0.5, sphere.radius * 4) : 14);
 
@@ -123,6 +158,7 @@ export default function Scene({ grid }: { grid: boolean }) {
             {grid && (
                 <Grid
                     position-y={-0.03}
+                    followCamera
                     infiniteGrid
                     cellSize={0.5}
                     sectionSize={2.5}

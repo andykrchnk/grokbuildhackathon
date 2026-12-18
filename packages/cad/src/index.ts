@@ -1,5 +1,6 @@
-import { NotImplementedError, type CompiledDesign, type Collider } from '@repo/types';
+import { NotImplementedError, type Collider } from '@repo/types';
 
+import { inspectDesign } from './inspection.ts';
 import { validateSource } from './source.ts';
 import { initialize, compileDesign, generateMesh } from './runtime.ts';
 
@@ -11,11 +12,6 @@ export interface DesignInspection {
     partIds: string[];
     jointIds: string[];
     warnings: string[];
-}
-
-function inspectDesign(design: CompiledDesign): DesignInspection {
-
-    throw new NotImplementedError('Design inspection');
 }
 
 function generateCollider(shape: CadShape): Collider {

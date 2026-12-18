@@ -3,7 +3,7 @@ import ts from 'typescript';
 import { DesignSourceZod, DesignFormatError, IdentifierZod, type DesignSource } from '@repo/types';
 
 // Parse one in-memory module. No dependency resolution, filesystem reads or evaluation.
-function geometryKeys(text: string) {
+function geometryMap(text: string, required: string[]): { keys: Set<string>; design: string } {
 
     const file = ts.createSourceFile('design.ts', text, ts.ScriptTarget.Latest, true);
 
@@ -67,6 +67,41 @@ function geometryKeys(text: string) {
 
     const checker = program.getTypeChecker();
 
+    // A common generated draft wraps a complete geometry map in { body }.
+    // Inline only the immediately preceding const with simple named values.
+    const [wrapper] = last.expression.properties;
+
+    const previous = fn.body.statements.at(-2);
+
+    if (
+        last.expression.properties.length === 1 &&
+        ts.isShorthandPropertyAssignment(wrapper) &&
+        wrapper.name.text === 'body' &&
+        !required.includes('body') &&
+        previous &&
+        ts.isVariableStatement(previous) &&
+        previous.declarationList.flags & ts.NodeFlags.Const &&
+        previous.declarationList.declarations.length === 1
+    ) {
+
+        const [decl] = previous.declarationList.declarations;
+
+        const map = decl.initializer;
+
+        if (
+            ts.isIdentifier(decl.name) &&
+            decl.name.text === 'body' &&
+            map &&
+            ts.isObjectLiteralExpression(map) &&
+            map.properties.every((prop) => ts.isShorthandPropertyAssignment(prop) || (ts.isPropertyAssignment(prop) && ts.isIdentifier(prop.initializer)))
+        ) {
+
+            const flat = text.slice(0, previous.getStart(file)) + 'return ' + map.getText(file) + text.slice(last.expression.end);
+
+            return geometryMap(flat, required);
+        }
+    }
+
     const keys = new Set<string>();
 
     for (const entry of last.expression.properties) {
@@ -87,7 +122,7 @@ function geometryKeys(text: string) {
         keys.add(entry.name.text);
     }
 
-    return keys;
+    return { keys, design: text };
 }
 
 export function validateSource(input: unknown): DesignSource {
@@ -102,12 +137,23 @@ export function validateSource(input: unknown): DesignSource {
         throw new DesignFormatError('assembly.json: invalid ' + (issue.path.slice(1).join('.') || 'document'));
     }
 
-    const keys = geometryKeys(result.data.design);
+    const { keys, design } = geometryMap(
+        result.data.design,
+        result.data.assembly.parts.map((p) => p.geometry),
+    );
 
     for (const part of result.data.assembly.parts) {
 
-        if (!keys.has(part.geometry)) throw new DesignFormatError('design.ts: missing geometry for ' + part.id + ' (' + part.geometry + ')');
+        if (!keys.has(part.geometry))
+            throw new DesignFormatError(
+                'design.ts: missing geometry for ' +
+                    part.id +
+                    ' (' +
+                    part.geometry +
+                    '). Return a flat object with these keys: ' +
+                    result.data.assembly.parts.map((p) => p.geometry).join(', '),
+            );
     }
 
-    return result.data;
+    return { ...result.data, design };
 }

@@ -68,6 +68,11 @@ export async function createExperiment(requirements: string) {
 type SendInput = Parameters<Api['agent']['sendMessage']>[0];
 type Session = Parameters<Api['agent']['cancel']>[0];
 
+export async function submitScreenshot(input: Parameters<Api['viewport']['submitScreenshot']>[0]) {
+
+    await post('viewport.submitScreenshot', input);
+}
+
 export async function cancel(session: Session) {
 
     await post('agent.cancel', session);
@@ -100,6 +105,13 @@ export async function stream(input: SendInput, onStart: (session: Session) => vo
         }
 
         if (event.sessionId !== sessionId) return;
+
+        if (event.type === 'agent.started') {
+
+            clearTimeout(deadline);
+            deadline = setTimeout(disconnect, 390000);
+        }
+
         onEvent(event);
 
         if (event.type === 'agent.completed' || event.type === 'agent.failed' || event.type === 'agent.cancelled') done.resolve();

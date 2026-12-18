@@ -2,17 +2,17 @@ import { z } from 'zod';
 
 import { IdentifierZod } from './common.ts';
 import { CompiledDesignZod, DesignSourceZod } from './design.ts';
-import { SimulationResultZod } from './simulation.ts';
+import { SimulationConfigZod, SimulationResultZod } from './simulation.ts';
 import { EnvironmentZod } from './environment.ts';
-import { EvaluationResultZod, ObjectivesZod } from './evaluation.ts';
+import { EvaluationResultZod, ObjectivesZod, TestPlanZod } from './evaluation.ts';
 
-export const TaskZod = z.object({ requirements: z.string().trim().min(1) });
+export const TaskZod = z.object({ simulation: SimulationConfigZod.optional(), requirements: z.string().trim().min(1) });
 export type Task = z.infer<typeof TaskZod>;
 
 export const ExperimentInputZod = z.object({ task: TaskZod, environment: EnvironmentZod, objectives: z.union([ObjectivesZod, z.tuple([]).readonly()]) });
 export type ExperimentInput = z.infer<typeof ExperimentInputZod>;
 
-export const ExperimentZod = ExperimentInputZod.extend({ id: IdentifierZod });
+export const ExperimentZod = ExperimentInputZod.extend({ id: IdentifierZod, tests: TestPlanZod.optional() });
 export type Experiment = z.infer<typeof ExperimentZod>;
 
 export const IterationZod = z.object({ id: IdentifierZod, experimentId: IdentifierZod, createdAt: z.iso.datetime(), evaluation: EvaluationResultZod });

@@ -1,11 +1,15 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { tmpdir } from 'node:os';
 import { constants } from 'node:fs';
-import { open, mkdir, mkdtemp, rename, rm, readFile, writeFile, readdir, lstat } from 'node:fs/promises';
+import { open, mkdir, mkdtemp, link, rename, rm, readFile, writeFile, readdir, lstat } from 'node:fs/promises';
 import { join, isAbsolute } from 'node:path';
 
 import {
     DesignFormatError,
+    TestPlanZod,
+    testUnits,
+    type TestPlan,
+    SimulationResultZod,
     DesignPreviewZod,
     type DesignPreview,
     type DesignSource,
@@ -80,18 +84,52 @@ async function create(workspace: Workspace, input: ExperimentInput): Promise<Exp
     return experiment;
 }
 
+async function freeze(workspace: Workspace, tests: TestPlan) {
+
+    const dir = directory(workspace);
+
+    await ensureDirectory(dir);
+
+    const stage = join(dir, '.tests-' + crypto.randomUUID());
+
+    await writeFile(stage, JSON.stringify(TestPlanZod.parse(tests), null, 2), { flag: 'wx', mode: 0o444 });
+
+    try {
+
+        // Atomic and exclusive even if two planners finish together.
+        await link(stage, join(dir, 'tests.json'));
+    } finally {
+
+        await rm(stage, { force: true });
+    }
+}
+
 async function get(workspace: Workspace): Promise<Experiment> {
 
     const dir = directory(workspace);
 
     await ensureDirectory(dir);
 
-    return ExperimentZod.parse({
+    const experiment = ExperimentZod.parse({
         id: workspace.experimentId,
         task: await readJson(join(dir, 'task.json')),
         environment: await readJson(join(dir, 'environment.json')),
         objectives: await readJson(join(dir, 'objectives.json')),
     });
+
+    if (experiment.task.simulation || experiment.objectives.length || !(await readdir(dir)).includes('tests.json')) return experiment;
+
+    const tests = TestPlanZod.parse(await readJson(join(dir, 'tests.json')));
+
+    experiment.tests = tests;
+
+    if (tests.checks.length) {
+
+        experiment.task.simulation = { timeStep: 1 / 120, steps: Math.round(tests.seconds * 120), trackPartId: tests.part };
+        experiment.objectives = tests.checks.map((check, index) => ({ ...check, id: 'test-' + index, unit: testUnits[check.metric] }));
+    }
+
+    return ExperimentZod.parse(experiment);
 }
 
 async function list(store: ExperimentStore): Promise<Experiment[]> {
@@ -252,7 +290,28 @@ async function readSource(workspace: Workspace) {
     return parseFiles(await readPair(path));
 }
 
-async function preview(workspace: Workspace) {
+async function iterationFile(workspace: Workspace, id: string, file: 'assembly.json' | 'simulation.json') {
+
+    const dir = join(await historyDirectory(workspace), IdentifierZod.parse(id));
+
+    await ensureDirectory(dir);
+
+    return readJson(join(dir, file));
+}
+
+async function replay(workspace: Workspace, id: string) {
+
+    return SimulationResultZod.parse(await iterationFile(workspace, id, 'simulation.json'));
+}
+
+async function preview(workspace: Workspace, iterationId?: string) {
+
+    if (iterationId) {
+
+        const model = DesignPreviewZod.parse(await iterationFile(workspace, iterationId, 'assembly.json'));
+
+        return { ...model, iterationId };
+    }
 
     const dir = directory(workspace);
 
@@ -275,7 +334,7 @@ async function monitor(dir: string, original: SourcePair, compile: Compile, onPr
 
     let attempted = original;
 
-    let valid: { pair: SourcePair; model: DesignPreview } | undefined;
+    let valid: { pair: SourcePair; design: CompiledDesign } | undefined;
 
     while (!signal.aborted) {
 
@@ -296,10 +355,12 @@ async function monitor(dir: string, original: SourcePair, compile: Compile, onPr
 
             const source = parseFiles(pair);
 
-            const model = DesignPreviewZod.parse(await compile(source));
+            const design = await compile(source);
+
+            const model = DesignPreviewZod.parse(design);
 
             if (!same(pair, await readPair(dir))) continue;
-            valid = { pair, model };
+            valid = { pair, design };
 
             if (!signal.aborted) onPreview(model);
         } catch (error) {
@@ -316,7 +377,15 @@ async function monitor(dir: string, original: SourcePair, compile: Compile, onPr
 }
 
 // Providers work on a disposable copy. Only the two source files can come back.
-async function edit(workspace: Workspace, run: (path: string) => Promise<void>, signal: AbortSignal, compile?: Compile, onPreview?: (model: DesignPreview) => void) {
+async function edit(
+    workspace: Workspace,
+    run: (path: string) => Promise<void>,
+    signal: AbortSignal,
+    compile?: Compile,
+    onPreview?: (model: DesignPreview) => void,
+    review?: (source: DesignSource, design: CompiledDesign) => Promise<{ id: string; publish: boolean }>,
+    repair?: (path: string, reason: string) => Promise<void>,
+) {
 
     const dir = directory(workspace);
 
@@ -366,24 +435,52 @@ async function edit(workspace: Workspace, run: (path: string) => Promise<void>, 
 
         if (last && 'error' in last) throw last.error;
 
-        const pair = await readPair(scratch);
+        let pair = await readPair(scratch);
 
         if (same(original, pair)) return false;
 
-        const input = parseFiles(pair);
+        let input: DesignSource;
+
+        let design: CompiledDesign | undefined;
+
+        for (let attempt = 1; ; attempt++) {
+
+            signal.throwIfAborted();
+
+            try {
+
+                input = parseFiles(pair);
+                design = last && same(last.pair, pair) ? last.design : await compile?.(input);
+                break;
+            } catch (error) {
+
+                if (!repair || !(error instanceof DesignFormatError) || attempt >= 3 || signal.aborted) throw error;
+                await repair(scratch, error.message);
+                signal.throwIfAborted();
+
+                const revised = await readPair(scratch);
+
+                if (same(revised, pair)) throw error;
+                pair = revised;
+            }
+        }
 
         const stage = await mkdtemp(join(dir, '.edit-'));
 
         try {
 
-            await writeFile(join(stage, 'design.ts'), pair.design, { flag: 'wx' });
+            await writeFile(join(stage, 'design.ts'), input.design, { flag: 'wx' });
             await writeFile(join(stage, 'assembly.json'), pair.json, { flag: 'wx' });
 
-            if (compile) {
+            if (design) {
 
-                const model = last && same(last.pair, pair) ? last.model : DesignPreviewZod.parse(await compile(input));
+                const model = DesignPreviewZod.parse(design);
 
-                await writeFile(join(stage, 'preview.json'), JSON.stringify({ ...model, revision: crypto.randomUUID() }), { flag: 'wx' });
+                const decision = await review?.(input, design);
+
+                if (decision && !decision.publish) return false;
+
+                await writeFile(join(stage, 'preview.json'), JSON.stringify({ ...model, iterationId: decision?.id, revision: crypto.randomUUID() }), { flag: 'wx' });
             }
 
             if (!same(original, await readPair(source))) throw new Error('Source changed during editing');
@@ -405,4 +502,4 @@ async function edit(workspace: Workspace, run: (path: string) => Promise<void>, 
     }
 }
 
-export const $$experiment = { edit, create, get, list, preview, readSource, getIterations, saveIteration } as const;
+export const $$experiment = { freeze, edit, create, get, list, preview, replay, readSource, getIterations, saveIteration } as const;
