@@ -10,7 +10,7 @@ pnpm --filter @repo/web dev
 bun apps/cli/src/main.ts --help
 ```
 
-The server listens on loopback. Without an override, the experiment root resolves against the server's working directory. Check `GET /health`. The app serves tRPC under `/trpc`. The SPA still uses its existing local demo.
+The server listens on loopback. Without an override, the experiment root resolves against the server's working directory. Check `GET /health`. The app serves tRPC under `/trpc`. The SPA proxies `/trpc` to `127.0.0.1:3001` during development. For static hosting, route `/trpc` to the backend without buffering SSE responses.
 
 To try the CLI, save the following as `/tmp/engineering-input.json`.
 
@@ -56,10 +56,39 @@ experiments/<experiment-id>/
 
 Initialization exclusively creates the experiment and empty source files. Only the trusted host chooses the root and reads frozen criteria. The trusted harness calls `$$experiment.saveIteration` with the exact source and validated outputs. It stages the files outside history, then publishes them by directory rename. Never edit a published snapshot. History reads `iteration.json` (id, experimentId, createdAt) and `evaluation.json`. Store the compiled design in `assembly.json`.
 
-File permissions and frozen objects alone cannot isolate untrusted processes. Before enabling providers, mount only the editable subtree in an isolated workspace. Bind the CLI to one experiment through a trusted broker. Reject caller-supplied host paths. Run compilation behind `DesignSandbox` with no inherited environment, credentials, host access or network. Limit resources and validate outputs. No sandbox or generated-code execution is enabled today.
+File permissions and frozen objects alone cannot isolate untrusted processes. Before enabling shell access, mount only the editable subtree in an isolated workspace. Bind the CLI to one experiment through a trusted broker. Reject caller-supplied host paths. Run compilation behind `DesignSandbox` with no inherited environment, credentials, host access or network. Limit resources and validate outputs. Generated-code execution remains disabled.
 
 ## Events
 
 `agent.events` is a tRPC SSE subscription scoped by experiment ID. The server relay is per process and live only. Preserve event IDs and UTC timestamps for future replay. Inject viewport delivery through `send` and optional screenshot capture through `capture`. A missing renderer returns `unavailable`. Screenshots travel as artifact references.
 
-Session creation, provider adapters, CLI-to-server transport, CAD, physics, scoring and artifact delivery remain unimplemented. Use the contracts in the package entry points. Do not pass evaluation criteria to generated code or import engine runtimes into the SPA.
+CLI-to-server transport, CAD, physics, scoring and artifact delivery remain unimplemented. Use the contracts in the package entry points. Do not pass evaluation criteria to generated code or import engine runtimes into the SPA.
+
+## Local Grok Build
+
+The default server has no provider. For local OAuth, install [Grok Build](https://docs.grok.com/build/cli/headless-scripting) (flags checked with 2.0.21). Use a dedicated CLI home outside the checkout. Sign in once, then start the server from the repository root.
+
+```sh
+export GROK_LOGIN_HOME="$HOME/.local/share/grokbuildhackathon"
+export GROK_BIN="$GROK_LOGIN_HOME/.local/bin/grok"
+mkdir -p "$GROK_LOGIN_HOME"
+HOME="$GROK_LOGIN_HOME" "$GROK_BIN" login --oauth
+AGENT_PROVIDER=grok EXPERIMENTS_ROOT="$PWD/experiments" pnpm --filter @repo/server dev
+```
+
+Set `GROK_BIN` to the absolute path of your installation if different. The CLI manages its own saved login. When `GROK_LOGIN_HOME` is set the server omits any API key from the CLI environment. For API access instead, unset `GROK_LOGIN_HOME` and provide `XAI_API_KEY`. xAI receives prompts, history and any source read by Grok. Requests can incur charges.
+
+Start the web app with `pnpm --filter @repo/web dev` and send a message in Design agent. The first message creates an experiment for the displayed gear reducer. Further messages reuse its source and include up to ten recent messages (12,000 characters). Reloading starts a new conversation. The viewport remains a local preview. The square button stops the active request.
+
+To test without the browser, initialize `lift` as above. Subscribe first in another terminal. In a third terminal send a message. The mutation returns a session ID.
+
+```sh
+curl -N -G --data-urlencode 'input={"experimentId":"lift"}' http://127.0.0.1:3001/trpc/agent.events
+curl -H 'Content-Type: application/json' -d '{"experimentId":"lift","message":"Draft a lever mechanism."}' http://127.0.0.1:3001/trpc/agent.sendMessage
+```
+
+To stop a run, POST the experiment ID and session ID as JSON to `/trpc/agent.cancel`. Wait for `agent.completed`, `agent.cancelled` or `agent.failed`. One run per experiment per server is allowed. Use one server per root. Each message starts a fresh CLI process with the current source, task and iteration history. The server does not store transcripts. The CLI may retain local session data in its login home.
+
+Grok receives a temporary prompt, a copy of the two source files, a file tool allowlist and a five-minute deadline. Only successful runs can publish regular source files back to the workspace. The host supplies history directly. Shell commands and generated code execution are disabled. The CLI's strict sandbox does not enforce network isolation on macOS. Keep this unauthenticated server on loopback for trusted local use.
+
+To switch providers, implement `AgentProvider` inside `@repo/agent` and select it in `apps/server/src/agent-provider.ts`. Emit only public messages and tool status, throw on failure, and stop the process on cancellation. The server owns terminal events and the harness owns file publication.

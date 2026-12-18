@@ -1,6 +1,13 @@
 import { create } from 'zustand';
 
-import type { Assembly } from '@repo/types';
+import type { Assembly, ExperimentInput } from '@repo/types';
+
+export const driveExperiment = {
+    task: { requirements: 'Design a lightweight 2:1 reducer on a single plate.' },
+    environment: { gravity: { x: 0, y: -9.81, z: 0 }, objects: [] },
+    objectives: [{ id: 'reduction', metric: 'reductionRatio', operator: 'atLeast', target: 2, unit: '1' }],
+} satisfies ExperimentInput;
+export const driveSummary = 'The 16-tooth pinion drives a 32-tooth gear. The output turns at half the input speed in the opposite direction.';
 
 export const drive = {
     name: 'Spur gear assembly',

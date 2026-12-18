@@ -1,0 +1,86 @@
+import assert from 'node:assert/strict';
+import { test, type TestContext } from 'node:test';
+
+import { stream } from './agent.ts';
+
+function openStream(t: TestContext) {
+
+    const events = new EventTarget();
+
+    const response = Promise.withResolvers<Response>();
+
+    const fetch = t.mock.method(globalThis, 'fetch', () => response.promise);
+
+    const close = t.mock.fn();
+
+    const source = Object.assign(events, {
+        close,
+        onmessage: (event: MessageEvent<string>) => {
+
+            void event;
+        },
+    });
+
+    const original = Object.getOwnPropertyDescriptor(globalThis, 'EventSource');
+
+    Object.defineProperty(globalThis, 'EventSource', {
+        configurable: true,
+        value: function () {
+
+            return source;
+        },
+    });
+    t.after(() => {
+
+        if (original) Object.defineProperty(globalThis, 'EventSource', original);
+        else Reflect.deleteProperty(globalThis, 'EventSource');
+    });
+
+    const output: string[] = [];
+
+    const done = stream(
+        { experimentId: 'demo', message: 'test' },
+        (session) => output.push(session.sessionId),
+        (event) => {
+
+            if (event.type === 'agent.message') output.push(event.message);
+        },
+    );
+
+    function emit(type: string, message: string, sessionId = 'run') {
+
+        const data = JSON.stringify({ type, message, sessionId, experimentId: 'demo', eventId: 'id', timestamp: new Date().toISOString() });
+
+        source.onmessage(new MessageEvent('message', { data }));
+    }
+
+    return { events, emit, done, output, response, fetch, close };
+}
+
+test('waits for the live connection and preserves early chunks only for the matching session', async (t) => {
+
+    const { events, emit, done, output, response, fetch, close } = openStream(t);
+
+    assert.equal(fetch.mock.callCount(), 0);
+    events.dispatchEvent(new Event('connected'));
+    events.dispatchEvent(new Event('connected'));
+    assert.equal(fetch.mock.callCount(), 1);
+    emit('agent.message', 'unrelated', 'other');
+    emit('agent.message', 'Hello');
+    emit('agent.message', ' world');
+    emit('agent.completed', '');
+    response.resolve(Response.json({ result: { data: { sessionId: 'run' } } }));
+    await done;
+    assert.deepEqual(output, ['run', 'Hello', ' world']);
+    assert.equal(close.mock.callCount(), 1);
+});
+
+test('stream failure closes the connection without resending the prompt', async (t) => {
+
+    const { events, done, close, fetch } = openStream(t);
+
+    events.dispatchEvent(new Event('serialized-error'));
+    await assert.rejects(done, /Lost the live connection/);
+    assert.equal(close.mock.callCount(), 1);
+    assert.equal(fetch.mock.callCount(), 0);
+});
