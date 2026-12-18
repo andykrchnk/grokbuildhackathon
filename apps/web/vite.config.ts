@@ -6,6 +6,7 @@ import tailwind from '@tailwindcss/vite';
 import { defineConfig } from 'vite';
 
 export default defineConfig({
+    server: { proxy: { '/trpc': 'http://127.0.0.1:3001' } },
     resolve: { alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) } },
     plugins: [tailwind(), tanstackStart({ spa: { enabled: true, prerender: { outputPath: '/index.html' } } }), react()],
 });
