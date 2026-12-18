@@ -45,3 +45,10 @@ export async function revisionPreview(experimentId: string, iterationId: string)
 
     return DesignPreviewZod.parse(await read('preview', { experimentId, iterationId }));
 }
+
+export async function loadCourse(experimentId: string, signal?: AbortSignal) {
+
+    const { environment, objectives } = ExperimentZod.pick({ environment: true, objectives: true }).parse(await read('get', { experimentId }, signal));
+
+    return environment.objects.some((object) => object.id === 'ramp') ? { environment, objectives } : null;
+}

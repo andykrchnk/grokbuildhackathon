@@ -52,7 +52,7 @@ function HomeLink() {
 }
 
 /** The workspace's top-left pill: the mark and app name back home, then the open project as a switcher. */
-export function ProjectBar() {
+export function ProjectBar({ replay = false }: { replay?: boolean }) {
 
     const shape = useShape();
 
@@ -62,7 +62,7 @@ export function ProjectBar() {
             <span aria-hidden className={cn('shrink-0 select-none text-muted-foreground max-[640px]:hidden', typeClass('body'))}>
                 /
             </span>
-            <WorkspaceSwitcher />
+            {replay ? <span className="truncate px-2 text-caption text-muted-foreground">Saved replay</span> : <WorkspaceSwitcher />}
         </Elevated>
     );
 }

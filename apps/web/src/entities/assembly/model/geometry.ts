@@ -36,6 +36,8 @@ export function prepareModel(model: AssemblyView) {
 
     const bounds = new Box3();
 
+    const rover = model.parts.some((p) => p.id === 'chassis') && model.parts.some((p) => /wheel|^(front|rear)[-_]/i.test(p.id));
+
     const parts = model.parts.map((part, index) => {
 
         const { id } = part;
@@ -68,7 +70,7 @@ export function prepareModel(model: AssemblyView) {
 
         const sphere = geometry.boundingSphere?.clone().applyMatrix4(matrix);
 
-        const color = ['#bac6d5', '#427fff', '#697888', '#c0925a'][index % 4];
+        const color = rover && /wheel|^(front|rear)[-_]/i.test(id) ? '#324155' : rover && id === 'chassis' ? '#6599eb' : ['#bac6d5', '#427fff', '#697888', '#c0925a'][index % 4];
 
         return { id, geometry, color, transform, sphere };
     });

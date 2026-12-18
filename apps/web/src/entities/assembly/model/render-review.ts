@@ -2,14 +2,17 @@ import { Box3, Vector3, AmbientLight, Color, DirectionalLight, DoubleSide, Group
 
 import type { DesignPreview } from '@repo/types';
 
+import { buildCourse, type Course } from './course';
 import { prepareModel } from './geometry';
 
 // Use the requested geometry, independent of the user's camera, hidden parts and playback.
-export function renderReview(model: DesignPreview): string | null {
+export function renderReview(model: DesignPreview, course?: Course | null): string | null {
 
     const prepared = prepareModel(model);
 
     const materials: MeshStandardMaterial[] = [];
+
+    let track: ReturnType<typeof buildCourse> | undefined;
 
     let renderer: WebGLRenderer | undefined;
 
@@ -82,6 +85,15 @@ export function renderReview(model: DesignPreview): string | null {
 
             group.scale.setScalar(scale);
             group.position.copy(bounds.getCenter(new Vector3())).multiplyScalar(-scale);
+
+            if (course) {
+
+                track = buildCourse(course, poses[0].chassis?.position.x ?? 0, true);
+                track.group.position.copy(group.position);
+                track.group.scale.copy(group.scale);
+                scene.add(track.group);
+            }
+
             camera.position.set(2, 2, 10);
             camera.lookAt(0, 0, 0);
 
@@ -116,6 +128,8 @@ export function renderReview(model: DesignPreview): string | null {
 
         return null;
     } finally {
+
+        track?.dispose();
 
         for (const material of materials) material.dispose();
 

@@ -3,20 +3,22 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { create } from 'zustand';
 
 import type { ChatMessage, DesignPreview, DesignRecord } from '@repo/types';
-import { useAssembly } from '@/entities/assembly';
+import { loadCourse, playback, revisionPreview, history as loadIterations } from '@/entities/simulation';
+import { renderReview, useAssembly } from '@/entities/assembly';
 import { useRefreshDesign } from '@/entities/workspace';
 
-import { ChatError, cancel, loadDraft, loadHistory, loadPreview, sendMessage, watchEvents } from '../api/agent.ts';
+import { ChatError, cancel, submitScreenshot, loadDraft, loadHistory, loadPreview, sendMessage, watchEvents } from '../api/agent.ts';
 
 import { liveTail, mergeTurns, toTurn, toTurns } from './messages.ts';
 import { createRun, receive, replyText, replyTools, startSession, type RunState } from './reconcile.ts';
-import { resultForIteration, noteEngineering } from './results.ts';
+import { sketchQueue } from './sketches.ts';
+import { advanceProgress, type RunProgress } from './progress.ts';
+import { resultForIteration, noteEngineering, openDesignResult as focusResult, type DesignResult } from './results.ts';
 
 import type { ChatTurn } from './turns.ts';
 
 export type { ChatTurn, ToolStep } from './turns.ts';
 export type { DesignResult } from './results.ts';
-export { openDesignResult } from './results.ts';
 
 // The open design's one conversation. The server stores it; this store holds
 // what the panel renders: the restored history plus the live run streaming
@@ -38,11 +40,23 @@ interface Conversation {
     notice: string;
     session?: Session;
     seenIterations: number;
+    progress: RunProgress;
     /** A prompt the server never accepted; retrying reuses its id. */
     failed?: { text: string; clientMessageId: string };
 }
 
-const initial: Conversation = { ready: false, loadError: '', turns: [], phase: 'idle', notice: '', seenIterations: 0 };
+const initial: Conversation = {
+    ready: false,
+    loadError: '',
+    turns: [],
+    phase: 'idle',
+    notice: '',
+    seenIterations: 0,
+    progress: {},
+    session: undefined,
+    experimentId: undefined,
+    failed: undefined,
+};
 
 export const useConversation = create<Conversation>(() => initial);
 
@@ -67,6 +81,8 @@ type Active = {
     /** Give up after this long without events. */
     limit: number;
     draft?: AbortController;
+    sketches: ReturnType<typeof sketchQueue>;
+    revision?: number;
     showingDraft: boolean;
     saved: DesignPreview | null;
 };
@@ -83,6 +99,8 @@ function isCurrent(run: Active) {
 
 function stopWatching() {
 
+    active?.sketches.clear();
+    playback.live(null);
     active?.draft?.abort();
     active?.controller.abort(new ChatError('Closed'));
     active = undefined;
@@ -108,7 +126,69 @@ function render(current: Active) {
     if ((text || tools.length > 0) && get().phase === 'submitted') update({ phase: 'streaming' });
 }
 
+async function showDraft(current: Active, load: (signal: AbortSignal) => Promise<DesignPreview | null>, revision?: number, requestId?: string) {
+
+    current.sketches.clear();
+    current.draft?.abort();
+    current.revision = undefined;
+    playback.live(null);
+
+    const request = new AbortController();
+
+    current.draft = request;
+
+    const { experimentId, sessionId } = current.run;
+
+    let png: string | null = null;
+
+    try {
+
+        const draft = await load(request.signal);
+
+        if (!draft || request.signal.aborted || !isCurrent(current)) return;
+
+        const { samples, ...model } = draft;
+
+        current.showingDraft = true;
+        current.revision = revision;
+        useAssembly.getState().display(model);
+
+        if (requestId && experimentId) {
+
+            const course = draft.samples && draft.parts.some((p) => p.id === 'chassis') ? await loadCourse(experimentId).catch(() => undefined) : undefined;
+
+            png = renderReview(draft, course);
+        } else if (get().notice === 'Building 3D model…') update({ notice: 'Preview updated. Still designing…' });
+    } catch {
+
+        if (!request.signal.aborted && isCurrent(current)) update({ notice: 'Waiting for the next preview…' });
+    } finally {
+
+        if (experimentId && sessionId && requestId && revision && !request.signal.aborted && isCurrent(current)) {
+
+            try {
+
+                await submitScreenshot({ experimentId, sessionId, requestId, revision, png });
+            } catch {
+
+                if (!request.signal.aborted && isCurrent(current)) update({ notice: 'Visual review unavailable.' });
+            }
+        }
+    }
+}
+
 function effect(current: Active, event: Parameters<typeof noteEngineering>[0]) {
+
+    const progress = advanceProgress(get().progress, event);
+
+    if (progress !== get().progress) update({ progress });
+
+    if (event.type === 'agent.motion') {
+
+        if (event.revision === current.revision) playback.live({ time: event.time, transforms: event.transforms });
+
+        return;
+    }
 
     const turn = get().turns.find((item) => item.id === current.assistantId);
 
@@ -130,29 +210,29 @@ function effect(current: Active, event: Parameters<typeof noteEngineering>[0]) {
         case 'agent.building':
             update({ notice: 'Building 3D model…' });
             break;
+        case 'agent.sketch':
+            if (!current.saved && !current.draft) current.sketches.add(event.part);
+            break;
+        case 'agent.progress': {
+
+            update({ notice: event.message });
+
+            if (event.iteration) {
+
+                const { id } = event.iteration;
+
+                void showDraft(current, () => revisionPreview(event.experimentId, id));
+            }
+
+            break;
+        }
+
         case 'agent.preview': {
 
-            const { experimentId } = current.run;
+            const { experimentId, sessionId, revision, requestId } = event;
 
-            if (!experimentId) break;
-            current.draft?.abort();
-
-            const request = new AbortController();
-
-            current.draft = request;
-            void loadDraft({ experimentId, sessionId: event.sessionId, revision: event.revision }, request.signal)
-                .then((draft) => {
-
-                    if (!draft || request.signal.aborted || !isCurrent(current)) return;
-                    current.showingDraft = true;
-                    useAssembly.getState().display(draft);
-
-                    if (get().notice === 'Building 3D model…') update({ notice: 'Preview updated. Still designing…' });
-                })
-                .catch(() => {
-
-                    if (!request.signal.aborted && isCurrent(current)) update({ notice: 'Waiting for the next preview…' });
-                });
+            if (requestId) update({ notice: 'Preparing visual review…' });
+            void showDraft(current, (signal) => loadDraft({ experimentId, sessionId, revision }, signal), revision, requestId);
             break;
         }
 
@@ -188,7 +268,8 @@ function handlers(current: Active) {
             current.lastEvent = Date.now();
 
             for (const item of accepted) effect(current, item);
-            render(current);
+
+            if (event.type !== 'agent.motion') render(current);
 
             if (run.status !== 'running') current.finished.resolve();
         },
@@ -231,11 +312,21 @@ function begin(run: RunState, assistantId: string, limit: number): Active {
         limit,
         showingDraft: false,
         saved: useAssembly.getState().latest,
+        sketches: sketchQueue((part) => {
+
+            if (!isCurrent(current)) return;
+            current.showingDraft = true;
+            useAssembly.getState().sketch(part);
+            update({ notice: 'Sketching ' + part.name + '…' });
+        }),
     };
 
     current.finished.promise.catch(() => {});
     controller.signal.addEventListener('abort', () => current.finished.reject(controller.signal.reason), { once: true });
     active = current;
+    update({ progress: {} });
+
+    if (current.saved && current.saved !== useAssembly.getState().model) useAssembly.getState().display(current.saved);
 
     return current;
 }
@@ -276,6 +367,9 @@ async function settle(current: Active, error?: unknown) {
 
     if (!isCurrent(current)) return;
 
+    current.sketches.clear();
+    playback.live(null);
+
     if (error !== undefined)
         update({ phase: 'error', notice: error instanceof ChatError ? error.message : 'Could not connect to the design agent. Check the server and try again.' });
 
@@ -300,11 +394,11 @@ async function settle(current: Active, error?: unknown) {
 
     if (current.showingDraft && !built) useAssembly.getState().display(current.saved);
 
-    active = undefined;
+    stopWatching();
 
     const phase = get().phase === 'error' || status === 'failed' ? 'error' : 'idle';
 
-    update({ phase, session: undefined });
+    update({ phase, session: undefined, progress: {} });
     refreshServer(current.run.designId);
 }
 
@@ -312,7 +406,7 @@ async function follow(current: Active, experimentId: string) {
 
     try {
 
-        await watchEvents(experimentId, handlers(current), current.controller.signal);
+        await watchEvents(experimentId, handlers(current), current.controller.signal, current.run.sessionId);
         await waitForEnd(current);
         await settle(current);
     } catch (error) {
@@ -353,7 +447,9 @@ function hydrate(designId: string, messages: ChatMessage[], experimentId: string
     if (failed && !messages.some((message) => message.role === 'user' && message.content === failed.text))
         turns = [...turns, { id: failed.clientMessageId, role: 'user', text: failed.text, tools: [] }];
 
-    update({ turns, ready: true, loadError: '', experimentId: state.experimentId ?? experimentId });
+    const seenIterations = turns.reduce((count, turn) => Math.max(count, (turn.result?.iterationIndex ?? -1) + 1), 0);
+
+    update({ turns, seenIterations, ready: true, loadError: '', experimentId: state.experimentId ?? experimentId });
 
     const tail = liveTail(messages);
 
@@ -428,9 +524,11 @@ async function send(text: string, clientMessageId: string) {
 
         if (!state.experimentId) {
 
+            refreshServer(designId);
+
             // First message: the experiment exists only now. Anything emitted
             // before the stream connected is recovered from stored history.
-            await watchEvents(result.experimentId, events, current.controller.signal);
+            await watchEvents(result.experimentId, events, current.controller.signal, result.sessionId);
 
             const stored = await storedReply(current);
 
@@ -448,6 +546,36 @@ async function send(text: string, clientMessageId: string) {
         }
 
         await settle(current, error);
+    }
+}
+
+export async function openDesignResult(result: DesignResult) {
+
+    const { experimentId, designId } = get();
+
+    if (!experimentId || active) return;
+
+    const before = useAssembly.getState().model;
+
+    const unchanged = () => !active && get().designId === designId && useAssembly.getState().model === before;
+
+    try {
+
+        const { items } = await loadIterations(experimentId, AbortSignal.timeout(10000));
+
+        const iteration = items[result.iterationIndex];
+
+        if (iteration && iteration.id !== before?.iterationId) {
+
+            const model = await revisionPreview(experimentId, iteration.id);
+
+            if (!unchanged()) return;
+            useAssembly.getState().inspect(model);
+        } else if (!unchanged()) return;
+        focusResult(result);
+    } catch {
+
+        if (unchanged()) update({ notice: 'Could not open this iteration.' });
     }
 }
 

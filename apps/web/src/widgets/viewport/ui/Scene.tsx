@@ -1,10 +1,11 @@
-import { useLayoutEffect, useRef, type ComponentRef } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { useEffect, useMemo, useLayoutEffect, useRef, type ComponentRef } from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import { ContactShadows, Environment, GizmoHelper, GizmoViewport, Grid, Lightformer, OrbitControls } from '@react-three/drei';
 import { Vector3 } from 'three';
 
-import { useSimulation } from '@/entities/simulation';
-import { useAssembly } from '@/entities/assembly';
+import { loadCourse, useSimulation } from '@/entities/simulation';
+import { buildCourse, useAssembly } from '@/entities/assembly';
 import { useCameraCommand } from '@/features/control-camera';
 import { useTheme } from '@/shared/components/theme';
 
@@ -18,7 +19,7 @@ const gizmoMargins: Record<GizmoPlacement, [number, number]> = {
     'top-left': [52, 116],
 };
 
-function Controls({ prepared }: { prepared: ReturnType<typeof usePreparedModel> }) {
+function Controls({ prepared, course }: { course: boolean; prepared: ReturnType<typeof usePreparedModel> }) {
 
     const ref = useRef<ComponentRef<typeof OrbitControls>>(null);
 
@@ -34,34 +35,43 @@ function Controls({ prepared }: { prepared: ReturnType<typeof usePreparedModel> 
 
         if (!controls) return;
 
-        const { result, time } = useSimulation.getState();
+        const { result, time, live } = useSimulation.getState();
 
-        const key = result?.config.trackPartId;
-
-        const origin = key === 'chassis' ? result?.frames[0].transforms[key]?.position : undefined;
+        const origin = live
+            ? prepared?.parts.find((p) => p.id === 'chassis')?.transform.position
+            : result?.config.trackPartId === 'chassis'
+              ? result.frames[0].transforms.chassis?.position
+              : undefined;
 
         const index = result ? time / result.config.timeStep : 0;
 
-        const position = origin && result ? result.frames[Math.floor(index)]?.transforms.chassis.position : undefined;
+        const position = live?.transforms.chassis?.position ?? result?.frames[Math.floor(index)]?.transforms.chassis?.position;
 
-        const next = result?.frames[Math.ceil(index)]?.transforms.chassis?.position ?? position;
+        const next = live ? position : (result?.frames[Math.ceil(index)]?.transforms.chassis?.position ?? position);
 
-        const fraction = index - Math.floor(index);
+        function displacement(axis: 'x' | 'y' | 'z') {
 
-        const x = origin && position && prepared && next ? (position.x + fraction * (next.x - position.x) - origin.x) * prepared.scale : 0;
+            if (!prepared || !origin || !position || !next) return 0;
 
-        const z = origin && position && prepared && next ? (position.z + fraction * (next.z - position.z) - origin.z) * prepared.scale : 0;
+            return (position[axis] + (index % 1) * (next[axis] - position[axis]) - origin[axis]) * prepared.scale;
+        }
 
-        if (x === followed.current.x && z === followed.current.z) return;
+        const x = displacement('x'),
+            y = course ? displacement('y') : 0,
+            z = displacement('z');
+
+        if (x === followed.current.x && y === followed.current.y && z === followed.current.z) return;
         controls.object.position.sub(followed.current);
         controls.target.sub(followed.current);
-        followed.current.set(x, 0, z);
+        followed.current.set(x, y, z);
         controls.object.position.add(followed.current);
         controls.target.add(followed.current);
         controls.update();
     });
 
     const framed = useRef(false);
+
+    const hadCourse = useRef(false);
 
     const interacted = useRef(false);
 
@@ -94,23 +104,25 @@ function Controls({ prepared }: { prepared: ReturnType<typeof usePreparedModel> 
 
             controls.target.copy(sphere?.center ?? prepared?.center ?? new Vector3()).add(followed.current);
 
-            const distance = previousScale.current * (sphere ? Math.max(0.5, sphere.radius * 4) : 14);
+            const distance = previousScale.current * (sphere ? Math.max(0.5, sphere.radius * 4) : course ? 26 : 14);
 
-            controls.object.position.copy(new Vector3(4, 7, 10).setLength(distance).add(controls.target));
+            if (course && !sphere) controls.target.x += 1.75;
+            controls.object.position.copy((course ? new Vector3(-5, 4, 10) : new Vector3(4, 7, 10)).setLength(distance).add(controls.target));
             controls.update();
         }
 
         // Fit once when the first model arrives, unless the user already moved the camera.
-        if (!interacted.current && !framed.current) frame({ target: null });
+        if (!interacted.current && (!framed.current || hadCourse.current !== course)) frame({ target: null });
 
-        if (prepared) framed.current = true;
+        framed.current = Boolean(prepared);
+        hadCourse.current = course;
 
         return useCameraCommand.subscribe((command) => {
 
             interacted.current = true;
             frame(command);
         });
-    }, [prepared]);
+    }, [prepared, course]);
 
     return (
         <OrbitControls
@@ -126,11 +138,27 @@ function Controls({ prepared }: { prepared: ReturnType<typeof usePreparedModel> 
     );
 }
 
-export default function Scene({ grid, gizmo }: { grid: boolean; gizmo: GizmoPlacement }) {
+export default function Scene({ grid, gizmo, experimentId }: { experimentId?: string; grid: boolean; gizmo: GizmoPlacement }) {
 
     const prepared = usePreparedModel();
 
     const { dark } = useTheme();
+
+    const chassis = prepared?.parts.find((p) => p.id === 'chassis');
+
+    const { data: course } = useQuery({
+        queryKey: ['course', experimentId],
+        enabled: Boolean(experimentId && chassis),
+        queryFn: ({ signal }) => (experimentId ? loadCourse(experimentId, signal) : null),
+        staleTime: Infinity,
+        retry: 1,
+    });
+
+    const origin = chassis?.transform.position.x;
+
+    const track = useMemo(() => (course && origin !== undefined ? buildCourse(course, origin, dark) : null), [course, origin, dark]);
+
+    useEffect(() => () => track?.dispose(), [track]);
 
     const moving = useSimulation((state) => Boolean(state.result || state.live));
 
@@ -147,7 +175,8 @@ export default function Scene({ grid, gizmo }: { grid: boolean; gizmo: GizmoPlac
             onPointerMissed={() => useAssembly.getState().select(null)}
             fallback={<p>WebGL is unavailable. Enable hardware acceleration and reload.</p>}
         >
-            <Controls prepared={prepared} />
+            <Controls prepared={prepared} course={Boolean(track)} />
+            {track && prepared && <primitive object={track.group} position={prepared.offset} scale={prepared.scale} />}
             <ambientLight intensity={0.55} />
             <directionalLight castShadow shadow-mapSize={[2048, 2048]} shadow-bias={-0.0002} position={[3, 10, 4]} intensity={2.2} />
             <directionalLight position={[-3, 5, -4]} intensity={1.4} />
@@ -160,12 +189,12 @@ export default function Scene({ grid, gizmo }: { grid: boolean; gizmo: GizmoPlac
             {prepared && (
                 <>
                     <Model prepared={prepared} />
-                    {!moving && !sketching && (
+                    {!track && !moving && !sketching && (
                         <ContactShadows key={prepared.parts[0].geometry.uuid + hidden.join(',')} position-y={-0.01} opacity={0.75} scale={14} blur={2} far={3} frames={1} />
                     )}
                 </>
             )}
-            {grid && (
+            {grid && !track && (
                 <Grid
                     position-y={-0.03}
                     followCamera

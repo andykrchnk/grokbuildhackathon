@@ -47,6 +47,13 @@ export function noteEngineering(event: ExperimentEvent, current: DesignResult, s
         };
     }
 
+    if (event.type === 'agent.progress' && event.iteration) {
+
+        const [, name, ...values] = event.message.split(' · ');
+
+        return { seenIterations, result: { ...current, name: name ?? current.name, summary: values.join(' · ') } };
+    }
+
     if (event.type === 'artifact.created') {
 
         return { seenIterations, result: { ...current, source: 'live' as const, artifact: event.artifact.id + ' · ' + event.artifact.mediaType } };

@@ -1,21 +1,25 @@
-import { useLayoutEffect } from 'react';
+import { useLayoutEffect, useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { Play, Pause, RotateCcw } from 'lucide-react';
+import { Play, Pause, RotateCcw, Check, X, ChevronDown } from 'lucide-react';
 
 import { useConversation } from '@/features/send-prompt';
 import type { Iteration, Objective } from '@repo/types';
 import { useAssembly } from '@/entities/assembly';
 import { useSimulation, playback, history, replay, revisionPreview, simulate, StalePreviewError, speeds } from '@/entities/simulation';
+import { Elevated } from '@/shared/lib/elevated';
+import { badgeColors } from '@/shared/ui/badge';
 import { Tool } from '@/shared/components/tool';
 import { TooltipGroup } from '@/shared/ui/tooltip';
 import { Select, SelectTrigger, SelectItem, SelectContent } from '@/shared/ui/select';
 import { Slider } from '@/shared/ui/slider';
 
-export function SimulationTimeline() {
+export function SimulationTimeline({ experimentId }: { experimentId?: string }) {
 
     const model = useAssembly((state) => state.model);
 
-    const experiment = useConversation((state) => state.experimentId);
+    const experiment = useConversation((state) => experimentId ?? state.experimentId);
+
+    const checksReady = useConversation((state) => state.progress.checksReady);
 
     const iteration = model?.iterationId;
 
@@ -23,7 +27,7 @@ export function SimulationTimeline() {
 
     const iterations = useQuery({
         queryKey: ['iterations', experiment, saved?.iterationId],
-        enabled: Boolean(experiment && iteration),
+        enabled: Boolean(experiment && (iteration || checksReady)),
         queryFn: ({ signal }) => history(experiment ?? '', signal),
         retry: false,
     });
@@ -38,7 +42,7 @@ export function SimulationTimeline() {
 
     const query = useQuery({
         queryKey: ['simulation', experiment, revision, iteration],
-        enabled: ready,
+        enabled: ready && liveTime === undefined,
         queryFn: ({ signal }) => {
 
             if (experiment && iteration) return replay(experiment, iteration, signal);
@@ -58,29 +62,43 @@ export function SimulationTimeline() {
         return () => playback.load(null);
     }, [query.data]);
 
-    if (!model) return null;
+    const checks = iteration || checksReady ? iterations.data : undefined;
 
-    if (!query.data || loaded !== query.data)
-        return (
-            <section aria-label="CAD preview" className="shrink-0 flex items-center justify-between border-t bg-panel h-14 px-4 text-caption text-muted-foreground">
-                <span>{liveTime !== undefined ? 'Live simulation' : 'sketch' in model ? 'Live sketch' : 'CAD preview'}</span>
-                {query.error instanceof StalePreviewError ? (
-                    <button onClick={() => window.location.reload()}>Design changed · Reload</button>
-                ) : query.isError ? (
-                    <button onClick={() => void query.refetch()}>Simulation unavailable · Retry</button>
-                ) : (
-                    <span className="tabular-nums">
-                        {liveTime !== undefined ? liveTime.toFixed(2) + ' s' : 'sketch' in model ? 'Approximate geometry' : ready ? 'Simulating…' : 'Static model'}
-                    </span>
-                )}
-            </section>
-        );
+    const current = checks?.items.find((item) => item.id === iteration);
+
+    if (!model && !checks?.objectives.length && !(checksReady && iterations.isError)) return null;
 
     return (
-        <>
-            {iteration && experiment && iterations.data && <IterationPicker experiment={experiment} iteration={iteration} {...iterations.data} />}
-            <PlaybackControls />
-        </>
+        <Elevated offset={2} shadowLevel={5} className="glass glass-dense overflow-hidden rounded-2xl">
+            {iterations.isError && (iteration || checksReady) && (
+                <button type="button" onClick={() => void iterations.refetch()} className="w-full p-3 text-caption">
+                    Checks unavailable · Retry
+                </button>
+            )}
+            {checks && experiment && (
+                <>
+                    {iteration && <IterationPicker experiment={experiment} iteration={iteration} {...checks} />}
+                    {checks.objectives.length > 0 && <Requirements objectives={checks.objectives} current={current} />}
+                </>
+            )}
+            {model &&
+                (liveTime === undefined && query.data && loaded === query.data ? (
+                    <PlaybackControls />
+                ) : (
+                    <section aria-label="CAD preview" className="flex items-center justify-between border-t px-4 h-10 text-caption text-muted-foreground">
+                        <span>{liveTime !== undefined ? 'Live simulation' : 'sketch' in model ? 'Live sketch' : 'CAD preview'}</span>
+                        {liveTime !== undefined ? (
+                            <span className="font-mono tabular-nums">{liveTime.toFixed(2)} s</span>
+                        ) : query.error instanceof StalePreviewError ? (
+                            <button onClick={() => window.location.reload()}>Design changed · Reload</button>
+                        ) : query.isError ? (
+                            <button onClick={() => void query.refetch()}>Simulation unavailable · Retry</button>
+                        ) : (
+                            <span>{'sketch' in model ? 'Approximate geometry' : ready ? 'Simulating…' : 'Static model'}</span>
+                        )}
+                    </section>
+                ))}
+        </Elevated>
     );
 }
 
@@ -89,7 +107,7 @@ function PlaybackControls() {
     const { playing, time, speed, duration } = useSimulation();
 
     return (
-        <section aria-label="Simulation" className="@container shrink-0 border-t bg-panel select-none tabular-nums">
+        <section aria-label="Simulation" className="@container shrink-0 border-t select-none tabular-nums">
             <div className="flex flex-wrap items-center px-2 py-2 gap-y-1 @[448px]:px-3 @[448px]:gap-1">
                 <TooltipGroup>
                     <Tool label={playing ? 'Pause' : 'Play'} onClick={playback.toggle} className="text-foreground">
@@ -139,26 +157,73 @@ function PlaybackControls() {
     );
 }
 
-function measurement(item: Iteration, objective?: Objective) {
+function formatValue(value: number, unit: string) {
 
-    if (!objective) return '';
-
-    const metric = item.evaluation.metrics.find((m) => m.metric === objective.metric && m.unit === objective.unit);
-
-    const name = objective.metric.replace(/([A-Z])/g, ' $1').toLowerCase();
-
-    if (!metric) return name + ' unavailable';
-
-    return (name === metric.unit ? '' : name + ' ') + Number(metric.value.toFixed(3)) + (metric.unit === 'deg' ? '°' : ' ' + metric.unit);
+    return Number(value.toFixed(3)) + (unit === 'deg' ? '°' : ' ' + unit);
 }
 
-function IterationPicker({ experiment, iteration, items, objectives, partial }: { experiment: string; iteration: string } & Awaited<ReturnType<typeof history>>) {
+function Requirements({ objectives, current }: { objectives: readonly Objective[]; current?: Iteration }) {
+
+    const evaluation = current?.evaluation;
+
+    const [expanded, setExpanded] = useState(() => globalThis.matchMedia?.('(min-width: 1240px)').matches ?? true);
+
+    const failed = evaluation && !evaluation.passed ? evaluation.failures.length : 0;
+
+    return (
+        <section aria-label="Frozen checks" className="px-3.5 py-2.5 text-caption">
+            <button
+                type="button"
+                aria-expanded={expanded}
+                onClick={() => setExpanded(!expanded)}
+                className="flex items-center justify-between w-full rounded-sm text-muted-foreground hover:text-foreground focus-visible:ring-1 focus-visible:ring-(--focus-ring)"
+            >
+                <span className="flex items-center gap-1">
+                    Frozen checks
+                    <ChevronDown className={expanded ? 'size-3.5 rotate-180' : 'size-3.5'} />
+                </span>
+                <span>{expanded ? (evaluation ? 'Measured' : 'Target') : evaluation ? (failed ? failed + ' failed' : 'Passed') : objectives.length + ' targets'}</span>
+            </button>
+            <div hidden={!expanded} className="mt-1.5 max-h-[min(22dvh,10rem)] overflow-auto">
+                {objectives.map((o) => {
+
+                    const metric = evaluation?.metrics.find((m) => m.metric === o.metric && m.unit === o.unit);
+
+                    const failure = evaluation && !evaluation.passed ? evaluation.failures.find((f) => f.objectiveId === o.id) : undefined;
+
+                    const name = o.metric.replace(/([A-Z])/g, ' $1').replace(/^./, (c) => c.toUpperCase());
+
+                    const target = (o.operator === 'atLeast' ? '≥ ' : '≤ ') + formatValue(o.target, o.unit);
+
+                    return (
+                        <div key={o.id} title={failure?.reason ?? name + ' ' + target} className="flex h-6 items-center gap-2 whitespace-nowrap tabular-nums">
+                            <span className="truncate">{name}</span>
+                            <span className={evaluation ? 'text-muted-foreground' : 'ml-auto'}>{target}</span>
+                            {evaluation && (
+                                <span className="ml-auto flex items-center gap-1">
+                                    {metric ? formatValue(metric.value, metric.unit) : '—'}
+                                    {failure ? (
+                                        <X aria-label="Failed" className="size-3.5" color={badgeColors.red} />
+                                    ) : (
+                                        metric && <Check aria-label="Passed" className="size-3.5" color={badgeColors.green} />
+                                    )}
+                                </span>
+                            )}
+                        </div>
+                    );
+                })}
+            </div>
+        </section>
+    );
+}
+
+function IterationPicker({ experiment, iteration, items, partial }: { experiment: string; iteration: string } & Awaited<ReturnType<typeof history>>) {
 
     function label(item: Iteration, index: number) {
 
         const outcome = item.evaluation.passed ? (partial ? 'Partial' : 'Passed') : 'Failed';
 
-        return ['Iteration ' + String(index + 1).padStart(2, '0'), outcome, measurement(item, objectives[0])].filter(Boolean).join(' · ');
+        return 'Iteration ' + String(index + 1).padStart(2, '0') + ' · ' + outcome;
     }
 
     const latest = useAssembly((state) => state.latest);
@@ -175,13 +240,8 @@ function IterationPicker({ experiment, iteration, items, objectives, partial }: 
 
     if (!current) return null;
 
-    const summary = objectives
-        .slice(1)
-        .map((o) => measurement(current, o))
-        .join(' · ');
-
     return (
-        <div className="flex items-center justify-between border-t bg-panel px-3 h-10 text-caption shrink-0">
+        <div className="flex items-center justify-between border-b px-2 h-10 text-caption">
             <Select
                 size="compact"
                 value={iteration}
@@ -200,9 +260,11 @@ function IterationPicker({ experiment, iteration, items, objectives, partial }: 
                     ))}
                 </SelectContent>
             </Select>
-            <span title={summary} className="text-muted-foreground truncate">
-                {change.isError ? 'Could not load iteration' : summary}
-            </span>
+            {change.isError && (
+                <span role="alert" className="text-muted-foreground truncate">
+                    Could not load iteration
+                </span>
+            )}
         </div>
     );
 }

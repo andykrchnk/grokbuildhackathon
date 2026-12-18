@@ -1,4 +1,4 @@
-import { useId, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useEffect, useRef, useId, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { useQueryClient } from '@tanstack/react-query';
 import { ArrowRight, ChevronUp, RotateCw } from 'lucide-react';
@@ -72,6 +72,13 @@ function statusOf(state: ConversationState, auth: Auth): RunStatus {
     const reply = latest(state.turns, 'assistant');
 
     if (!state.ready) return state.loadError ? { word: 'Unavailable', color: 'red' } : { word: 'Loading', color: 'gray' };
+
+    if (state.progress.stage && (state.phase === 'streaming' || state.phase === 'submitted')) {
+
+        const { stage, attempt } = state.progress;
+
+        return { word: stage, color: 'accent', live: true, meta: attempt && 'Attempt ' + attempt };
+    }
 
     if (state.phase === 'submitted') return { word: 'Starting', color: 'accent', live: true };
 
@@ -274,7 +281,25 @@ export function AgentDock({ open, onOpenChange, compact = false, className }: Ag
 
     const conversation = useConversation();
 
-    const { ready, turns, phase } = conversation;
+    const { ready, turns, phase, designId, progress } = conversation;
+
+    const composer = useRef<HTMLDivElement>(null);
+
+    const revealPreview = useRef(false);
+
+    useEffect(() => {
+
+        if (ready && !compact && !turns.length && document.activeElement === document.body) composer.current?.querySelector('textarea')?.focus();
+    }, [ready, compact, designId, turns.length]);
+
+    useEffect(() => {
+
+        if (revealPreview.current && progress.preview) {
+
+            revealPreview.current = false;
+            onOpenChange(false);
+        }
+    }, [progress.preview, onOpenChange]);
 
     const live = phase === 'submitted' || phase === 'streaming';
 
@@ -294,7 +319,9 @@ export function AgentDock({ open, onOpenChange, compact = false, className }: Ag
             ? 'Enable the Grok provider to start…'
             : auth.needsLogin
               ? 'Authorize Grok CLI to start…'
-              : 'Describe a design change…';
+              : turns.length
+                ? 'Describe a design change…'
+                : 'What would you like to design?';
 
     // The latest iteration stays one click away while the conversation is closed.
     const action =
@@ -356,8 +383,19 @@ export function AgentDock({ open, onOpenChange, compact = false, className }: Ag
                 )}
             </AnimatePresence>
             <Elevated offset={2} shadowLevel={5} className="glass flex flex-col gap-0.5 rounded-2xl p-1">
-                <RunStrip status={status} open={open} controls={panel} onToggle={() => onOpenChange(!open)} action={action} />
+                <RunStrip
+                    status={status}
+                    open={open}
+                    controls={panel}
+                    onToggle={() => {
+
+                        revealPreview.current = false;
+                        onOpenChange(!open);
+                    }}
+                    action={action}
+                />
                 <InputMessage
+                    ref={composer}
                     value={value}
                     onValueChange={setValue}
                     history={history}
@@ -385,6 +423,7 @@ export function AgentDock({ open, onOpenChange, compact = false, className }: Ag
                         if (blocked || !ready) return;
 
                         setValue('');
+                        revealPreview.current = true;
                         sendPrompt({ text });
                         onOpenChange(true);
                     }}

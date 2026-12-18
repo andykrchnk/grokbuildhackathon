@@ -56,6 +56,8 @@ export function mergeTurns(server: ChatTurn[], local: ChatTurn[]) {
 
         const tools = turn.tools.map((step) => ({ ...seen.tools.find((item) => item.callId === step.callId), ...step }));
 
-        return { ...turn, tools, result: turn.result ?? seen.result };
+        const result = turn.result && seen.result?.iterationIndex !== turn.result.iterationIndex ? turn.result : seen.result;
+
+        return { ...turn, tools, result };
     });
 }

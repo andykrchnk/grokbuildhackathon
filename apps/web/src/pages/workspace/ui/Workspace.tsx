@@ -1,9 +1,10 @@
-import { useCallback, useState, useSyncExternalStore } from 'react';
+import { useLayoutEffect, useCallback, useState, useSyncExternalStore } from 'react';
 import { useSearch } from '@tanstack/react-router';
 
 import type { DesignRecord } from '@repo/types';
-import { useDesign } from '@/entities/workspace';
-import { useDesignConversation } from '@/features/send-prompt';
+import { useAssembly } from '@/entities/assembly';
+import { useDesign, useExperimentPreview } from '@/entities/workspace';
+import { useConversation, useDesignConversation } from '@/features/send-prompt';
 import { cn } from '@/shared/lib/utils';
 import { AgentDock } from '@/widgets/agent-panel';
 import { AssemblyWindow } from '@/widgets/assembly-tree';
@@ -86,11 +87,11 @@ function useRememberedFlag(key: string, fallback: boolean) {
 /** A design's workspace; the route shows the home page while no design is chosen. */
 export function Workspace() {
 
-    const { design: designId } = useSearch({ from: '/' });
+    const { design: designId, experiment } = useSearch({ from: '/' });
 
     const design = useDesign(designId);
 
-    if (!designId) return null;
+    if (!designId) return experiment ? <ReplayWorkspace experimentId={experiment} /> : null;
 
     if (design.isError && !design.data) return <DesignUnavailable error={design.error} onRetry={() => void design.refetch()} />;
 
@@ -98,9 +99,30 @@ export function Workspace() {
     return <DesignWorkspace design={design.data} />;
 }
 
-function DesignWorkspace({ design }: { design: DesignRecord | undefined }) {
+function ReplayWorkspace({ experimentId }: { experimentId: string }) {
+
+    const preview = useExperimentPreview(experimentId);
+
+    useLayoutEffect(() => {
+
+        useAssembly.getState().display(preview.data ?? null);
+
+        return () => useAssembly.getState().display(null);
+    }, [preview.data]);
+
+    if (preview.isError || preview.data === null)
+        return <DesignUnavailable error={preview.error ?? new Error('No saved model was found for this experiment.')} onRetry={() => void preview.refetch()} />;
+
+    return <DesignWorkspace design={undefined} replayId={experimentId} />;
+}
+
+function DesignWorkspace({ design, replayId }: { design: DesignRecord | undefined; replayId?: string }) {
 
     useDesignConversation(design);
+
+    const activeExperiment = useConversation((state) => state.experimentId);
+
+    const experimentId = replayId ?? activeExperiment ?? design?.experimentId;
 
     const compact = useMedia(compactQuery);
 
@@ -142,11 +164,11 @@ function DesignWorkspace({ design }: { design: DesignRecord | undefined }) {
 
     return (
         <main className="relative h-dvh overflow-hidden bg-(--stage)">
-            <Viewport grid={grid} gizmo={compact ? 'top-left' : 'bottom-right'} />
+            <Viewport experimentId={experimentId} grid={grid} gizmo={compact ? 'top-left' : 'bottom-right'} />
 
             <div className="pointer-events-none absolute inset-x-3 top-3 z-20 flex items-start justify-between gap-2 min-[960px]:grid min-[960px]:grid-cols-[1fr_auto_1fr]">
                 <div className="pointer-events-auto flex min-w-0">
-                    <ProjectBar />
+                    <ProjectBar replay={Boolean(replayId)} />
                 </div>
                 <div className="pointer-events-auto flex shrink-0">
                     <CanvasTools grid={grid} onGrid={() => setGrid(!grid)} assembly={assembly} onAssembly={() => showAssembly(!assembly)} />
@@ -157,17 +179,17 @@ function DesignWorkspace({ design }: { design: DesignRecord | undefined }) {
 
             {!stacked && (
                 <div className="pointer-events-auto absolute bottom-3 left-3 z-20 w-84">
-                    <SimulationTimeline />
+                    <SimulationTimeline experimentId={replayId} />
                 </div>
             )}
 
             <div className="pointer-events-none absolute inset-x-3 bottom-3 z-20 flex flex-col items-center gap-2">
                 {stacked && !chat && (
                     <div className={cn('pointer-events-auto', column)}>
-                        <SimulationTimeline />
+                        <SimulationTimeline experimentId={replayId} />
                     </div>
                 )}
-                <AgentDock open={chat} onOpenChange={showChat} compact={compact} className={column} />
+                {!replayId && <AgentDock open={chat} onOpenChange={showChat} compact={compact} className={column} />}
             </div>
         </main>
     );
