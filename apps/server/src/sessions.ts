@@ -507,5 +507,13 @@ export function createSessions(store: ExperimentStore, provider: AgentProvider, 
         return session.draft.model;
     }
 
-    return { sendMessage, cancel, preview, submitScreenshot };
+    /** Whether a run is in flight for the experiment, optionally a specific session. */
+    function isActive(experimentId: string, sessionId?: string) {
+
+        const session = active.get(experimentId);
+
+        return session !== undefined && (sessionId === undefined || session.sessionId === sessionId);
+    }
+
+    return { sendMessage, cancel, preview, submitScreenshot, isActive };
 }

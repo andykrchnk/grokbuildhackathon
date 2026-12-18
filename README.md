@@ -7,9 +7,26 @@ pnpm setup:dev
 pnpm verify
 ```
 
-Setup installs dependencies and hooks, creates `.env` if missing and runs `pnpm run doctor`. Plain `pnpm doctor` runs pnpm’s built-in check. No app variables required yet.
+Setup installs dependencies and hooks, creates `.env` if missing and runs `pnpm run doctor`. Plain `pnpm doctor` runs pnpm’s built-in check. The server needs `MONGODB_URI` and `MONGODB_DB_NAME` in `.env`; see [Database](#database).
 
 Once the owner publishes the default branch, ask your agent to implement an issue, for example **Implement SPA-14**. This includes push, draft PR and Linear updates. See [permissions](AGENTS.md).
+
+## Database
+
+The server requires MongoDB and refuses to start, naming the missing variables, without `MONGODB_URI` and `MONGODB_DB_NAME`. Copy the real `MONGODB_URI` yourself from Railway (project spacexai-hackathon → MongoDB service → Variables), using the scoped development login, never the admin URI. Set `MONGODB_DB_NAME=spacexai`. The public TCP proxy is unencrypted, so store only synthetic data and use throwaway passwords.
+
+Bun reads `.env` from its working directory, so point it at the root file explicitly.
+
+```bash
+cd apps/server && bun --env-file=../../.env --watch src/main.ts
+```
+
+Tests never use that database. Database tests run only with `MONGODB_TEST_URI` set to an isolated standalone MongoDB, each in a throwaway database that is dropped afterwards. They are skipped without it and refused when it matches `MONGODB_URI` or a Railway host.
+
+```bash
+pnpm --filter @repo/server test
+MONGODB_TEST_URI='mongodb://127.0.0.1:27017' pnpm --filter @repo/server test
+```
 
 ## Personal setup
 

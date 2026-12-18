@@ -1,5 +1,8 @@
 import { z } from 'zod';
 
+// Relative so node:test can load this module without the @/ alias.
+import { apiFetch } from '../../../shared/api/http.ts';
+
 import { ChatError } from './agent.ts';
 
 const AuthBlockerZod = z.object({
@@ -24,7 +27,7 @@ export type AuthBlocker = z.infer<typeof AuthBlockerZod>;
 
 async function get(path: string) {
 
-    const response = await fetch('/trpc/' + path, { signal: AbortSignal.timeout(15000) });
+    const response = await apiFetch('/trpc/' + path, { signal: AbortSignal.timeout(15000) });
 
     if (!response.ok) throw new ChatError('Could not reach the design agent. Check the server and try again.');
 
@@ -33,7 +36,7 @@ async function get(path: string) {
 
 async function post(path: string) {
 
-    const response = await fetch('/trpc/' + path, {
+    const response = await apiFetch('/trpc/' + path, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({}),

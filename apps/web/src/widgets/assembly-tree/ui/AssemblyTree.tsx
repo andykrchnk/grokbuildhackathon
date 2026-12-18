@@ -1,107 +1,200 @@
-import { useRef, useState } from 'react';
-import { Box, Eye, EyeOff } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { motion } from 'motion/react';
+import { Box, Eye, EyeOff, Focus } from 'lucide-react';
 
 import { useAssembly } from '@/entities/assembly';
 import { focusCamera } from '@/features/control-camera';
 import { Tool } from '@/shared/components/tool';
 import { FluidHoverHighlight } from '@/shared/components/fluid-hover-highlight';
-import { useFluidHover } from '@/shared/hooks/use-fluid-hover';
+import { useFluidHover, useRegisterFluidHoverItem } from '@/shared/hooks/use-fluid-hover';
+import { fontWeights } from '@/shared/lib/font-weight';
 import { fluidIcons } from '@/shared/lib/icons-fluid';
-import type { Assembly } from '@repo/types';
+import { typeClass } from '@/shared/lib/size-context';
+import { spring } from '@/shared/lib/springs';
+import { cn } from '@/shared/lib/utils';
+import type { Assembly, Component } from '@repo/types';
 
-function Branch({ group }: { group: Assembly['groups'][number] }) {
+type Group = Assembly['groups'][number];
 
-    const [open, setOpen] = useState(true);
+type Register = (index: number, element: HTMLElement | null) => void;
 
-    const { selected, hidden, select, toggle } = useAssembly();
+const ChevronRight = fluidIcons['chevron-right'];
+
+// Rows sit on the compact 28px step, so their text takes the compact body size.
+const rowText = typeClass('body', 'compact');
+
+function PartRow({ part, index, register }: { part: Component; index: number; register: Register }) {
 
     const ref = useRef<HTMLDivElement>(null);
 
-    const hover = useFluidHover(ref, { gapClick: false });
+    const isSelected = useAssembly((state) => state.selected === part.id);
 
-    const Chevron = fluidIcons[open ? 'chevron-down' : 'chevron-right'];
+    const isHidden = useAssembly((state) => state.hidden.includes(part.id));
+
+    useRegisterFluidHoverItem(register, index, ref);
+
+    // A part picked in the viewport scrolls into view in the list.
+    useEffect(() => {
+
+        if (isSelected) ref.current?.scrollIntoView({ block: 'nearest' });
+    }, [isSelected]);
+
+    const Visibility = isHidden ? EyeOff : Eye;
+
+    return (
+        <div
+            ref={ref}
+            className={cn(
+                'group/part relative flex h-7 items-center rounded-lg',
+                isSelected ? 'bg-fluid-accent/15 text-foreground' : isHidden ? 'text-muted-foreground' : 'text-foreground',
+            )}
+        >
+            <button
+                type="button"
+                aria-pressed={isSelected}
+                className={cn('flex h-full min-w-0 flex-1 items-center gap-2 rounded-lg pl-2 text-left transition-[color,font-variation-settings] duration-80', rowText)}
+                style={{ fontVariationSettings: isSelected ? fontWeights.semibold : fontWeights.normal }}
+                onClick={() => useAssembly.getState().select(part.id)}
+                onDoubleClick={() => focusCamera(part.id)}
+            >
+                <Box size={14} className={cn('shrink-0', isSelected ? 'text-fluid-accent' : 'text-muted-foreground')} />
+                <span className="truncate">{part.name}</span>
+            </button>
+            <Tool
+                className={isHidden ? '' : 'pointer-fine:opacity-0 group-hover/part:opacity-100 group-focus-within/part:opacity-100 focus-visible:opacity-100'}
+                label={(isHidden ? 'Show ' : 'Hide ') + part.name}
+                size="icon-compact"
+                onClick={() => useAssembly.getState().toggle(part.id)}
+            >
+                <Visibility />
+            </Tool>
+        </div>
+    );
+}
+
+function Branch({ group, index, register }: { group: Group; index: number; register: Register }) {
+
+    const [open, setOpen] = useState(true);
+
+    const ref = useRef<HTMLButtonElement>(null);
+
+    useRegisterFluidHoverItem(register, index, ref);
 
     return (
         <div>
-            <button aria-expanded={open} className="flex h-8 gap-2 items-center px-1 w-full text-muted-foreground hover:text-foreground" onClick={() => setOpen(!open)}>
-                <Chevron size={14} />
-                {group.name}
+            <button
+                ref={ref}
+                type="button"
+                aria-expanded={open}
+                className={cn(
+                    'relative flex h-7 w-full items-center gap-1.5 rounded-lg pl-1.5 text-left text-muted-foreground transition-colors duration-80 hover:text-foreground',
+                    rowText,
+                )}
+                onClick={() => setOpen(!open)}
+            >
+                <motion.span className="flex shrink-0" initial={false} animate={{ rotate: open ? 90 : 0 }} transition={spring.moderate}>
+                    <ChevronRight size={14} />
+                </motion.span>
+                <span className="truncate">{group.name}</span>
+                {/* Centered over the parts' visibility toggles. */}
+                <span className="ml-auto w-7 shrink-0 text-center font-mono tabular-nums">{group.components.length}</span>
             </button>
             {open && (
-                <div ref={ref} {...hover.handlers} className="relative ml-3 border-l pl-1 grid gap-0.5">
-                    <FluidHoverHighlight hover={hover} className="rounded-full bg-hover" />
-                    {group.components.map(({ id, name }, i) => {
-
-                        const isHidden = hidden.includes(id);
-
-                        const Visibility = isHidden ? EyeOff : Eye;
-
-                        return (
-                            <div
-                                key={id}
-                                ref={(el) => hover.registerItem(i, el)}
-                                className={
-                                    'group/part flex items-center relative rounded-full ' +
-                                    (selected === id ? 'bg-fluid-accent/15 text-blue-800 dark:text-blue-300' : isHidden ? 'text-muted-foreground' : 'text-foreground')
-                                }
-                            >
-                                <button
-                                    aria-pressed={selected === id}
-                                    className="min-w-0 flex pl-2 h-8 gap-2 flex-1 items-center text-left"
-                                    onClick={() => select(id)}
-                                    onDoubleClick={() => focusCamera(id)}
-                                >
-                                    <Box size={15} className="text-muted-foreground shrink-0" />
-                                    <span className="truncate">{name}</span>
-                                </button>
-                                <Tool
-                                    className={isHidden ? '' : 'pointer-fine:opacity-0 group-hover/part:opacity-100 focus-visible:opacity-100 group-focus-within/part:opacity-100'}
-                                    label={(isHidden ? 'Show ' : 'Hide ') + name}
-                                    size="icon-compact"
-                                    onClick={() => toggle(id)}
-                                >
-                                    <Visibility />
-                                </Tool>
-                            </div>
-                        );
-                    })}
+                <div className="ml-[13px] border-l pl-1">
+                    {group.components.map((part, i) => (
+                        <PartRow key={part.id} part={part} index={index + 1 + i} register={register} />
+                    ))}
                 </div>
             )}
         </div>
     );
 }
 
-export function AssemblyTree() {
+function PartDetails() {
 
     const selected = useAssembly((state) => state.selected);
 
     const model = useAssembly((state) => state.model);
 
-    const groups = model?.assembly.groups ?? [];
+    const part = model?.assembly.groups.flatMap((group) => group.components).find((item) => item.id === selected);
 
-    const parts = groups.flatMap((group) => group.components);
-
-    const part = parts.find((item) => item.id === selected);
-
+    // The footer keeps its height with or without a selection, so picking a
+    // part never resizes the window.
     return (
-        <aside className="h-full border-r shrink-0 flex flex-col">
-            <h2 className="h-11 shrink-0 flex items-center px-4">
-                Assembly{' '}
-                <span className="ml-auto text-muted-foreground text-caption">
-                    {parts.length} {parts.length === 1 ? 'part' : 'parts'}
-                </span>
-            </h2>
-            <div className="px-3 pb-3 overflow-auto flex-1 [scrollbar-gutter:stable]">
-                {groups.map((group) => (
-                    <Branch key={group.name} group={group} />
-                ))}
-            </div>
-            {part && (
-                <div className="border-t shrink-0 p-4 grid gap-2">
-                    <h3>{part.name}</h3>
-                    <span className="text-muted-foreground">{part.material}</span>
+        <div className="flex h-13 shrink-0 items-center gap-2 border-t pr-1 pl-3">
+            {part ? (
+                <>
+                    <div className="grid min-w-0 flex-1">
+                        <h3 className={cn('truncate text-foreground', typeClass('body'))} style={{ fontVariationSettings: fontWeights.semibold }}>
+                            {part.name}
+                        </h3>
+                        <span className={cn('truncate text-muted-foreground', typeClass('caption'))}>{part.material}</span>
+                    </div>
+                    <Tool label="Focus part" size="icon-compact" onClick={() => focusCamera(part.id)}>
+                        <Focus />
+                    </Tool>
+                </>
+            ) : (
+                <div className="grid min-w-0 flex-1">
+                    <span className={cn('truncate text-muted-foreground', typeClass('body'))}>No part selected</span>
+                    <span className={cn('truncate text-muted-foreground', typeClass('caption'))}>Double-click a part to focus it</span>
                 </div>
             )}
-        </aside>
+        </div>
     );
+}
+
+function EmptyAssembly() {
+
+    return (
+        <div className="grid gap-0.5 px-3 pt-1 pb-4">
+            <p className={cn('text-foreground', typeClass('body'))} style={{ fontVariationSettings: fontWeights.semibold }}>
+                No parts yet
+            </p>
+            <p className={cn('text-pretty text-muted-foreground', typeClass('caption'))}>Parts appear here when a run builds the design.</p>
+        </div>
+    );
+}
+
+function Tree({ groups }: { groups: Group[] }) {
+
+    const ref = useRef<HTMLDivElement>(null);
+
+    // One highlight for the whole tree: group headers and parts are one list.
+    const hover = useFluidHover(ref, { gapClick: false });
+
+    // Each group takes one index for its header and one per part, so indices
+    // stay stable while groups collapse.
+    let next = 0;
+
+    const starts = groups.map((group) => {
+
+        const start = next;
+
+        next += 1 + group.components.length;
+
+        return start;
+    });
+
+    return (
+        <>
+            <div ref={ref} {...hover.handlers} className="relative min-h-0 flex-1 overflow-auto p-1">
+                <FluidHoverHighlight hover={hover} className="rounded-lg" />
+                {groups.map((group, i) => (
+                    <Branch key={group.name} group={group} index={starts[i]} register={hover.registerItem} />
+                ))}
+            </div>
+            <PartDetails />
+        </>
+    );
+}
+
+/** The body of the assembly window: the part tree and the selected part. */
+export function AssemblyTree() {
+
+    const model = useAssembly((state) => state.model);
+
+    const groups = model?.assembly.groups ?? [];
+
+    return groups.length ? <Tree groups={groups} /> : <EmptyAssembly />;
 }

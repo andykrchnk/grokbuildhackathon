@@ -10,6 +10,14 @@ import { useTheme } from '@/shared/components/theme';
 
 import { Model, usePreparedModel } from './Model';
 
+export type GizmoPlacement = 'bottom-right' | 'top-left';
+
+// Corner offsets in px. Top-left (narrow screens) clears the 52px top bar.
+const gizmoMargins: Record<GizmoPlacement, [number, number]> = {
+    'bottom-right': [64, 64],
+    'top-left': [52, 116],
+};
+
 function Controls({ prepared }: { prepared: ReturnType<typeof usePreparedModel> }) {
 
     const ref = useRef<ComponentRef<typeof OrbitControls>>(null);
@@ -118,7 +126,7 @@ function Controls({ prepared }: { prepared: ReturnType<typeof usePreparedModel> 
     );
 }
 
-export default function Scene({ grid }: { grid: boolean }) {
+export default function Scene({ grid, gizmo }: { grid: boolean; gizmo: GizmoPlacement }) {
 
     const prepared = usePreparedModel();
 
@@ -170,8 +178,15 @@ export default function Scene({ grid }: { grid: boolean }) {
                     sectionThickness={1}
                 />
             )}
-            <GizmoHelper alignment="bottom-left" margin={[57, 57]}>
-                <GizmoViewport scale={30} axisColors={['#ee7579', '#79cb9b', '#6b97ff']} labelColor="black" />
+            <GizmoHelper alignment={gizmo} margin={gizmoMargins[gizmo]}>
+                {/* Labels sit on the light axis discs, so dark ink reads in both themes:
+                    the light theme's foreground, or the dark theme's stage. */}
+                <GizmoViewport
+                    scale={30}
+                    axisColors={['#ee7579', '#79cb9b', '#6b97ff']}
+                    labelColor={dark ? '#0b0c0e' : '#18191b'}
+                    font="600 18px 'Mona Sans', ui-sans-serif, system-ui, sans-serif"
+                />
             </GizmoHelper>
         </Canvas>
     );

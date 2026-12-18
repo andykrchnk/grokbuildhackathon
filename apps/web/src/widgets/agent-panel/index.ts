@@ -1,1 +1,1 @@
-export { AgentPanel } from './ui/AgentPanel';
+export { AgentDock, type AgentDockProps } from './ui/AgentDock';

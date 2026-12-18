@@ -1,0 +1,21 @@
+# Local MongoDB for development and automated tests. Start it with
+# `docker compose up -d mongo`; data survives restarts in the named volume.
+# Bound to localhost only. Tests use their own throwaway database names.
+name: tendonai
+
+services:
+  mongo:
+    image: mongo:8.0
+    restart: unless-stopped
+    ports:
+      - '127.0.0.1:27017:27017'
+    volumes:
+      - mongo-data:/data/db
+    healthcheck:
+      test: ['CMD', 'mongosh', '--quiet', '--eval', 'db.adminCommand("ping").ok']
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+volumes:
+  mongo-data:
