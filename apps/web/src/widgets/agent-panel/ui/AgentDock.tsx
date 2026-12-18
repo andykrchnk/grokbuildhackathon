@@ -1,23 +1,22 @@
 import { useEffect, useRef, useId, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { useQueryClient } from '@tanstack/react-query';
-import { ArrowRight, ChevronUp, RotateCw } from 'lucide-react';
+import { ChevronUp, RotateCw } from 'lucide-react';
 
-import { historyKey, openDesignResult, retryPrompt, stopPrompt, useAgentAuth, useConversation, useSendPrompt, type ChatTurn, type ToolStep } from '@/features/send-prompt';
+import { historyKey, retryPrompt, stopPrompt, useAgentAuth, useConversation, useSendPrompt, type ChatTurn, type ToolStep } from '@/features/send-prompt';
 import { Tool } from '@/shared/components/tool';
 import { Elevated } from '@/shared/lib/elevated';
-import { fontWeights } from '@/shared/lib/font-weight';
 import { typeClass } from '@/shared/lib/size-context';
 import { spring } from '@/shared/lib/springs';
 import { cn } from '@/shared/lib/utils';
-import { Badge, badgeColors, type BadgeColor } from '@/shared/ui/badge';
+import { badgeColors, type BadgeColor } from '@/shared/ui/badge';
 import { Banner, BannerAction, BannerActions, BannerDescription, BannerTitle } from '@/shared/ui/banner';
 import { Button } from '@/shared/ui/button';
 import { ChatMessage } from '@/shared/ui/chat-message';
 import { InputMessage, type QueuedMessage } from '@/shared/ui/input-message';
 import { MessageScroller, MessageScrollerButton, MessageScrollerContent, MessageScrollerItem } from '@/shared/ui/message-scroller';
 
-import { AgentSetup, AssistantTurn, EmptyState, HistoryLoading, suggestions } from './turns';
+import { AgentSetup, AssistantTurn, HistoryLoading } from './turns';
 
 // The agent lives in one bar at the bottom of the canvas. Its top row, the run
 // strip, names what the agent is doing in a word or two, marked by color, and
@@ -171,10 +170,10 @@ function RunStrip({ status, open, controls, onToggle, action }: { status: RunSta
                 >
                     <ChevronUp className="size-4" />
                 </motion.span>
-                <Badge color={status.color} size="compact" className="shrink-0" style={{ fontVariationSettings: fontWeights.semibold }}>
+                <span className="flex min-w-0 items-center gap-2 truncate text-caption">
                     <StatusDot color={status.color} live={status.live} />
                     <StatusWord word={status.word} />
-                </Badge>
+                </span>
                 {status.meta && <span className={cn('ml-auto shrink-0 pl-2 font-mono text-muted-foreground tabular-nums', typeClass('caption'))}>{status.meta}</span>}
             </button>
             {action}
@@ -234,7 +233,7 @@ function ConversationLog({ auth, live }: { auth: Auth; live: boolean }) {
                         </BannerActions>
                     </Banner>
                 )}
-                {ready && <EmptyState auth={auth} />}
+                {ready && (blocked ? <AgentSetup auth={auth} /> : <p className="text-caption text-muted-foreground">No messages yet</p>)}
                 {notices}
             </div>
         );
@@ -309,8 +308,6 @@ export function AgentDock({ open, onOpenChange, compact = false, className }: Ag
 
     const status = statusOf(conversation, auth);
 
-    const result = latest(turns, 'assistant')?.result;
-
     const placeholder = !ready
         ? 'Loading conversation…'
         : auth.blocker?.code === 'cli_missing'
@@ -323,7 +320,6 @@ export function AgentDock({ open, onOpenChange, compact = false, className }: Ag
                 ? 'Describe a design change…'
                 : 'What would you like to design?';
 
-    // The latest iteration stays one click away while the conversation is closed.
     const action =
         phase === 'error' && conversation.failed ? (
             compact ? (
@@ -333,16 +329,6 @@ export function AgentDock({ open, onOpenChange, compact = false, className }: Ag
             ) : (
                 <Button variant="ghost" size="compact" leadingIcon={RotateCw} onClick={retryPrompt}>
                     Retry
-                </Button>
-            )
-        ) : result && !open && !live ? (
-            compact ? (
-                <Tool label="Open in viewport" size="icon-compact" onClick={() => openDesignResult(result)}>
-                    <ArrowRight />
-                </Tool>
-            ) : (
-                <Button variant="ghost" size="compact" trailingIcon={ArrowRight} onClick={() => openDesignResult(result)}>
-                    Open in viewport
                 </Button>
             )
         ) : undefined;
@@ -402,7 +388,6 @@ export function AgentDock({ open, onOpenChange, compact = false, className }: Ag
                     queue={queue}
                     onQueueChange={setQueue}
                     disabled={!ready}
-                    suggestions={open && ready && turns.length === 0 && !blocked ? suggestions : undefined}
                     status={live ? phase : phase === 'error' ? 'error' : 'idle'}
                     placeholder={placeholder}
                     sendLabel="Start run"

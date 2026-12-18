@@ -1,5 +1,4 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState, type KeyboardEvent } from 'react';
-import { Plus } from 'lucide-react';
 
 import type { DesignRecord } from '@repo/types';
 import { useExperimentPreview } from '@/entities/workspace';
@@ -7,7 +6,6 @@ import { FluidHoverHighlight } from '@/shared/components/fluid-hover-highlight';
 import { isOwnEvent, useFluidHover } from '@/shared/hooks/use-fluid-hover';
 import { Elevated } from '@/shared/lib/elevated';
 import { fontWeights } from '@/shared/lib/font-weight';
-import { KeyCap } from '@/shared/lib/key-cap';
 import { typeClass } from '@/shared/lib/size-context';
 import { cn } from '@/shared/lib/utils';
 import { Badge } from '@/shared/ui/badge';
@@ -180,14 +178,11 @@ const MOVES: Record<string, (index: number, last: number, columns: number) => nu
 };
 
 /**
- * Projects as cards, newest edit first, then a Create project tile. One tab
+ * Projects as cards, newest edit first. One tab
  * stop: arrows move in two dimensions, Home and End jump, Enter opens. A
  * ring glides from card to card under the pointer and follows focus.
  */
-export const ProjectGrid = forwardRef<ProjectGridHandle, { designs: DesignRecord[]; onOpen: (designId: string) => void; onCreate?: () => void }>(function ProjectGrid(
-    { designs, onOpen, onCreate },
-    handle,
-) {
+export const ProjectGrid = forwardRef<ProjectGridHandle, { designs: DesignRecord[]; onOpen: (designId: string) => void }>(function ProjectGrid({ designs, onOpen }, handle) {
 
     const now = useNow();
 
@@ -199,7 +194,7 @@ export const ProjectGrid = forwardRef<ProjectGridHandle, { designs: DesignRecord
 
     const [current, setCurrent] = useState(0);
 
-    const count = designs.length + (onCreate ? 1 : 0);
+    const count = designs.length;
 
     const last = count - 1;
 
@@ -263,35 +258,6 @@ export const ProjectGrid = forwardRef<ProjectGridHandle, { designs: DesignRecord
                     />
                 </li>
             ))}
-            {onCreate && (
-                <li ref={(element) => hover.registerItem(designs.length, element)} className="min-w-0">
-                    <button
-                        ref={(element) => {
-
-                            cards.current[designs.length] = element;
-                        }}
-                        type="button"
-                        tabIndex={designs.length === tabStop ? 0 : -1}
-                        aria-keyshortcuts="N"
-                        className="group/new flex h-full min-h-40 w-full scroll-mt-16 scroll-mb-3 flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-[color-mix(in_oklab,var(--foreground)_18%,transparent)] text-muted-foreground outline-none transition-colors duration-150 hover:text-foreground focus-visible:ring-[1.5px] focus-visible:ring-(--focus-ring)"
-                        onFocus={focus(designs.length)}
-                        onClick={onCreate}
-                    >
-                        <span
-                            aria-hidden
-                            className="flex size-10 items-center justify-center rounded-full border bg-panel transition-colors duration-150 group-hover/new:text-foreground"
-                        >
-                            <Plus className="size-4" />
-                        </span>
-                        <span className="flex items-center gap-2">
-                            <span className={typeClass('subtitle')}>Create project</span>
-                            <KeyCap aria-hidden className="pointer-coarse:hidden">
-                                N
-                            </KeyCap>
-                        </span>
-                    </button>
-                </li>
-            )}
         </ul>
     );
 });

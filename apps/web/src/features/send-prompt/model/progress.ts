@@ -1,6 +1,8 @@
 import type { ExperimentEvent } from '@repo/types';
 
+export type Review = { requestId: string; iterationId?: string; png: string; findings: string; observing: boolean };
 export type RunProgress = {
+    review?: Review;
     stage?: string;
     attempt?: string;
     checksReady?: boolean;
@@ -8,6 +10,22 @@ export type RunProgress = {
 };
 
 export function advanceProgress(progress: RunProgress, event: ExperimentEvent): RunProgress {
+
+    if (progress.review) {
+
+        if (event.type === 'agent.progress' && event.message.startsWith('Reviewing the simulated motion')) return { ...progress, review: { ...progress.review, observing: true } };
+
+        if (event.type === 'agent.message' && progress.review.observing) return { ...progress, review: { ...progress.review, findings: progress.review.findings + event.message } };
+
+        if (
+            event.type === 'agent.preview' ||
+            event.type === 'agent.building' ||
+            event.type === 'agent.failed' ||
+            event.type === 'agent.cancelled' ||
+            (event.type === 'agent.progress' && /^(Unverified visual|Requesting|Attempt |Repairing)/.test(event.message))
+        )
+            progress = { ...progress, review: undefined };
+    }
 
     switch (event.type) {
         case 'agent.progress': {

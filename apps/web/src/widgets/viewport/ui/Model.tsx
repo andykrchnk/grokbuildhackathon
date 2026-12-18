@@ -71,7 +71,7 @@ export function Model({ prepared }: { prepared: ReturnType<typeof prepareModel> 
                         select(id);
                     }}
                 >
-                    <meshStandardMaterial color={color} metalness={0.55} roughness={0.35} emissive="#337aff" emissiveIntensity={selected === id ? 0.65 : 0} />
+                    <meshStandardMaterial color={color} metalness={0.32} roughness={0.48} emissive="#337aff" emissiveIntensity={selected === id ? 0.65 : 0} />
                 </mesh>
             ))}
         </group>

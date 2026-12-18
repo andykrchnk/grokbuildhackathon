@@ -35,3 +35,22 @@ test('motion enters the simulation stage once, even on a resumed session', () =>
     assert.equal(advanceProgress(playing, { ...motion, time: 0.2 }), playing);
     assert.equal(advanceProgress(playing, { ...base, type: 'simulation.completed', iterationId: 'attempt', frameCount: 100 }).stage, 'Evaluating');
 });
+
+test('vision streams only observer findings and clears stale frames for a new attempt', () => {
+
+    const review = { requestId: 'review', png: 'image', observing: false, findings: '' };
+
+    const first = advanceProgress({ review }, { ...base, type: 'agent.message', message: 'Design notes' });
+
+    assert.equal(first.review?.findings, '');
+
+    const active = advanceProgress(first, { ...base, type: 'agent.progress', message: 'Reviewing the simulated motion…' });
+
+    const partial = advanceProgress(active, { ...base, type: 'agent.message', message: 'The rover ' });
+
+    const full = advanceProgress(partial, { ...base, type: 'agent.message', message: 'climbs.' });
+
+    assert.equal(full.review?.findings, 'The rover climbs.');
+    assert.equal(advanceProgress(full, { ...base, type: 'agent.progress', message: 'Attempt 2 of 3' }).review, undefined);
+    assert.equal(advanceProgress(full, { ...base, type: 'agent.cancelled' }).review, undefined);
+});

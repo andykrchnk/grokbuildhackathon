@@ -136,7 +136,11 @@ function DesignWorkspace({ design, replayId }: { design: DesignRecord | undefine
 
     const [chat, setChat] = useState(false);
 
-    const assembly = compact ? compactAssembly : wideAssembly;
+    const hasModel = useAssembly((state) => Boolean(state.model));
+
+    const [showEmpty, setShowEmpty] = useState(false);
+
+    const assembly = compact ? compactAssembly : hasModel ? wideAssembly : showEmpty;
 
     // The bottom column. Wide, it fits between the timeline card and the gizmo.
     // Stacked, it stays clear of the 272 px Assembly window on either side
@@ -148,7 +152,7 @@ function DesignWorkspace({ design, replayId }: { design: DesignRecord | undefine
     // cover each other, so opening one closes the other.
     const showAssembly = (open: boolean) => {
 
-        if (!compact) return setWideAssembly(open);
+        if (!compact) return hasModel ? setWideAssembly(open) : setShowEmpty(open);
 
         setCompactAssembly(open);
 
@@ -177,18 +181,10 @@ function DesignWorkspace({ design, replayId }: { design: DesignRecord | undefine
 
             <AssemblyWindow open={assembly} onOpenChange={showAssembly} compact={compact} />
 
-            {!stacked && (
-                <div className="pointer-events-auto absolute bottom-3 left-3 z-20 w-84">
-                    <SimulationTimeline experimentId={replayId} />
-                </div>
-            )}
-
             <div className="pointer-events-none absolute inset-x-3 bottom-3 z-20 flex flex-col items-center gap-2">
-                {stacked && !chat && (
-                    <div className={cn('pointer-events-auto', column)}>
-                        <SimulationTimeline experimentId={replayId} />
-                    </div>
-                )}
+                <div className={cn('pointer-events-auto min-w-0', stacked ? column : 'absolute bottom-0 left-0 w-84', stacked && chat && 'hidden')}>
+                    <SimulationTimeline experimentId={replayId} stacked={stacked} />
+                </div>
                 {!replayId && <AgentDock open={chat} onOpenChange={showChat} compact={compact} className={column} />}
             </div>
         </main>

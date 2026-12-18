@@ -148,12 +148,9 @@ export function HomeScreen({ designs, status, onOpen, onCreate, onRetry, creatin
                                 {status === 'loading' ? 'Loading…' : status === 'ready' && sorted.length > 0 ? `${count}, last edited first` : '\u00a0'}
                             </p>
                         </div>
-                        {/* The empty state carries its own Create project; one is enough. */}
-                        {!(status === 'ready' && sorted.length === 0) && (
-                            <Button loading={creating} leadingIcon={Plus} shortcut="N" className="shrink-0 pointer-coarse:[&_kbd]:hidden" aria-keyshortcuts="N" onClick={onCreate}>
-                                Create project
-                            </Button>
-                        )}
+                        <Button loading={creating} leadingIcon={Plus} shortcut="N" className="shrink-0 pointer-coarse:[&_kbd]:hidden" aria-keyshortcuts="N" onClick={onCreate}>
+                            Create project
+                        </Button>
                     </div>
 
                     {createError && <p role="alert">{createError}</p>}
@@ -198,7 +195,7 @@ export function HomeScreen({ designs, status, onOpen, onCreate, onRetry, creatin
                             <ProjectLoadError onRetry={onRetry} />
                         ) : sorted.length === 0 ? (
                             <div className="max-w-3xl">
-                                <ProjectsEmpty onCreate={onCreate} />
+                                <ProjectsEmpty />
                             </div>
                         ) : shown.length === 0 ? (
                             <Elevated offset={2} shadowLevel={2} className="rounded-xl px-4 py-8 text-center">
@@ -208,7 +205,7 @@ export function HomeScreen({ designs, status, onOpen, onCreate, onRetry, creatin
                                 </Button>
                             </Elevated>
                         ) : (
-                            <ProjectGrid ref={listRef} designs={shown} onOpen={onOpen} onCreate={needle ? undefined : onCreate} />
+                            <ProjectGrid ref={listRef} designs={shown} onOpen={onOpen} />
                         )}
                     </div>
                 </div>

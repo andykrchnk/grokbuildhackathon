@@ -13,7 +13,7 @@ import { TooltipGroup } from '@/shared/ui/tooltip';
 import { Select, SelectTrigger, SelectItem, SelectContent } from '@/shared/ui/select';
 import { Slider } from '@/shared/ui/slider';
 
-export function SimulationTimeline({ experimentId }: { experimentId?: string }) {
+export function SimulationTimeline({ experimentId, stacked = false }: { experimentId?: string; stacked?: boolean }) {
 
     const model = useAssembly((state) => state.model);
 
@@ -21,7 +21,17 @@ export function SimulationTimeline({ experimentId }: { experimentId?: string }) 
 
     const checksReady = useConversation((state) => state.progress.checksReady);
 
+    const review = useConversation((state) => state.progress.review);
+
+    const reviewing = useConversation((state) => state.progress.stage === 'Reviewing');
+
     const iteration = model?.iterationId;
+
+    const [visionOpen, setVisionOpen] = useState(false);
+
+    const visibleReview = review && review.iterationId === iteration ? review : undefined;
+
+    const autoReplay = reviewing && visibleReview?.iterationId ? visibleReview.requestId : undefined;
 
     const saved = useAssembly((state) => state.latest);
 
@@ -62,6 +72,11 @@ export function SimulationTimeline({ experimentId }: { experimentId?: string }) 
         return () => playback.load(null);
     }, [query.data]);
 
+    useLayoutEffect(() => {
+
+        if (autoReplay && query.data && !window.matchMedia('(prefers-reduced-motion: reduce)').matches && !useSimulation.getState().playing) playback.toggle();
+    }, [autoReplay, query.data]);
+
     const checks = iteration || checksReady ? iterations.data : undefined;
 
     const current = checks?.items.find((item) => item.id === iteration);
@@ -70,22 +85,54 @@ export function SimulationTimeline({ experimentId }: { experimentId?: string }) 
 
     return (
         <Elevated offset={2} shadowLevel={5} className="glass glass-dense overflow-hidden rounded-2xl">
-            {iterations.isError && (iteration || checksReady) && (
-                <button type="button" onClick={() => void iterations.refetch()} className="w-full p-3 text-caption">
-                    Checks unavailable · Retry
-                </button>
-            )}
-            {checks && experiment && (
-                <>
-                    {iteration && <IterationPicker experiment={experiment} iteration={iteration} {...checks} />}
-                    {checks.objectives.length > 0 && <Requirements objectives={checks.objectives} current={current} />}
-                </>
-            )}
+            <div className="max-h-[max(6rem,calc(100dvh-17rem))] overflow-y-auto">
+                {visibleReview && (
+                    <section aria-label="Agent vision" className="border-b px-3 py-2 text-caption">
+                        <div className="flex items-center gap-2">
+                            {stacked ? (
+                                <button type="button" className="flex items-center gap-1 font-medium" aria-expanded={visionOpen} onClick={() => setVisionOpen(!visionOpen)}>
+                                    Agent vision <ChevronDown className={visionOpen ? 'size-3.5 rotate-180' : 'size-3.5'} />
+                                </button>
+                            ) : (
+                                <span className="font-medium">Agent vision</span>
+                            )}
+                            <span className="text-muted-foreground">{reviewing ? (visibleReview.observing ? 'Reviewing motion…' : 'Reviewing…') : 'Reviewed'}</span>
+                            <button
+                                className="ml-auto rounded p-1 hover:bg-hover"
+                                type="button"
+                                aria-label="Dismiss agent vision"
+                                onClick={() => useConversation.setState((state) => ({ progress: { ...state.progress, review: undefined } }))}
+                            >
+                                <X className="size-3.5" />
+                            </button>
+                        </div>
+                        <div hidden={stacked && !visionOpen}>
+                            <img
+                                className="mx-auto mt-1 aspect-[2/1] max-h-[20dvh] w-full rounded-lg object-contain"
+                                width={1024}
+                                height={512}
+                                src={'data:image/png;base64,' + visibleReview.png}
+                                alt={iteration ? 'Eight simulation frames sent for review in chronological order' : 'Two CAD views sent for review'}
+                            />
+                            {iteration && (
+                                <p className="mt-2 h-[min(10dvh,4rem)] overflow-auto break-words leading-relaxed">{visibleReview.findings || 'Waiting for observations…'}</p>
+                            )}
+                        </div>
+                    </section>
+                )}
+                {iterations.isError && (iteration || checksReady) && (
+                    <button type="button" onClick={() => void iterations.refetch()} className="w-full p-3 text-caption">
+                        Checks unavailable · Retry
+                    </button>
+                )}
+                {checks && experiment && checks.objectives.length > 0 && <Requirements key={stacked ? 'stacked' : 'wide'} objectives={checks.objectives} current={current} />}
+            </div>
+            {iteration && experiment && checks && <IterationPicker experiment={experiment} iteration={iteration} {...checks} />}
             {model &&
                 (liveTime === undefined && query.data && loaded === query.data ? (
                     <PlaybackControls />
                 ) : (
-                    <section aria-label="CAD preview" className="flex items-center justify-between border-t px-4 h-10 text-caption text-muted-foreground">
+                    <section aria-label="CAD preview" className="flex items-center justify-between border-t px-4 h-11 text-caption text-muted-foreground">
                         <span>{liveTime !== undefined ? 'Live simulation' : 'sketch' in model ? 'Live sketch' : 'CAD preview'}</span>
                         {liveTime !== undefined ? (
                             <span className="font-mono tabular-nums">{liveTime.toFixed(2)} s</span>
@@ -108,7 +155,7 @@ function PlaybackControls() {
 
     return (
         <section aria-label="Simulation" className="@container shrink-0 border-t select-none tabular-nums">
-            <div className="flex flex-wrap items-center px-2 py-2 gap-y-1 @[448px]:px-3 @[448px]:gap-1">
+            <div className="flex h-11 items-center gap-1 px-2">
                 <TooltipGroup>
                     <Tool label={playing ? 'Pause' : 'Play'} onClick={playback.toggle} className="text-foreground">
                         {playing ? <Pause fill="currentColor" /> : <Play fill="currentColor" />}
@@ -117,10 +164,10 @@ function PlaybackControls() {
                         <RotateCcw />
                     </Tool>
                 </TooltipGroup>
-                <div className="order-first w-full px-2 @[448px]:order-none @[448px]:w-auto @[448px]:flex-1">
+                <div className="flex min-w-0 flex-1 items-center px-1">
                     <Slider
                         size="compact"
-                        className="mb-0"
+                        className="!mb-0"
                         label="Simulation time"
                         showHoverValue={false}
                         showValue={false}
@@ -140,7 +187,7 @@ function PlaybackControls() {
                     <span className="w-14 text-right font-mono">{time.toFixed(2).padStart(5, '0')} s</span>
                     <span className="hidden @[390px]:inline font-mono text-muted-foreground">/ {duration.toFixed(2)} s</span>
                 </div>
-                <div className="ml-auto @[448px]:ml-1">
+                <div className="shrink-0">
                     <Select size="compact" value={String(speed)} onValueChange={(value) => playback.changeSpeed(Number(value))}>
                         <SelectTrigger aria-label="Playback speed" variant="borderless" className="min-w-0 w-17 px-1.5" />
                         <SelectContent className="min-w-24">
@@ -171,7 +218,7 @@ function Requirements({ objectives, current }: { objectives: readonly Objective[
     const failed = evaluation && !evaluation.passed ? evaluation.failures.length : 0;
 
     return (
-        <section aria-label="Frozen checks" className="px-3.5 py-2.5 text-caption">
+        <section aria-label="Requirements" className="px-3.5 py-2.5 text-caption">
             <button
                 type="button"
                 aria-expanded={expanded}
@@ -179,10 +226,10 @@ function Requirements({ objectives, current }: { objectives: readonly Objective[
                 className="flex items-center justify-between w-full rounded-sm text-muted-foreground hover:text-foreground focus-visible:ring-1 focus-visible:ring-(--focus-ring)"
             >
                 <span className="flex items-center gap-1">
-                    Frozen checks
+                    Requirements
                     <ChevronDown className={expanded ? 'size-3.5 rotate-180' : 'size-3.5'} />
                 </span>
-                <span>{expanded ? (evaluation ? 'Measured' : 'Target') : evaluation ? (failed ? failed + ' failed' : 'Passed') : objectives.length + ' targets'}</span>
+                <span>{expanded ? (evaluation ? 'Measured' : 'Target') : failed ? failed + ' failed' : objectives.length + ' checks'}</span>
             </button>
             <div hidden={!expanded} className="mt-1.5 max-h-[min(22dvh,10rem)] overflow-auto">
                 {objectives.map((o) => {
@@ -241,7 +288,7 @@ function IterationPicker({ experiment, iteration, items, partial }: { experiment
     if (!current) return null;
 
     return (
-        <div className="flex items-center justify-between border-b px-2 h-10 text-caption">
+        <div className="flex items-center justify-between border-t px-2 h-10 text-caption">
             <Select
                 size="compact"
                 value={iteration}

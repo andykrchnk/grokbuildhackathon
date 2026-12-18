@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useEffect, useMemo, useLayoutEffect, useRef, type ComponentRef } from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import { ContactShadows, Environment, GizmoHelper, GizmoViewport, Grid, Lightformer, OrbitControls } from '@react-three/drei';
-import { Vector3 } from 'three';
+import { Box3, Vector3 } from 'three';
 
 import { loadCourse, useSimulation } from '@/entities/simulation';
 import { buildCourse, useAssembly } from '@/entities/assembly';
@@ -158,6 +158,8 @@ export default function Scene({ grid, gizmo, experimentId }: { experimentId?: st
 
     const track = useMemo(() => (course && origin !== undefined ? buildCourse(course, origin, dark) : null), [course, origin, dark]);
 
+    const floor = useMemo(() => (track ? new Box3().setFromObject(track.group).min.y : 0), [track]);
+
     useEffect(() => () => track?.dispose(), [track]);
 
     const moving = useSimulation((state) => Boolean(state.result || state.live));
@@ -177,9 +179,9 @@ export default function Scene({ grid, gizmo, experimentId }: { experimentId?: st
         >
             <Controls prepared={prepared} course={Boolean(track)} />
             {track && prepared && <primitive object={track.group} position={prepared.offset} scale={prepared.scale} />}
-            <ambientLight intensity={0.55} />
-            <directionalLight castShadow shadow-mapSize={[2048, 2048]} shadow-bias={-0.0002} position={[3, 10, 4]} intensity={2.2} />
-            <directionalLight position={[-3, 5, -4]} intensity={1.4} />
+            <hemisphereLight args={['#ffffff', '#dce6fa', 1.35]} />
+            <directionalLight castShadow={Boolean(track)} shadow-intensity={0.24} shadow-mapSize={[1024, 1024]} shadow-bias={-0.0002} position={[3, 12, 3]} intensity={1.65} />
+            <directionalLight position={[-3, 3, -4]} intensity={0.95} />
             <Environment resolution={128}>
                 <Lightformer position={[0, 6, 0]} rotation-x={Math.PI / 2} scale={[10, 7, 1]} intensity={1.3} />
                 <Lightformer position={[-6, 1, 0]} rotation-y={Math.PI / 2} scale={[8, 2, 1]} intensity={4} />
@@ -190,21 +192,32 @@ export default function Scene({ grid, gizmo, experimentId }: { experimentId?: st
                 <>
                     <Model prepared={prepared} />
                     {!track && !moving && !sketching && (
-                        <ContactShadows key={prepared.parts[0].geometry.uuid + hidden.join(',')} position-y={-0.01} opacity={0.75} scale={14} blur={2} far={3} frames={1} />
+                        <ContactShadows
+                            key={prepared.parts[0].geometry.uuid + hidden.join(',')}
+                            position-y={-0.01}
+                            opacity={dark ? 0.14 : 0.2}
+                            scale={10}
+                            blur={2.8}
+                            far={0.65}
+                            frames={1}
+                        />
                     )}
                 </>
             )}
-            {grid && !track && (
+            {grid && (
                 <Grid
-                    position-y={-0.03}
+                    args={[2, 2]}
+                    position-y={track && prepared ? prepared.offset.y + floor * prepared.scale - 0.03 : -0.03}
                     followCamera
                     infiniteGrid
                     cellSize={0.5}
                     sectionSize={2.5}
-                    fadeDistance={32}
-                    cellColor={dark ? '#353941' : '#bfc4ce'}
-                    sectionColor={dark ? '#555b65' : '#959ca8'}
-                    sectionThickness={1}
+                    fadeDistance={420}
+                    fadeStrength={6}
+                    cellColor={dark ? '#23272e' : '#dfe2e8'}
+                    sectionColor={dark ? '#383e48' : '#bdc3cf'}
+                    cellThickness={0.55}
+                    sectionThickness={0.85}
                 />
             )}
             <GizmoHelper alignment={gizmo} margin={gizmoMargins[gizmo]}>

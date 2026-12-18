@@ -1,13 +1,10 @@
-import { ArrowRight, Film, KeyRound, Package, RotateCw } from 'lucide-react';
+import { ArrowRight, KeyRound, RotateCw } from 'lucide-react';
 
 import { openDesignResult, useAgentAuth, type ChatTurn, type DesignResult, type ToolStep } from '@/features/send-prompt';
-import { fontWeights } from '@/shared/lib/font-weight';
 import type { IconName } from '@/shared/lib/icon-context';
 import { typeClass } from '@/shared/lib/size-context';
 import { cn } from '@/shared/lib/utils';
-import { Badge } from '@/shared/ui/badge';
 import { Banner, BannerAction, BannerActions, BannerDescription, BannerTitle, type BannerStatus } from '@/shared/ui/banner';
-import { Card, CardAction, CardButton, CardContent, CardDescription, CardFooter, CardGroup, CardHeader, CardTitle } from '@/shared/ui/card';
 import { ChatMessage } from '@/shared/ui/chat-message';
 import { CodeBlock } from '@/shared/ui/code-block';
 import { Skeleton } from '@/shared/ui/skeleton';
@@ -26,13 +23,6 @@ const toolCopy: Record<string, { label: string; icon: IconName }> = {
     Grep: { label: 'Search the workspace', icon: 'search' },
     Search: { label: 'Search the workspace', icon: 'search' },
 };
-
-export const suggestions = [
-    'Lighten the driven gear further',
-    'Raise the reduction ratio to 3:1',
-    'Add an idler so the output turns the same way',
-    'Explain how this gear pair works',
-];
 
 export function describeTool(name: string) {
 
@@ -67,39 +57,16 @@ export function ResultCard({ result }: { result: DesignResult }) {
 
     const open = () => openDesignResult(result);
 
-    const meta = [result.artifact && { icon: Film, text: result.artifact }, result.recording && { icon: Package, text: result.recording }].filter(
-        (item): item is { icon: typeof Film; text: string } => Boolean(item),
-    );
-
     return (
-        <CardGroup border="outlined" className="w-full">
-            <Card onClick={open} label={'Open ' + result.title + ', ' + result.name + ' in the viewport'}>
-                <CardHeader>
-                    <CardTitle>{result.name}</CardTitle>
-                    <CardAction>
-                        <Badge variant="dot" color="blue" size="compact">
-                            {result.title}
-                        </Badge>
-                    </CardAction>
-                    <CardDescription>{result.summary}</CardDescription>
-                </CardHeader>
-                {meta.length > 0 && (
-                    <CardContent className="flex flex-col gap-1.5">
-                        {meta.map(({ icon: Icon, text }) => (
-                            <span key={text} className={cn('flex min-w-0 items-center gap-2 text-muted-foreground', typeClass('caption'))}>
-                                <Icon className="size-3.5 shrink-0" />
-                                <span className="truncate font-mono">{text}</span>
-                            </span>
-                        ))}
-                    </CardContent>
-                )}
-                <CardFooter>
-                    <CardButton variant="secondary" icon={ArrowRight} iconPosition="end" onClick={open}>
-                        Open in viewport
-                    </CardButton>
-                </CardFooter>
-            </Card>
-        </CardGroup>
+        <button
+            type="button"
+            onClick={open}
+            className="inline-flex max-w-full items-center gap-2 rounded-md py-1 text-caption text-muted-foreground hover:text-foreground"
+            title={result.summary}
+        >
+            <span className="truncate">View {result.title}</span>
+            <ArrowRight className="size-3.5 shrink-0" />
+        </button>
     );
 }
 
@@ -146,24 +113,6 @@ export function AgentSetup({ auth }: { auth: ReturnType<typeof useAgentAuth> }) 
                 )}
             </Banner>
             {blocker?.steps && blocker.steps.length > 0 && <CodeBlock code={blocker.steps.join('\n')} language="bash" title="Setup steps" wrap />}
-        </div>
-    );
-}
-
-export function EmptyState({ auth }: { auth: ReturnType<typeof useAgentAuth> }) {
-
-    return (
-        <div className="flex min-w-0 flex-col gap-6 pt-1">
-            <AgentSetup auth={auth} />
-            <div className="flex flex-col gap-1.5">
-                <p className={typeClass('subtitle')} style={{ fontVariationSettings: fontWeights.semibold }}>
-                    No runs yet
-                </p>
-                <p className="text-pretty text-muted-foreground">
-                    Describe a change to the assembly{auth.blocked ? '' : ', or pick a suggestion under the composer'}. Each run edits the design, simulates it and adds an
-                    iteration you can open.
-                </p>
-            </div>
         </div>
     );
 }

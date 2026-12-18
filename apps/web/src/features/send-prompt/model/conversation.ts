@@ -157,7 +157,10 @@ async function showDraft(current: Active, load: (signal: AbortSignal) => Promise
 
             const course = draft.samples && draft.parts.some((p) => p.id === 'chassis') ? await loadCourse(experimentId).catch(() => undefined) : undefined;
 
+            if (request.signal.aborted || !isCurrent(current)) return;
             png = renderReview(draft, course);
+
+            if (png) update({ progress: { ...get().progress, review: { requestId, iterationId: model.iterationId, png, findings: '', observing: false } } });
         } else if (get().notice === 'Building 3D model…') update({ notice: 'Preview updated. Still designing…' });
     } catch {
 
@@ -171,7 +174,7 @@ async function showDraft(current: Active, load: (signal: AbortSignal) => Promise
                 await submitScreenshot({ experimentId, sessionId, requestId, revision, png });
             } catch {
 
-                if (!request.signal.aborted && isCurrent(current)) update({ notice: 'Visual review unavailable.' });
+                if (!request.signal.aborted && isCurrent(current)) update({ notice: 'Visual review unavailable.', progress: { ...get().progress, review: undefined } });
             }
         }
     }
@@ -398,7 +401,9 @@ async function settle(current: Active, error?: unknown) {
 
     const phase = get().phase === 'error' || status === 'failed' ? 'error' : 'idle';
 
-    update({ phase, session: undefined, progress: {} });
+    const review = get().progress.review;
+
+    update({ phase, session: undefined, progress: built && phase === 'idle' && review?.findings ? { review } : {} });
     refreshServer(current.run.designId);
 }
 
