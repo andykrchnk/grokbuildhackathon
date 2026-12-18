@@ -8,6 +8,7 @@ import { $$grok } from '@repo/agent';
 import { $$experiment } from '@repo/harness';
 import type { ExperimentEvent } from '@repo/types';
 
+import { createAgentProvider } from './agent-provider.ts';
 import { appRouter, createContext } from './index.ts';
 
 const reference = new URL('../../../examples/wheel/', import.meta.url);
@@ -24,9 +25,12 @@ async function setup(script: string, timeoutMs?: number, auth: 'oauth' | 'key' =
 
     await writeFile(executable, '#!/bin/sh\nset -eu\n' + script, { mode: 0o700 });
 
-    const credentials = auth === 'oauth' ? { loginHome: root } : { apiKey: 'fixture' };
+    const provider =
+        auth === 'oauth'
+            ? createAgentProvider({ AGENT_PROVIDER: 'grok', GROK_BIN: executable, GROK_LOGIN_HOME: root, GROK_MODEL: 'grok-4.7[fast=true]', GROK_REASONING_EFFORT: 'low' })
+            : $$grok.create({ executable, apiKey: 'fixture', timeoutMs });
 
-    const ctx = createContext(root, $$grok.create({ executable, ...credentials, timeoutMs }));
+    const ctx = createContext(root, provider);
 
     const caller = appRouter.createCaller(ctx);
 
@@ -212,6 +216,9 @@ test('OAuth keeps the CLI login separate from temporary prompts and design files
         `
 test "$GROK_MANAGED_MCPS_ENABLED" = false
 echo "$*" | grep -q -- '--disallowed-tools search_tool,use_tool'
+echo "$*" | grep -Fq -- '--model grok-4.7[fast=true]'
+echo "$*" | grep -Fq -- '--reasoning-effort low'
+test "$GROK_DISABLE_AUTOUPDATER" = 1
 test "$HOME/fake-grok" = "$0"
 test "$HOME" != "$PWD"
 test "$(dirname "$2")" != "$HOME"
