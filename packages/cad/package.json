@@ -9,6 +9,11 @@
     },
     "dependencies": {
         "@repo/types": "workspace:*",
+        "replicad": "1.2.2",
+        "replicad-opencascadejs": "1.2.1",
         "typescript": "5.9.2"
+    },
+    "devDependencies": {
+        "@types/node": "^24"
     }
 }

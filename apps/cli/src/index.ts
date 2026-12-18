@@ -2,8 +2,8 @@ import { readFile } from 'node:fs/promises';
 import { resolve, dirname, basename } from 'node:path';
 import { parseArgs } from 'node:util';
 
-import { $$experiment, $$harness, $$viewport, type Viewport, type EngineeringRuntime } from '@repo/harness';
-import { ExperimentInputZod, IdentifierZod, NotImplementedError, SimulationConfigZod } from '@repo/types';
+import { $$experiment, $$harness, $$viewport, type Viewport, type DesignSandbox, type EngineeringRuntime } from '@repo/harness';
+import { DesignFormatError, ExperimentInputZod, IdentifierZod, NotImplementedError, SimulationConfigZod } from '@repo/types';
 
 const commands = [
     'init --input <experiment.json>',
@@ -22,6 +22,7 @@ const usage = 'engine <command> --workspace <experiment-directory> [--json]';
 
 interface Dependencies {
     runtime?: EngineeringRuntime;
+    sandbox?: DesignSandbox;
     send?: Viewport['send'];
 }
 class UsageError extends Error {}
@@ -77,7 +78,7 @@ async function execute(args: string[], dependencies: Dependencies) {
         case 'history':
             return $$experiment.getIterations(context);
         case 'build':
-            return $$harness.build(context);
+            return $$harness.build(context, dependencies.sandbox);
         case 'inspect':
             return $$harness.inspect(context);
         case 'simulate':
@@ -134,7 +135,7 @@ async function run(args: string[], dependencies: Dependencies = {}) {
         const code = error instanceof NotImplementedError ? 3 : invalid ? 2 : 1;
 
         const message =
-            error instanceof UsageError || error instanceof NotImplementedError
+            error instanceof DesignFormatError || error instanceof UsageError || error instanceof NotImplementedError
                 ? error.message
                 : invalid
                   ? 'Invalid command options or input schema'

@@ -45,9 +45,13 @@ export const appRouter = t.router({
         create: procedure.input(ExperimentInputZod).mutation(({ ctx, input }) => $$experiment.create({ ...ctx.store, experimentId: crypto.randomUUID() }, input)),
         get: procedure.input(experiment).query(({ ctx, input }) => $$experiment.get({ ...ctx.store, ...input })),
         list: procedure.query(({ ctx }) => $$experiment.list(ctx.store)),
+        preview: procedure.input(experiment).query(({ ctx, input }) => $$experiment.preview({ ...ctx.store, ...input })),
         getIterations: procedure.input(experiment).query(({ ctx, input }) => $$experiment.getIterations({ ...ctx.store, ...input })),
     },
     agent: {
+        preview: procedure
+            .input(session.extend({ revision: z.int().positive() }))
+            .query(({ ctx, input }) => ctx.sessions?.preview(input.experimentId, input.sessionId, input.revision) ?? null),
         sendMessage: procedure.input(experiment.extend({ message: z.string().trim().min(1) })).mutation(({ ctx, input }) => {
 
             if (!ctx.sessions) throw new NotImplementedError('Agent session creation');

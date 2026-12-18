@@ -2,6 +2,7 @@
     "name": "@repo",
     "private": true,
     "scripts": {
+        "cad:setup": "docker build -t grokbuild-cad:1 -f packages/cad/runner/Dockerfile .",
         "build": "turbo run build",
         "dev": "turbo run dev --continue=always",
         "lint": "turbo run lint",
