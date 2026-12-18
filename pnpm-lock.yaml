@@ -183,6 +183,9 @@ importers:
       '@repo/types':
         specifier: workspace:*
         version: link:../types
+      typescript:
+        specifier: 5.9.2
+        version: 5.9.2
 
   packages/evaluation:
     dependencies:

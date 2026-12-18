@@ -1,5 +1,7 @@
 import { NotImplementedError, type CompiledDesign, type MeshData, type Collider, type DesignSource } from '@repo/types';
 
+import { validateSource } from './source.ts';
+
 export interface CadRuntime {
     readonly handle: unique symbol;
 }
@@ -47,6 +49,6 @@ function toSTL(shape: CadShape): Uint8Array {
     throw new NotImplementedError('STL export');
 }
 
-export const $$cad = { initialize, compileDesign, inspectDesign } as const;
+export const $$cad = { initialize, validateSource, compileDesign, inspectDesign } as const;
 export const $$geometry = { generateMesh, generateCollider } as const;
 export const $$cadExport = { toSTEP, toSTL } as const;

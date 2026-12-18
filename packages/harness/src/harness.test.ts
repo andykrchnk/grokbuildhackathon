@@ -106,7 +106,23 @@ test('only one concurrent publisher can commit an iteration ID', async (t) => {
             createdAt: new Date().toISOString(),
             evaluation: { passed: false, metrics: [], failures: [{ objectiveId: 'lift', reason: 'No motion' }] },
         },
-        source: { design: '// original', assembly: '// assembly' },
+        source: {
+            design: 'import { makeBox } from "replicad"; export function design(){return {plate:makeBox([0,0,0],[1000,1000,1000])}}',
+            assembly: {
+                version: 1,
+                name: 'Platform',
+                joints: [],
+                parts: [
+                    {
+                        ...component,
+                        geometry: 'plate',
+                        material: { name: component.material, density: 2700, friction: 0.3 },
+                        motion: 'fixed',
+                        transform: { position: origin, rotation: { ...origin, w: 1 } },
+                    },
+                ],
+            },
+        },
         design: {
             assembly: { name: 'Platform', groups: [{ name: 'Base', components: [component] }] },
             joints: [],
@@ -127,8 +143,129 @@ test('only one concurrent publisher can commit an iteration ID', async (t) => {
     const attempts = await Promise.allSettled([$$experiment.saveIteration(workspace, snapshot), $$experiment.saveIteration(workspace, snapshot)]);
 
     assert.equal(attempts.filter((result) => result.status === 'fulfilled').length, 1);
-    snapshot.source.design = '// changed';
+
+    const original = snapshot.source.design;
+
+    snapshot.source.design += '\n// changed';
     await assert.rejects($$experiment.saveIteration(workspace, snapshot));
-    assert.equal(await readFile(join(root, 'lift/iterations/v1/source/design.ts'), 'utf8'), '// original');
+    assert.equal(await readFile(join(root, 'lift/iterations/v1/source/design.ts'), 'utf8'), original);
+    assert.deepEqual(JSON.parse(await readFile(join(root, 'lift/iterations/v1/source/assembly.json'), 'utf8')), snapshot.source.assembly);
     assert.deepEqual(await $$experiment.getIterations(workspace), [snapshot.iteration]);
+});
+
+test('wheel source round-trips and invalid edits preserve both files', async (t) => {
+
+    const root = await mkdtemp(join(tmpdir(), 'wheel-'));
+
+    t.after(() => rm(root, { recursive: true, force: true }));
+
+    const target = { root, experimentId: 'wheel' };
+
+    const signal = new AbortController().signal;
+
+    const design = await readFile(new URL('../../../examples/wheel/design.ts', import.meta.url), 'utf8');
+
+    const json = await readFile(new URL('../../../examples/wheel/assembly.json', import.meta.url), 'utf8');
+
+    const source = $$cad.validateSource({ design, assembly: JSON.parse(json) });
+
+    const { parts, joints } = source.assembly;
+
+    assert.deepEqual(
+        parts.map((p) => p.geometry),
+        ['axle', 'wheel'],
+    );
+    assert.equal(joints[0].type, 'revolute');
+    await $$experiment.create(target, input);
+    await $$experiment.edit(
+        target,
+        async (dir) => {
+
+            await writeFile(join(dir, 'design.ts'), design);
+            await writeFile(join(dir, 'assembly.json'), json);
+        },
+        signal,
+    );
+    assert.deepEqual(await $$experiment.readSource(target), source);
+
+    for (const [code, assembly] of [
+        ['export function design( {', json],
+        ['export function design() { return { axle, wheel }; }', json],
+        ['export function design() { return { axle: missing, wheel: missing }; }', json],
+        [design.replace('return { axle, wheel }', 'if (true) return {}; return { axle, wheel }'), json],
+        ['import "node:fs";' + design, json],
+        ['void import("node:fs");' + design, json],
+        ['export default function design(){return {wheel,axle}}', json],
+        [design.replace('return { axle, wheel }', 'return { axle }'), json],
+        [design + '\n// bad JSON', '{'],
+    ]) {
+
+        await assert.rejects(
+            $$experiment.edit(
+                target,
+                async (dir) => {
+
+                    await writeFile(join(dir, 'design.ts'), code);
+                    await writeFile(join(dir, 'assembly.json'), assembly);
+                },
+                signal,
+            ),
+            /design.ts|assembly.json/,
+        );
+        assert.deepEqual(await $$experiment.readSource(target), source);
+    }
+
+    for (const patch of [
+        { version: 2 },
+        { parts: [parts[0], parts[0]] },
+        { parts: [{ ...parts[0], mesh: {} }, parts[1]] },
+        { joints: [joints[0], joints[0]] },
+        { joints: [{ ...joints[0], partB: 'missing' }] },
+        { joints: [{ ...joints[0], partB: joints[0].partA }] },
+        { joints: [{ ...joints[0], axis: { x: 0, y: 0, z: 0 } }] },
+        { joints: [{ ...joints[0], type: 'fixed' }] },
+    ])
+        assert.throws(() => $$cad.validateSource({ design, assembly: { ...source.assembly, ...patch } }), /assembly.json/);
+});
+
+test('legacy assembly placeholders migrate without overwriting existing code', async (t) => {
+
+    const root = await mkdtemp(join(tmpdir(), 'legacy-'));
+
+    t.after(() => rm(root, { recursive: true, force: true }));
+
+    const target = { root, experimentId: 'legacy' };
+
+    await $$experiment.create(target, input);
+
+    const dir = join(root, 'legacy', 'workspace');
+
+    const legacy = join(dir, 'assembly.ts');
+
+    const json = join(dir, 'assembly.json');
+
+    const signal = new AbortController().signal;
+
+    await rm(json);
+
+    const old = 'export const assembly = {}';
+
+    await writeFile(legacy, old);
+    await assert.rejects(
+        $$experiment.edit(target, async () => assert.fail('provider must not run'), signal),
+        /Convert the existing assembly.ts/,
+    );
+    assert.equal(await readFile(legacy, 'utf8'), old);
+    await assert.rejects(readFile(json), { code: 'ENOENT' });
+    await writeFile(legacy, '');
+    await $$experiment.edit(
+        target,
+        async (path) => {
+
+            assert.equal(JSON.parse(await readFile(join(path, 'assembly.json'), 'utf8')), null);
+            await assert.rejects(readFile(join(path, 'assembly.ts')), { code: 'ENOENT' });
+        },
+        signal,
+    );
+    assert.equal(JSON.parse(await readFile(json, 'utf8')), null);
 });
