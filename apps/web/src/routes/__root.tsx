@@ -1,5 +1,3 @@
-import inter from '@fontsource-variable/inter/files/inter-latin-standard-normal.woff2?url';
-import montserrat from '@fontsource-variable/montserrat/files/montserrat-latin-wght-normal.woff2?url';
 import { createRootRouteWithContext, HeadContent, Outlet, Scripts, Link } from '@tanstack/react-router';
 
 import { Providers } from '@/app/providers';
@@ -10,7 +8,7 @@ import '@/app/styles/global.css';
 
 export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()({
     head: () => ({
-        links: [inter, montserrat].map((href) => ({ rel: 'preload', as: 'font', type: 'font/woff2', crossOrigin: 'anonymous' as const, href })),
+        links: ['/fonts/mona-sans-latin.woff2'].map((href) => ({ rel: 'preload', as: 'font', type: 'font/woff2', crossOrigin: 'anonymous' as const, href })),
         meta: [{ charSet: 'utf-8' }, { name: 'viewport', content: 'width=device-width, initial-scale=1' }, { title: env.VITE_APP_NAME }],
     }),
     component: Root,

@@ -16,7 +16,10 @@ async function post(path: string, input: unknown) {
         signal: AbortSignal.timeout(15000),
     });
 
-    if (response.status === 501) throw new ChatError('The design agent is disabled. Start the server with a provider enabled.');
+    if (response.status === 501)
+        throw new ChatError(
+            'The design agent is disabled. Install Grok Build CLI, set AGENT_PROVIDER=grok with GROK_BIN/GROK_LOGIN_HOME, restart the server, then authorize in the agent panel.',
+        );
 
     if (response.status === 409) throw new ChatError('A request is already running. Please wait and try again.');
 

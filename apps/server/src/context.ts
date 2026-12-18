@@ -4,12 +4,13 @@ import type { AgentProvider } from '@repo/agent';
 import type { DesignSandbox, ExperimentStore } from '@repo/harness';
 import type { ExperimentEvent } from '@repo/types';
 
+import type { AgentAuth } from './agent-auth.ts';
 import { createSessions } from './sessions.ts';
 
 import type { ServerContext } from './router.ts';
 
 // The relay belongs to one server instance. It retains no event history.
-export function createContext(root: string, provider?: AgentProvider, sandbox?: DesignSandbox): ServerContext {
+export function createContext(root: string, provider?: AgentProvider, sandbox?: DesignSandbox, auth?: AgentAuth): ServerContext {
 
     const relay = new EventEmitter<Record<string, [ExperimentEvent]>>();
 
@@ -23,6 +24,7 @@ export function createContext(root: string, provider?: AgentProvider, sandbox?: 
 
     return {
         store,
+        auth,
         sessions: provider && createSessions(store, provider, sandbox),
         async *events(experimentId, signal) {
 

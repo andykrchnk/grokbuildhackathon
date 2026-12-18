@@ -6,6 +6,8 @@ import { createInterface } from 'node:readline';
 
 import type { AgentEvent, AgentRequest } from '@repo/types';
 
+import { $$grokAuth } from './grok-auth.ts';
+
 import type { AgentProvider } from './index.ts';
 
 type GrokOptions = {
@@ -201,4 +203,4 @@ function create({ executable, model, effort, loginHome, apiKey, timeoutMs = 300_
     return { run, cancel };
 }
 
-export const $$grok = { create } as const;
+export const $$grok = { create, status: $$grokAuth.status, login: $$grokAuth.login } as const;
