@@ -40,6 +40,8 @@ interface State {
     torque: number;
     work: number;
     contacts: number;
+    environmentIds: Map<number, string>;
+    environmentContacts: Set<string>;
     contactPairs: Map<string, [string, string]>;
     speed: number;
     acceleration: number;
@@ -177,6 +179,8 @@ function createWorld(config: WorldConfig): PhysicsWorld {
             torque: 0,
             work: 0,
             contacts: 0,
+            environmentIds: new Map(),
+            environmentContacts: new Set(),
             contactPairs: new Map(),
             speed: 0,
             acceleration: 0,
@@ -195,7 +199,9 @@ function createWorld(config: WorldConfig): PhysicsWorld {
                 rotation,
             } = object.transform;
 
-            engine.createCollider(shape(object.shape, false).setTranslation(x, y, z).setRotation(rotation));
+            const collider = engine.createCollider(shape(object.shape, false).setTranslation(x, y, z).setRotation(rotation));
+
+            active(world).environmentIds.set(collider.handle, object.id);
         }
 
         for (const part of design.parts) createBody(world, part);
@@ -237,7 +243,7 @@ function frame(world: PhysicsWorld): SimulationFrame {
         );
     }
 
-    return { step: state.step, transforms, measurements };
+    return { step: state.step, transforms, measurements, ...(state.environmentContacts.size ? { environmentContacts: Array.from(state.environmentContacts) } : {}) };
 }
 
 function step(world: PhysicsWorld) {
@@ -272,6 +278,7 @@ function step(world: PhysicsWorld) {
     }
 
     state.contacts = 0;
+    state.environmentContacts.clear();
     state.engine.forEachCollider((collider) =>
         state.engine.contactPairsWith(collider, (other) => {
 
@@ -280,6 +287,10 @@ function step(world: PhysicsWorld) {
 
                     if (!manifold.numSolverContacts()) return;
                     state.contacts++;
+
+                    const environmentId = state.environmentIds.get(collider.handle) ?? state.environmentIds.get(other.handle);
+
+                    if (environmentId) state.environmentContacts.add(environmentId);
 
                     if (state.contactPairs.size >= 16) return;
 

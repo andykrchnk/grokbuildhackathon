@@ -19,7 +19,7 @@ import { $$cad, type DesignInspection } from '@repo/cad';
 import { $$world, type WorldConfig } from '@repo/physics';
 import { $$evaluation, $$metrics } from '@repo/evaluation';
 
-import { plan, validateVehicle } from './requirements.ts';
+import { plan, platformTravel, validateVehicle } from './requirements.ts';
 import { $$experiment, type Workspace } from './experiment.ts';
 
 // Only serializable inputs cross this boundary. Never import design files into the host.
@@ -128,7 +128,9 @@ async function runIteration(context: HarnessContext, config: SimulationConfig, i
 
     const settings = task.simulation ?? config;
 
-    if (!tests && settings.trackPartId === 'chassis') validateVehicle(design);
+    const ramp = !tests && settings.trackPartId === 'chassis' && objectives.some((o) => o.metric === 'platformTravel');
+
+    if (!tests && settings.trackPartId === 'chassis') validateVehicle(design, { ramp });
 
     const id = crypto.randomUUID();
 
@@ -139,6 +141,8 @@ async function runIteration(context: HarnessContext, config: SimulationConfig, i
     const onFrame = candidate?.live?.(DesignPreviewZod.parse(design), settings);
 
     const simulation = await runPhysics(context, design, environment, settings, onFrame);
+
+    if (ramp) simulation.frames[simulation.frames.length - 1].measurements.push({ metric: 'platformTravel', value: platformTravel(simulation), unit: 'm' });
 
     if (tests) simulation.frames[simulation.frames.length - 1].measurements.push(...$$metrics.measure(design, simulation, tests));
     context.emit?.({ ...event(), type: 'simulation.completed', frameCount: simulation.frames.length });
@@ -282,6 +286,12 @@ async function optimize(context: HarnessContext, options: Optimization) {
     }
 
     const brief = testBrief(config, objectives, tests);
+
+    if (objectives.some((o) => o.metric === 'platformTravel')) {
+
+        brief.instructions +=
+            ' Start the chassis at X=Z=0. Track width 3 m. A 15 degree incline from X=1 to X=3 m leads to the elevated platform. Drive up the ramp and finish on the platform with the chassis at least 0.3 m past its edge. Aim for 100 mm radius wheels with four powered joints and enough torque for the climb. Avoid excessive speed at the crest.';
+    }
 
     options.progress('Frozen checks · ' + brief.summary);
 
