@@ -3,12 +3,12 @@ import type { Part } from '@/entities/assembly';
 
 // Relative so node:test can load this module without the @/ alias.
 import { focusCamera } from '../../control-camera/model/camera.ts';
-import { iterations, playback } from '../../../entities/simulation/model/playback.ts';
+import { playback } from '../../../entities/simulation/model/playback.ts';
 
 export type DesignCommand = { type: 'viewport.focus'; partId: Part | null };
 
 export type DesignResult = {
-    source: 'mock' | 'live';
+    source: 'live';
     iterationIndex: number;
     title: string;
     name: string;
@@ -18,39 +18,22 @@ export type DesignResult = {
     command: DesignCommand;
 };
 
-const mockIteration = iterations[1] ?? iterations[0];
-
-export const mockDesignResult: DesignResult = {
-    source: 'mock',
-    iterationIndex: 1,
-    title: mockIteration?.label ?? 'Iteration 02',
-    name: mockIteration?.name ?? 'Design revision',
-    summary: mockIteration?.summary ?? 'Mock design result.',
-    artifact: 'preview.mp4 · video/mp4 · mock artifact',
-    recording: '10 s mock recording',
-    command: { type: 'viewport.focus', partId: null },
-};
-
 /** The result card for a stored run that produced iteration `index`. */
 export function resultForIteration(index: number): DesignResult {
 
-    const iterationIndex = Math.min(iterations.length - 1, Math.max(0, index));
-
-    const iteration = iterations[iterationIndex];
-
     return {
         source: 'live',
-        iterationIndex,
-        title: iteration?.label ?? 'Iteration ' + String(index + 1).padStart(2, '0'),
-        name: iteration?.name ?? 'Design revision',
-        summary: iteration?.summary ?? '',
+        iterationIndex: index,
+        title: 'Iteration ' + String(index + 1).padStart(2, '0'),
+        name: 'Design revision',
+        summary: '',
         command: { type: 'viewport.focus', partId: null },
     };
 }
 
 export function openDesignResult(result: DesignResult) {
 
-    playback.load(Math.min(iterations.length - 1, Math.max(0, result.iterationIndex)));
+    playback.reset();
     focusCamera(result.command.partId);
 }
 
@@ -58,22 +41,9 @@ export function noteEngineering(event: ExperimentEvent, current: DesignResult, s
 
     if (event.type === 'iteration.created') {
 
-        const iterationIndex = Math.min(iterations.length - 1, seenIterations);
-
-        const iteration = iterations[iterationIndex];
-
-        playback.load(iterationIndex);
-
         return {
             seenIterations: seenIterations + 1,
-            result: {
-                ...current,
-                source: 'live' as const,
-                iterationIndex,
-                title: iteration?.label ?? event.iterationId,
-                name: iteration?.name ?? event.iterationId,
-                summary: iteration?.summary ?? current.summary,
-            },
+            result: { ...current, ...resultForIteration(seenIterations), command: current.command },
         };
     }
 
@@ -89,6 +59,6 @@ export function noteEngineering(event: ExperimentEvent, current: DesignResult, s
 
     if (event.type === 'viewport.focus') {
 
-        return { seenIterations, result: { ...current, command: { type: 'viewport.focus' as const, partId: event.partId as Part } } };
+        return { seenIterations, result: { ...current, command: { type: 'viewport.focus' as const, partId: event.partId } } };
     }
 }

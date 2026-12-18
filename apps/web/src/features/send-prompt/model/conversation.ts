@@ -10,7 +10,7 @@ import { ChatError, cancel, loadDraft, loadHistory, loadPreview, sendMessage, wa
 
 import { liveTail, mergeTurns, toTurn, toTurns } from './messages.ts';
 import { createRun, receive, replyText, replyTools, startSession, type RunState } from './reconcile.ts';
-import { mockDesignResult, noteEngineering } from './results.ts';
+import { resultForIteration, noteEngineering } from './results.ts';
 
 import type { ChatTurn } from './turns.ts';
 
@@ -112,7 +112,7 @@ function effect(current: Active, event: Parameters<typeof noteEngineering>[0]) {
 
     const turn = get().turns.find((item) => item.id === current.assistantId);
 
-    const engineering = noteEngineering(event, turn?.result ?? mockDesignResult, get().seenIterations);
+    const engineering = noteEngineering(event, turn?.result ?? resultForIteration(get().seenIterations), get().seenIterations);
 
     if (engineering) {
 
@@ -230,7 +230,7 @@ function begin(run: RunState, assistantId: string, limit: number): Active {
         lastEvent: Date.now(),
         limit,
         showingDraft: false,
-        saved: useAssembly.getState().model,
+        saved: useAssembly.getState().latest,
     };
 
     current.finished.promise.catch(() => {});

@@ -155,10 +155,18 @@ function DesignWorkspace({ design }: { design: DesignRecord | undefined }) {
 
             <AssemblyWindow open={assembly} onOpenChange={showAssembly} compact={compact} />
 
-            {!stacked && <SimulationTimeline className="pointer-events-auto absolute bottom-3 left-3 z-20 w-84" />}
+            {!stacked && (
+                <div className="pointer-events-auto absolute bottom-3 left-3 z-20 w-84">
+                    <SimulationTimeline />
+                </div>
+            )}
 
             <div className="pointer-events-none absolute inset-x-3 bottom-3 z-20 flex flex-col items-center gap-2">
-                {stacked && !chat && <SimulationTimeline className={cn('pointer-events-auto', column)} />}
+                {stacked && !chat && (
+                    <div className={cn('pointer-events-auto', column)}>
+                        <SimulationTimeline />
+                    </div>
+                )}
                 <AgentDock open={chat} onOpenChange={showChat} compact={compact} className={column} />
             </div>
         </main>
