@@ -81,7 +81,7 @@ test('headless public models load without native engines and fail explicitly', a
     }
 
     assert.equal(typeof $$cad.initialize().run, 'function');
-    await assert.rejects($$world.initialize(), NotImplementedError);
+    assert.ok((await $$world.initialize()).version);
     await assert.rejects($$harness.build({ root: tmpdir(), experimentId: 'one', runtime: null }), NotImplementedError);
 });
 
@@ -444,4 +444,58 @@ test('live CAD skips incomplete edits, keeps good drafts isolated and reuses the
     assert.equal(builds, 3);
     assert.deepEqual(seen, ['Wheel and axle', 'Updated']);
     assert.equal((await $$experiment.preview(target)).assembly.name, 'Updated');
+});
+
+test('Rapier swings the CAD pendulum around a stationary pivot and resets independently', { skip: process.env.CAD_INTEGRATION !== '1' }, async (t) => {
+
+    const example = new URL('../../../examples/pendulum/', import.meta.url);
+
+    const source = $$cad.validateSource({
+        design: await readFile(new URL('design.ts', example), 'utf8'),
+        assembly: JSON.parse(await readFile(new URL('assembly.json', example), 'utf8')),
+    });
+
+    const design = await $$harness.createSandbox().compile(source);
+
+    const config = { runtime: await $$world.initialize(), design, environment: input.environment, config: { steps: 1200, timeStep: 1 / 120 } };
+
+    const world = $$world.create(config);
+
+    const other = $$world.create(config);
+
+    t.after(() => {
+
+        $$world.dispose(world);
+        $$world.dispose(other);
+    });
+
+    const { frames } = $$world.simulate(world);
+
+    assert.equal(frames.length, 1201);
+
+    const initial = frames[0].transforms;
+
+    const crossings: number[] = [];
+
+    for (const { step, transforms } of frames) {
+
+        const { x, y, z } = transforms.bob.position;
+
+        assert.deepEqual(transforms.stand, initial.stand);
+        assert.ok(Math.abs(Math.hypot(x, y - 1.04, z) - 0.8) < 0.002);
+
+        if (step && frames[step - 1].transforms.bob.position.x > 0 && x <= 0) crossings.push(step);
+    }
+
+    assert.ok(frames[110].transforms.bob.position.x < -0.38);
+    assert.ok(crossings.length >= 5);
+
+    const smallAnglePeriod = 2 * Math.PI * Math.sqrt(0.8 / 9.81);
+
+    assert.ok(Math.abs((crossings[1] - crossings[0]) / 120 - smallAnglePeriod) < 0.06);
+    assert.deepEqual($$body.getTransform(other, 'bob'), initial.bob);
+    $$world.reset(world);
+    assert.deepEqual($$world.step(world), frames[1]);
+    $$world.dispose(world);
+    assert.throws(() => $$world.step(world), /disposed/);
 });

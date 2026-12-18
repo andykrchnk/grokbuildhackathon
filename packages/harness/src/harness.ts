@@ -1,5 +1,7 @@
 import {
     NotImplementedError,
+    DesignFormatError,
+    SimulationResultZod,
     type CompiledDesign,
     type SimulationResult,
     type EvaluationResult,
@@ -9,7 +11,7 @@ import {
     type DesignSource,
 } from '@repo/types';
 import { $$cad, type DesignInspection } from '@repo/cad';
-import type { WorldConfig } from '@repo/physics';
+import { $$world, type WorldConfig } from '@repo/physics';
 import type { $$evaluation } from '@repo/evaluation';
 
 import { $$experiment, type Workspace } from './experiment.ts';
@@ -47,9 +49,37 @@ async function inspect(context: HarnessContext): Promise<DesignInspection> {
     throw new NotImplementedError('Design inspection');
 }
 
-async function simulate(context: HarnessContext, config: SimulationConfig): Promise<SimulationResult> {
+export class StalePreviewError extends Error {}
 
-    throw new NotImplementedError('Design simulation');
+async function simulate(context: HarnessContext, config: SimulationConfig, source: { sandbox?: DesignSandbox } | { revision: string } = {}): Promise<SimulationResult> {
+
+    const { environment } = await $$experiment.get(context);
+
+    const design = 'revision' in source ? await savedDesign(context, source.revision) : await build(context, source.sandbox);
+
+    if (config.steps > 12000 || (config.steps + 1) * design.parts.length > 60000 || design.joints.length > 256)
+        throw new DesignFormatError('Simulation exceeds the playback budget.');
+
+    const runtime = context.runtime?.physics ?? (await $$world.initialize());
+
+    const world = $$world.create({ runtime, environment, design, config });
+
+    try {
+
+        return SimulationResultZod.parse($$world.simulate(world));
+    } finally {
+
+        $$world.dispose(world);
+    }
+}
+
+async function savedDesign(context: Workspace, revision: string): Promise<CompiledDesign> {
+
+    const preview = await $$experiment.preview(context);
+
+    if (preview.revision !== revision || !preview.joints) throw new StalePreviewError('Design changed. Reload the model.');
+
+    return { assembly: preview.assembly, joints: preview.joints, parts: preview.parts.map((part) => ({ ...part, colliders: [{ type: 'mesh', mesh: part.mesh }] })) };
 }
 
 // The trusted harness loads criteria from the experiment, never from CLI arguments.

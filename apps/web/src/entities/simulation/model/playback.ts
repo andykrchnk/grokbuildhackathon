@@ -1,24 +1,27 @@
 import { create } from 'zustand';
 
-export const duration = 10;
-export const iterations = [
-    { label: 'Iteration 01', name: 'Solid gears', summary: 'Both gears have solid webs.' },
-    { label: 'Iteration 02', name: 'Lightened wheel', summary: 'Eight holes reduce the mass of the driven gear. The pinion is still solid.' },
-    { label: 'Iteration 03', name: 'Lightened gear pair', summary: 'The pinion now has six holes. The driven gear keeps its eight.' },
-];
+import type { SimulationResult } from '@repo/types';
+
 export const speeds = [0.25, 0.5, 1, 2];
-export const useSimulation = create(() => ({ time: 0, playing: false, speed: 1, iteration: 2 }));
+interface PlaybackState {
+    time: number;
+    playing: boolean;
+    speed: number;
+    duration: number;
+    result: SimulationResult | null;
+}
+export const useSimulation = create<PlaybackState>(() => ({ time: 0, playing: false, speed: 1, duration: 0, result: null }));
 
 const update = useSimulation.setState;
 
 export const playback = {
     reset: () => update({ time: 0, playing: false }),
-    toggle: () => update(({ playing, time }) => ({ playing: !playing, time: time >= duration ? 0 : time })),
-    seek: (time: number) => update({ time: Math.min(duration, Math.max(0, time)) }),
+    toggle: () => update(({ playing, time, duration }) => ({ playing: duration > 0 && !playing, time: time >= duration ? 0 : time })),
+    seek: (time: number) => update(({ duration }) => ({ time: Math.min(duration, Math.max(0, time)) })),
     advance: (delta: number) =>
         update((state) => {
 
-            const { time, speed, playing } = state;
+            const { time, speed, playing, duration } = state;
 
             if (!playing) return state;
 
@@ -27,5 +30,5 @@ export const playback = {
             return { time: next, playing: next < duration };
         }),
     changeSpeed: (speed: number) => update({ speed }),
-    load: (iteration: number) => update({ iteration, time: 0, playing: false }),
+    load: (result: SimulationResult | null) => update({ result, duration: result ? result.config.steps * result.config.timeStep : 0, time: 0, playing: false }),
 };

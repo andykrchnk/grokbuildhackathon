@@ -48,7 +48,7 @@ function Disc({ radius, height, y, color, part, sides = 64 }: { radius: number; 
     );
 }
 
-function Gear({ small }: { small: boolean }) {
+function Gear({ small, lightened = true }: { small: boolean; lightened?: boolean }) {
 
     const wheel = useRef<Group>(null);
 
@@ -57,8 +57,6 @@ function Gear({ small }: { small: boolean }) {
     const shaft = small ? 'input' : 'output';
 
     const color = small ? '#427fff' : steel;
-
-    const lightened = useSimulation((state) => state.iteration >= (small ? 2 : 1));
 
     const profile = useMemo(() => gearProfile(small ? 16 : 32, lightened), [small, lightened]);
 
