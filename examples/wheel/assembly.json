@@ -1,0 +1,97 @@
+{
+    "version": 1,
+    "name": "Wheel and axle",
+    "parts": [
+        {
+            "id": "axle",
+            "name": "Axle",
+            "geometry": "axle",
+            "motion": "fixed",
+            "material": {
+                "name": "Steel",
+                "density": 7850,
+                "friction": 0.3
+            },
+            "transform": {
+                "position": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "rotation": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0,
+                    "w": 1
+                }
+            }
+        },
+        {
+            "id": "wheel",
+            "name": "Wheel",
+            "geometry": "wheel",
+            "motion": "dynamic",
+            "material": {
+                "name": "Aluminum",
+                "density": 2700,
+                "friction": 0.3
+            },
+            "transform": {
+                "position": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "rotation": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0,
+                    "w": 1
+                }
+            }
+        }
+    ],
+    "joints": [
+        {
+            "id": "bearing",
+            "partA": "axle",
+            "partB": "wheel",
+            "type": "revolute",
+            "frameA": {
+                "position": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "rotation": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0,
+                    "w": 1
+                }
+            },
+            "frameB": {
+                "position": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "rotation": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0,
+                    "w": 1
+                }
+            },
+            "axis": {
+                "x": 0,
+                "y": 0,
+                "z": 1
+            },
+            "motor": {
+                "targetVelocity": 2,
+                "maxTorque": 0.5
+            }
+        }
+    ]
+}

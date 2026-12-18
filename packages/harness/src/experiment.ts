@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, rename, rm, readFile, writeFile, readdir, lstat } from 
 import { join, isAbsolute } from 'node:path';
 
 import {
+    DesignFormatError,
     IterationSnapshotZod,
     type IterationSnapshot,
     ExperimentZod,
@@ -13,6 +14,9 @@ import {
     type ExperimentEvent,
     type Iteration,
 } from '@repo/types';
+import { $$cad } from '@repo/cad';
+
+const files = ['design.ts', 'assembly.json'] as const;
 
 const IterationMetadataZod = IterationZod.omit({ evaluation: true });
 
@@ -60,9 +64,9 @@ async function create(workspace: Workspace, input: ExperimentInput): Promise<Exp
         await writeFile(join(dir, name + '.json'), JSON.stringify(experiment[name], null, 2), { flag: 'wx', mode: 0o444 });
     }
 
-    for (const name of ['design.ts', 'assembly.ts']) {
+    for (const name of files) {
 
-        await writeFile(join(dir, 'workspace', name), '', { flag: 'wx' });
+        await writeFile(join(dir, 'workspace', name), name === 'assembly.json' ? 'null\n' : '', { flag: 'wx' });
     }
 
     workspace.emit?.({ type: 'experiment.created', eventId: crypto.randomUUID(), timestamp: new Date().toISOString(), experimentId: experiment.id });
@@ -116,6 +120,8 @@ async function saveIteration(workspace: Workspace, input: IterationSnapshot): Pr
 
     const { iteration, source, design, simulation } = IterationSnapshotZod.parse(input);
 
+    $$cad.validateSource(source);
+
     const { evaluation, ...metadata } = iteration;
 
     if (metadata.experimentId !== workspace.experimentId) throw new Error('Iteration identity mismatch');
@@ -132,7 +138,7 @@ async function saveIteration(workspace: Workspace, input: IterationSnapshot): Pr
         const options = { flag: 'wx', mode: 0o444 };
 
         await writeFile(join(staging, 'source/design.ts'), source.design, options);
-        await writeFile(join(staging, 'source/assembly.ts'), source.assembly, options);
+        await writeFile(join(staging, 'source/assembly.json'), JSON.stringify(source.assembly, null, 2), options);
 
         for (const [name, value] of Object.entries({ iteration: metadata, assembly: design, simulation, evaluation })) {
 
@@ -185,7 +191,7 @@ async function getIterations(workspace: Workspace): Promise<Iteration[]> {
     return results.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
 }
 
-async function readSource(dir: string, name: string) {
+async function readFileText(dir: string, name: string) {
 
     const path = join(dir, name);
 
@@ -194,6 +200,38 @@ async function readSource(dir: string, name: string) {
     if (!stat.isFile() || stat.nlink !== 1 || stat.size > 2_000_000) throw new Error('Invalid design source');
 
     return readFile(path, 'utf8');
+}
+
+async function parseFiles(dir: string) {
+
+    const design = await readFileText(dir, 'design.ts');
+
+    const json = await readFileText(dir, 'assembly.json');
+
+    let assembly: unknown;
+
+    try {
+
+        assembly = JSON.parse(json);
+    } catch {
+
+        throw new DesignFormatError('assembly.json: expected valid JSON');
+    }
+
+    return $$cad.validateSource({ design, assembly });
+}
+
+async function readSource(workspace: Workspace) {
+
+    const dir = directory(workspace);
+
+    await ensureDirectory(dir);
+
+    const path = join(dir, 'workspace');
+
+    await ensureDirectory(path);
+
+    return parseFiles(path);
 }
 
 // Providers work on a disposable copy. Only the two source files can come back.
@@ -206,7 +244,14 @@ async function edit(workspace: Workspace, run: (path: string) => Promise<void>, 
     await ensureDirectory(dir);
     await ensureDirectory(source);
 
-    const names = ['design.ts', 'assembly.ts'];
+    // Only migrate an empty legacy placeholder. Never interpret old TypeScript as JSON.
+    const entries = await readdir(source);
+
+    if (!entries.includes('assembly.json') && entries.includes('assembly.ts')) {
+
+        if ((await readFileText(source, 'assembly.ts')).trim()) throw new DesignFormatError('Convert the existing assembly.ts to assembly.json before editing');
+        await writeFile(join(source, 'assembly.json'), 'null\n', { flag: 'wx' });
+    }
 
     const scratch = await mkdtemp(join(tmpdir(), 'engineering-'));
 
@@ -214,9 +259,9 @@ async function edit(workspace: Workspace, run: (path: string) => Promise<void>, 
 
         const original = new Map<string, string>();
 
-        for (const name of names) {
+        for (const name of files) {
 
-            const text = await readSource(source, name);
+            const text = await readFileText(source, name);
 
             original.set(name, text);
             await writeFile(join(scratch, name), text, { flag: 'wx' });
@@ -232,15 +277,23 @@ async function edit(workspace: Workspace, run: (path: string) => Promise<void>, 
 
         try {
 
-            for (const name of names) {
+            let changed = false;
 
-                if ((await readSource(source, name)) !== original.get(name)) throw new Error('Source changed during editing');
-                await writeFile(join(stage, name), await readSource(scratch, name), { flag: 'wx' });
+            for (const name of files) {
+
+                if ((await readFileText(source, name)) !== original.get(name)) throw new Error('Source changed during editing');
+
+                const text = await readFileText(scratch, name);
+
+                if (text !== original.get(name)) changed = true;
+                await writeFile(join(stage, name), text, { flag: 'wx' });
             }
 
+            if (!changed) return;
+            await parseFiles(stage);
             signal.throwIfAborted();
 
-            for (const name of names) await rename(join(stage, name), join(source, name));
+            for (const name of files) await rename(join(stage, name), join(source, name));
         } finally {
 
             await rm(stage, { recursive: true, force: true });
@@ -251,4 +304,4 @@ async function edit(workspace: Workspace, run: (path: string) => Promise<void>, 
     }
 }
 
-export const $$experiment = { edit, create, get, list, getIterations, saveIteration } as const;
+export const $$experiment = { edit, create, get, list, readSource, getIterations, saveIteration } as const;

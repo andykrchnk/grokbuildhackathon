@@ -52,7 +52,7 @@ function create({ executable, loginHome, apiKey, timeoutMs = 300_000 }: GrokOpti
                     '--prompt-file',
                     prompt,
                     '--rules',
-                    instructions + ' Use the built-in write tool directly for edits. The only files are ' + join(cwd, 'design.ts') + ' and ' + join(cwd, 'assembly.ts') + '.',
+                    instructions + ' Use the built-in write tool directly for edits. The only files are ' + join(cwd, 'design.ts') + ' and ' + join(cwd, 'assembly.json') + '.',
                     '--cwd',
                     cwd,
                     '--output-format',

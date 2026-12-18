@@ -8,6 +8,7 @@
         "check-types": "tsc"
     },
     "dependencies": {
-        "@repo/types": "workspace:*"
+        "@repo/types": "workspace:*",
+        "typescript": "5.9.2"
     }
 }

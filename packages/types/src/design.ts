@@ -26,10 +26,12 @@ export type Motor = z.infer<typeof MotorZod>;
 
 const connection = { id: IdentifierZod, partA: IdentifierZod, partB: IdentifierZod, frameA: TransformZod, frameB: TransformZod };
 
+const AxisZod = Vector3Zod.refine(({ x, y, z }) => Math.abs(Math.hypot(x, y, z) - 1) < 1e-5, 'Expected a unit joint axis');
+
 export const JointZod = z.discriminatedUnion('type', [
-    z.object({ ...connection, type: z.literal('fixed') }),
-    z.object({ ...connection, type: z.literal('revolute'), axis: Vector3Zod, motor: MotorZod.optional() }),
-    z.object({ ...connection, type: z.literal('prismatic'), axis: Vector3Zod }),
+    z.strictObject({ ...connection, type: z.literal('fixed') }),
+    z.strictObject({ ...connection, type: z.literal('revolute'), axis: AxisZod, motor: MotorZod.optional() }),
+    z.strictObject({ ...connection, type: z.literal('prismatic'), axis: AxisZod }),
 ]);
 export type Joint = z.infer<typeof JointZod>;
 
@@ -50,5 +52,29 @@ export const CompiledDesignZod = z.object({ assembly: AssemblyZod, parts: z.arra
 }, 'Expected unique IDs, matching assembly members and valid joint endpoints');
 export type CompiledDesign = z.infer<typeof CompiledDesignZod>;
 
-export const DesignSourceZod = z.object({ design: z.string(), assembly: z.string() });
+export const AssemblyPartZod = PartZod.omit({ mesh: true, colliders: true }).extend({ geometry: IdentifierZod }).strict();
+export type AssemblyPart = z.infer<typeof AssemblyPartZod>;
+
+export const AssemblyDefinitionZod = z
+    .strictObject({
+        version: z.literal(1),
+        name: z.string().trim().min(1),
+        parts: z.array(AssemblyPartZod).min(1),
+        joints: z.array(JointZod),
+    })
+    .superRefine(({ parts, joints }, ctx) => {
+
+        const ids = new Set(parts.map((part) => part.id));
+
+        if (ids.size !== parts.length) ctx.addIssue({ code: 'custom', path: ['parts'], message: 'Duplicate part ID' });
+
+        if (new Set(joints.map((joint) => joint.id)).size !== joints.length) ctx.addIssue({ code: 'custom', path: ['joints'], message: 'Duplicate joint ID' });
+        joints.forEach(({ partA, partB }, index) => {
+
+            if (partA === partB || !ids.has(partA) || !ids.has(partB)) ctx.addIssue({ code: 'custom', path: ['joints', index], message: 'Expected two distinct existing parts' });
+        });
+    });
+export type AssemblyDefinition = z.infer<typeof AssemblyDefinitionZod>;
+
+export const DesignSourceZod = z.strictObject({ design: z.string().refine((text) => text.trim().length > 0), assembly: AssemblyDefinitionZod });
 export type DesignSource = z.infer<typeof DesignSourceZod>;

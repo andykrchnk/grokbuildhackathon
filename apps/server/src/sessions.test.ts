@@ -10,6 +10,12 @@ import type { ExperimentEvent } from '@repo/types';
 
 import { appRouter, createContext } from './index.ts';
 
+const reference = new URL('../../../examples/wheel/', import.meta.url);
+
+const design = await readFile(new URL('design.ts', reference), 'utf8');
+
+const assembly = await readFile(new URL('assembly.json', reference), 'utf8');
+
 async function setup(script: string, timeoutMs?: number, auth: 'oauth' | 'key' = 'key') {
 
     const root = await mkdtemp(join(tmpdir(), 'session-test-'));
@@ -73,7 +79,13 @@ test "$XAI_API_KEY" = fixture
 test ! -e ../objectives.json
 echo '{"type":"thought","data":"private"}'
 echo '{"type":"tool_call","toolCallId":"id:1","toolName":"Write","rawInput":"private"}'
-echo 'export const length = 1' > design.ts
+echo "$4" | grep -q assembly.json
+cat > design.ts <<'DESIGN'
+${design}
+DESIGN
+cat > assembly.json <<'ASSEMBLY'
+${assembly}
+ASSEMBLY
 echo '{"type":"tool_call_update","toolCallId":"id:1","status":"completed"}'
 echo '{"type":"text","data":"Edited"}'
 echo '{"type":"end","stopReason":"end_turn"}'`);
@@ -84,7 +96,7 @@ echo '{"type":"end","stopReason":"end_turn"}'`);
         await session.done;
         expect(session.events.map((e) => e.type)).toEqual(['agent.started', 'agent.tool.started', 'agent.tool.completed', 'agent.message', 'agent.completed']);
         expect(JSON.stringify(session.events)).not.toContain('private');
-        expect(await session.design()).toContain('length = 1');
+        expect(await session.design()).toContain('function design()');
     } finally {
 
         await session.cleanup();
@@ -116,9 +128,10 @@ exec sleep 10`);
 
 for (const [name, script] of Object.entries({
     malformed: 'echo private',
+    invalidAssembly: `echo invalid > assembly.json; echo '{"type":"end","stopReason":"end_turn"}'`,
     truncated: 'exit 0',
     failed: `echo '{"type":"end","stopReason":"end_turn"}'; exit 1`,
-    symlink: `rm assembly.ts; ln -s /etc/passwd assembly.ts; echo '{"type":"end","stopReason":"end_turn"}'`,
+    symlink: `rm assembly.json; ln -s /etc/passwd assembly.json; echo '{"type":"end","stopReason":"end_turn"}'`,
     timeout: 'exec sleep 10',
 })) {
 
@@ -149,11 +162,12 @@ test('a different provider can continue from the saved source without Grok confi
     const ctx = createContext(root, {
         async *run(request) {
 
-            const file = join(request.workspace, 'assembly.ts');
+            const file = join(request.workspace, 'design.ts');
 
             const previous = await readFile(file, 'utf8');
 
-            await writeFile(file, previous + request.message);
+            await writeFile(join(request.workspace, 'assembly.json'), assembly);
+            await writeFile(file, (previous || design) + '\n// ' + request.message);
             yield { type: 'agent.message', message: previous, eventId: crypto.randomUUID(), timestamp: new Date().toISOString(), sessionId: request.sessionId, experimentId };
         },
         async cancel() {},
@@ -185,7 +199,7 @@ test('a different provider can continue from the saved source without Grok confi
             expect(await done.promise).toBe('agent.completed');
         }
 
-        expect(await readFile(join(root, experimentId, 'workspace/assembly.ts'), 'utf8')).toBe('onetwo');
+        expect(await readFile(join(root, experimentId, 'workspace/design.ts'), 'utf8')).toBe(design + '\n// one\n// two');
     } finally {
 
         await rm(root, { force: true, recursive: true });

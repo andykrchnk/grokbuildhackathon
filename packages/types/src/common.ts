@@ -10,3 +10,5 @@ export class NotImplementedError extends Error {
         this.name = 'NotImplementedError';
     }
 }
+
+export class DesignFormatError extends Error {}

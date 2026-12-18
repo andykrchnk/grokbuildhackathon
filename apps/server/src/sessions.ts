@@ -1,7 +1,8 @@
 import { TRPCError } from '@trpc/server';
 
+import { DesignFormatError } from '@repo/types';
 import { $$agent, type AgentProvider } from '@repo/agent';
-import { $$experiment, type ExperimentStore } from '@repo/harness';
+import { $$experiment, designInstructions, type ExperimentStore } from '@repo/harness';
 
 export function createSessions(store: ExperimentStore, provider: AgentProvider) {
 
@@ -34,8 +35,7 @@ export function createSessions(store: ExperimentStore, provider: AgentProvider) 
                 task,
                 message,
                 previousIterations,
-                instructions:
-                    'Edit only design.ts and assembly.ts as TypeScript. Use SI units, +Y up, and quaternions. Do not execute code. Host CLI history is supplied as previousIterations. Explain edits and untested assumptions.',
+                instructions: designInstructions,
                 commands: ['engine history --json'],
             });
 
@@ -46,7 +46,7 @@ export function createSessions(store: ExperimentStore, provider: AgentProvider) 
             }
         }
 
-        function finish(success: boolean) {
+        function finish(success: boolean, error?: unknown) {
 
             active.delete(experimentId);
 
@@ -54,12 +54,17 @@ export function createSessions(store: ExperimentStore, provider: AgentProvider) 
 
             if (success) store.emit?.({ ...base, type: 'agent.completed' });
             else if (controller.signal.aborted) store.emit?.({ ...base, type: 'agent.cancelled' });
-            else store.emit?.({ ...base, type: 'agent.failed', reason: 'Design session failed. Check provider configuration and workspace files.' });
+            else
+                store.emit?.({
+                    ...base,
+                    type: 'agent.failed',
+                    reason: error instanceof DesignFormatError ? error.message : 'Design session failed. Check provider configuration and workspace files.',
+                });
         }
 
         void $$experiment.edit(target, run, controller.signal).then(
             () => finish(true),
-            () => finish(false),
+            (error: unknown) => finish(false, error),
         );
 
         return { sessionId };
