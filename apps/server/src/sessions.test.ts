@@ -358,6 +358,10 @@ test('independent planning freezes dimensions, feeds a failed replay to the desi
 
     const roles: string[] = [];
 
+    const sketches: string[] = [];
+
+    const streams = new Map<number, number[]>();
+
     const plan: TestPlan = { seconds: 1, axis: 'x', part: 'axle', driver: null, checks: [{ metric: 'width', operator: 'atLeast', target: 100 }], unsupported: [] };
 
     const png = Buffer.from('fixture');
@@ -385,6 +389,21 @@ test('independent planning freezes dimensions, feeds a failed replay to the desi
                 }
 
                 if (input.role === 'observer') return;
+
+                if (!input.previousIterations.length) {
+
+                    expect(input.instructions).toContain('preview-1.json');
+
+                    const file = join(input.workspace, 'preview-1.json');
+
+                    for (const payload of ['{', JSON.stringify({ name: 'Axle', id: 'axle', shapes: [{ type: 'box', center: [0, 0, 0], size: [50, 10, 10] }] }), '{}']) {
+
+                        await writeFile(file, payload);
+                        yield { ...base, type: 'agent.tool.completed', tool: 'Write', callId: crypto.randomUUID(), success: true };
+                    }
+
+                    expect(sketches).toEqual(['axle']);
+                }
 
                 if (input.previousIterations.length) expect(input.instructions).toContain('width measured 50.000');
                 await writeFile(join(input.workspace, 'design.ts'), design + (input.previousIterations.length ? '\n// wider' : ''));
@@ -417,6 +436,17 @@ test('independent planning freezes dimensions, feeds a failed replay to the desi
 
     ctx.store.emit = (event) => {
 
+        if (event.type === 'agent.sketch') sketches.push(event.part.id);
+
+        if (event.type === 'agent.motion') {
+
+            const times = streams.get(event.revision) ?? [];
+
+            times.push(event.time);
+            streams.set(event.revision, times);
+            expect(event.transforms.axle).toBeDefined();
+        }
+
         if (event.type === 'agent.preview' && event.requestId) {
 
             expect(ctx.sessions?.preview(experimentId, event.sessionId, event.revision)?.samples).toHaveLength(8);
@@ -433,9 +463,19 @@ test('independent planning freezes dimensions, feeds a failed replay to the desi
             environment: { gravity: { x: 0, y: -9.81, z: 0 }, objects: [] },
             objectives: [],
         });
-        await ctx.sessions?.sendMessage(experimentId, 'An axle at least 100 mm wide', true, true);
+        await ctx.sessions?.sendMessage(experimentId, 'An axle at least 100 mm wide', true, true, true);
         expect((await done.promise).type).toBe('agent.completed');
         expect(roles).toEqual(['planner', 'design', 'design', 'observer']);
+        expect(streams.size).toBe(2);
+
+        for (const times of streams.values()) {
+
+            expect(times).toHaveLength(31);
+            expect(times[0]).toBe(0);
+            expect(times.at(-1)).toBe(1);
+        }
+
+        await expect(readFile(join(root, experimentId, 'workspace/preview-1.json'))).rejects.toMatchObject({ code: 'ENOENT' });
         expect((await $$experiment.getIterations(target)).map((i) => i.evaluation.passed)).toEqual([false, true]);
 
         const tests = (await $$experiment.get(target)).tests;

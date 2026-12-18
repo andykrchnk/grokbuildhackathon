@@ -101,12 +101,14 @@ export const appRouter = t.router({
             return ctx.auth.login();
         }),
         sendMessage: procedure
-            .input(experiment.extend({ message: z.string().trim().min(1), autoEvaluate: z.boolean().optional(), visualReview: z.boolean().optional() }))
+            .input(
+                experiment.extend({ message: z.string().trim().min(1), live: z.boolean().optional(), autoEvaluate: z.boolean().optional(), visualReview: z.boolean().optional() }),
+            )
             .mutation(({ ctx, input }) => {
 
                 if (!ctx.sessions) throw new NotImplementedError('Agent session creation');
 
-                return ctx.sessions.sendMessage(input.experimentId, input.message, input.visualReview, input.autoEvaluate);
+                return ctx.sessions.sendMessage(input.experimentId, input.message, input.visualReview, input.autoEvaluate, input.live);
             }),
         cancel: procedure.input(session).mutation(({ ctx, input }) => {
 

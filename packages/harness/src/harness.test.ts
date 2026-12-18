@@ -925,6 +925,36 @@ test('replays identify interfering parts without leaking contacts across worlds'
         const world = $$world.create({ runtime, design, environment: input.environment, config: { steps: 2, timeStep: 1 / 120 } });
 
         t.after(() => $$world.dispose(world));
-        assert.deepEqual($$world.simulate(world).contactPairs, distance < 1 ? [['plate', 'slider']] : []);
+
+        const result = $$world.simulate(world);
+
+        $$world.reset(world);
+
+        const steps: number[] = [];
+
+        const streamed = await $$world.stream(world, async (frame) => {
+
+            steps.push(frame.step);
+        });
+
+        assert.deepEqual(steps, [0, 2]);
+        assert.deepEqual(streamed, result);
+        assert.deepEqual(result.contactPairs, distance < 1 ? [['plate', 'slider']] : []);
     }
+});
+
+test('draft sketches accept bounded geometry and ignore broken, linked or unrelated files', async (t) => {
+
+    const dir = await mkdtemp(join(tmpdir(), 'sketch-'));
+
+    t.after(() => rm(dir, { recursive: true, force: true }));
+
+    const part = { id: 'pin', name: 'Pin', shapes: [{ type: 'rod', from: [0, 0, 0], to: [0, 0, 10], radius: 2 }] };
+
+    await writeFile(join(dir, 'preview-1.json'), JSON.stringify(part));
+    await symlink(join(dir, 'preview-1.json'), join(dir, 'preview-2.json'));
+    await writeFile(join(dir, 'preview-3.json'), JSON.stringify({ ...part, shapes: [{ ...part.shapes[0], radius: -2 }] }));
+    await writeFile(join(dir, 'preview-4.json'), '{');
+    await writeFile(join(dir, 'preview-99.json'), JSON.stringify(part));
+    assert.deepEqual(await $$experiment.sketches(dir), [part]);
 });

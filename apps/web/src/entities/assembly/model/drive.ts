@@ -1,10 +1,12 @@
 import { create } from 'zustand';
 
-import type { Assembly, DesignPreview } from '@repo/types';
+import type { Assembly, DesignPreview, SketchPart } from '@repo/types';
 
 export type Part = Assembly['groups'][number]['components'][number]['id'];
+export type AssemblyView = DesignPreview | { assembly: Assembly; parts: (SketchPart & { motion?: never })[]; revision?: never; iterationId?: never; joints?: never; sketch: true };
 interface AssemblyState {
-    model: DesignPreview | null;
+    sketch: (part: SketchPart) => void;
+    model: AssemblyView | null;
     latest: DesignPreview | null;
     inspect: (model: DesignPreview) => void;
     display: (model: DesignPreview | null) => void;
@@ -15,6 +17,19 @@ interface AssemblyState {
 }
 export const useAssembly = create<AssemblyState>((set) => ({
     model: null,
+    sketch: (part) =>
+        set(({ model }) => {
+
+            if (model && !('sketch' in model)) return {};
+
+            const parts = new Map(model?.parts.map((p) => [p.id, p]));
+
+            parts.set(part.id, part);
+
+            const components = Array.from(parts.values(), ({ id, name }) => ({ id, name, material: 'Sketch' }));
+
+            return { model: { sketch: true, parts: Array.from(parts.values()), assembly: { name: 'Design preview', groups: [{ name: 'Parts', components }] } } };
+        }),
     latest: null,
     inspect: (model) => set({ model, selected: null, hidden: [] }),
     display: (model) =>
