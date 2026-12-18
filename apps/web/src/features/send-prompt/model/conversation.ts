@@ -3,11 +3,12 @@ import { useNavigate, useSearch } from '@tanstack/react-router';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { create } from 'zustand';
 
-import { revisionPreview } from '@/entities/simulation';
+import { playback, revisionPreview } from '@/entities/simulation';
 import { useAssembly, renderReview } from '@/entities/assembly';
 
 import { ChatError, submitScreenshot, loadDraft, loadPreview, cancel, createExperiment, stream } from '../api/agent.ts';
 
+import { sketchQueue } from './sketches.ts';
 import { noteEngineering, type DesignResult } from './results.ts';
 
 export type { DesignResult } from './results.ts';
@@ -85,9 +86,18 @@ async function sendPrompt({ text }: { text: string }) {
 
     let showingDraft = false;
 
+    let displayedRevision: number | undefined;
+
     const saved = useAssembly.getState().latest;
 
     if (saved !== useAssembly.getState().model) useAssembly.getState().display(saved);
+
+    const sketches = sketchQueue((part) => {
+
+        showingDraft = true;
+        useAssembly.getState().sketch(part);
+        update({ notice: 'Sketching ' + part.name + '…' });
+    });
 
     const assessments = new Map<string, string>();
 
@@ -108,7 +118,7 @@ async function sendPrompt({ text }: { text: string }) {
         const message = [viewport, history && 'Recent conversation:\n' + history, saved || history ? 'Current user request: ' + text : text].filter(Boolean).join('\n');
 
         await stream(
-            { experimentId, message, visualReview: true, autoEvaluate: true },
+            { experimentId, message, live: true, visualReview: true, autoEvaluate: true },
             (session) => update({ session, notice: saved ? 'Reviewing assembly…' : 'Reading request…' }),
             (event) => {
 
@@ -117,6 +127,18 @@ async function sendPrompt({ text }: { text: string }) {
                 if (result) update({ turns: withAssistant(useConversation.getState().turns, (turn) => ({ ...turn, result })) });
 
                 switch (event.type) {
+                    case 'agent.sketch':
+                        if (!saved && displayedRevision === undefined) sketches.add(event.part);
+                        break;
+                    case 'agent.motion':
+                        if (event.revision === displayedRevision) {
+
+                            playback.live({ time: event.time, transforms: event.transforms });
+
+                            if (event.time < 0.2) update({ notice: 'Simulating…' });
+                        }
+
+                        break;
                     case 'agent.progress': {
 
                         update({ notice: event.message });
@@ -128,6 +150,9 @@ async function sendPrompt({ text }: { text: string }) {
                         }
 
                         if (event.iteration) {
+
+                            playback.live(null);
+                            displayedRevision = undefined;
 
                             const { id } = event.iteration;
 
@@ -194,6 +219,11 @@ async function sendPrompt({ text }: { text: string }) {
                         break;
                     case 'agent.preview': {
 
+                        sketches.clear();
+
+                        playback.live(null);
+                        displayedRevision = undefined;
+
                         pending?.abort();
 
                         const request = new AbortController();
@@ -209,7 +239,11 @@ async function sendPrompt({ text }: { text: string }) {
 
                                 if (!draft || request.signal.aborted) return;
                                 showingDraft = true;
-                                useAssembly.getState().display(draft);
+
+                                const { samples, ...model } = draft;
+
+                                if (!samples) displayedRevision = revision;
+                                useAssembly.getState().display(model);
 
                                 if (requestId) {
 
@@ -291,6 +325,8 @@ async function sendPrompt({ text }: { text: string }) {
         update({ phase: 'error', notice: error instanceof ChatError ? error.message : 'Could not connect to the design agent. Check the server and try again.' });
     } finally {
 
+        sketches.clear();
+        playback.live(null);
         pending?.abort();
 
         if (showingDraft && !built) useAssembly.getState().display(saved);

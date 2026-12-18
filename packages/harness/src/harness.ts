@@ -4,6 +4,8 @@ import {
     SimulationResultZod,
     type CompiledDesign,
     type SimulationResult,
+    type SimulationFrame,
+    DesignPreviewZod,
     type Environment,
     type DesignPreview,
     type Experiment,
@@ -64,7 +66,13 @@ async function simulate(context: HarnessContext, config: SimulationConfig, sourc
     return runPhysics(context, design, environment, config);
 }
 
-async function runPhysics(context: HarnessContext, design: CompiledDesign, environment: Environment, config: SimulationConfig) {
+async function runPhysics(
+    context: HarnessContext,
+    design: CompiledDesign,
+    environment: Environment,
+    config: SimulationConfig,
+    onFrame?: (frame: SimulationFrame) => Promise<void>,
+) {
 
     if (config.trackPartId && !design.parts.some((p) => p.id === config.trackPartId)) throw new DesignFormatError('Missing tracked part ' + config.trackPartId);
 
@@ -77,7 +85,7 @@ async function runPhysics(context: HarnessContext, design: CompiledDesign, envir
 
     try {
 
-        return SimulationResultZod.parse($$world.simulate(world));
+        return SimulationResultZod.parse(onFrame ? await $$world.stream(world, onFrame) : $$world.simulate(world));
     } finally {
 
         $$world.dispose(world);
@@ -101,7 +109,7 @@ async function evaluate(context: HarnessContext, iterationId: string): Promise<E
     return $$evaluation.evaluate(await $$experiment.replay(context, iterationId), experiment.objectives);
 }
 
-type Candidate = { source: DesignSource; design: CompiledDesign };
+type Candidate = { source: DesignSource; design: CompiledDesign; live?: Optimization['live'] };
 async function runIteration(context: HarnessContext, config: SimulationConfig, input?: DesignSandbox | Candidate): Promise<Iteration> {
 
     const { task, objectives, environment, tests } = await $$experiment.get(context);
@@ -128,7 +136,9 @@ async function runIteration(context: HarnessContext, config: SimulationConfig, i
 
     context.emit?.({ ...event(), type: 'simulation.started' });
 
-    const simulation = await runPhysics(context, design, environment, settings);
+    const onFrame = candidate?.live?.(DesignPreviewZod.parse(design), settings);
+
+    const simulation = await runPhysics(context, design, environment, settings, onFrame);
 
     if (tests) simulation.frames[simulation.frames.length - 1].measurements.push(...$$metrics.measure(design, simulation, tests));
     context.emit?.({ ...event(), type: 'simulation.completed', frameCount: simulation.frames.length });
@@ -146,6 +156,7 @@ async function runIteration(context: HarnessContext, config: SimulationConfig, i
 }
 
 export interface Optimization {
+    live?: (model: DesignPreview, config: SimulationConfig) => (frame: SimulationFrame) => Promise<void>;
     signal: AbortSignal;
     compile: DesignSandbox['compile'];
     repairContact?: (path: string, feedback: string, failed: Iteration) => Promise<void>;
@@ -306,7 +317,7 @@ async function optimize(context: HarnessContext, options: Optimization) {
                 options.preview,
                 async (source, design) => {
 
-                    const iteration = await runIteration(context, config, { source, design });
+                    const iteration = await runIteration(context, config, { source, design, live: options.live });
 
                     evaluated = true;
                     history.push(iteration);

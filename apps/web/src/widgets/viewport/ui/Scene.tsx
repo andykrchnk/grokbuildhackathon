@@ -124,7 +124,9 @@ export default function Scene({ grid }: { grid: boolean }) {
 
     const { dark } = useTheme();
 
-    const replay = useSimulation((state) => state.result);
+    const moving = useSimulation((state) => Boolean(state.result || state.live));
+
+    const sketching = useAssembly((state) => Boolean(state.model && 'sketch' in state.model));
 
     const hidden = useAssembly((state) => state.hidden);
 
@@ -150,7 +152,7 @@ export default function Scene({ grid }: { grid: boolean }) {
             {prepared && (
                 <>
                     <Model prepared={prepared} />
-                    {!replay && (
+                    {!moving && !sketching && (
                         <ContactShadows key={prepared.parts[0].geometry.uuid + hidden.join(',')} position-y={-0.01} opacity={0.75} scale={14} blur={2} far={3} frames={1} />
                     )}
                 </>

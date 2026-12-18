@@ -1,24 +1,60 @@
-import { Matrix4, Box3, BufferGeometry, Float32BufferAttribute, Quaternion, Vector3 } from 'three';
+import { BoxGeometry, CylinderGeometry, Matrix4, Box3, BufferGeometry, Float32BufferAttribute, Quaternion, Vector3 } from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
-import type { DesignPreview } from '@repo/types';
+import type { SketchPart } from '@repo/types';
+
+import type { AssemblyView } from './drive.ts';
+
+function sketchGeometry({ shapes }: SketchPart) {
+
+    const pieces = shapes.map((shape) => {
+
+        if (shape.type === 'box') return new BoxGeometry(...shape.size).translate(...shape.center);
+
+        const start = new Vector3(...shape.from);
+
+        const end = new Vector3(...shape.to);
+
+        const delta = end.clone().sub(start);
+
+        const center = start.lerp(end, 0.5);
+
+        return new CylinderGeometry(shape.radius, shape.radius, delta.length(), 24)
+            .applyQuaternion(new Quaternion().setFromUnitVectors(new Vector3(0, 1, 0), delta.normalize()))
+            .translate(center.x, center.y, center.z);
+    });
+
+    const merged = mergeGeometries(pieces);
+
+    for (const piece of pieces) piece.dispose();
+
+    return merged.scale(0.001, 0.001, 0.001);
+}
 
 // Keep the source in metres. Only the displayed copy is fitted to the preview grid.
-export function prepareModel(model: DesignPreview) {
+export function prepareModel(model: AssemblyView) {
 
     const bounds = new Box3();
 
-    const parts = model.parts.map(({ id, mesh, transform }, index) => {
+    const parts = model.parts.map((part, index) => {
 
-        const geometry = new BufferGeometry();
+        const { id } = part;
 
-        geometry.setAttribute(
-            'position',
-            new Float32BufferAttribute(
-                mesh.vertices.flatMap(({ x, y, z }) => [x, y, z]),
-                3,
-            ),
-        );
-        geometry.setIndex(mesh.triangles.flat());
+        const transform = 'shapes' in part ? { position: { x: 0, y: 0, z: 0 }, rotation: { x: 0, y: 0, z: 0, w: 1 } } : part.transform;
+
+        const geometry = 'shapes' in part ? sketchGeometry(part) : new BufferGeometry();
+
+        if ('mesh' in part) {
+
+            geometry.setAttribute(
+                'position',
+                new Float32BufferAttribute(
+                    part.mesh.vertices.flatMap(({ x, y, z }) => [x, y, z]),
+                    3,
+                ),
+            );
+            geometry.setIndex(part.mesh.triangles.flat());
+        }
 
         const { rotation, position } = transform;
 

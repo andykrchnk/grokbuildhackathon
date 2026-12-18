@@ -30,6 +30,8 @@ export function SimulationTimeline() {
 
     const revision = model?.revision;
 
+    const liveTime = useSimulation((state) => state.live?.time);
+
     const loaded = useSimulation((state) => state.result);
 
     const ready = !!(experiment && (iteration || (revision && model?.joints?.length && model.parts.some((part) => part.motion === 'dynamic'))));
@@ -61,13 +63,15 @@ export function SimulationTimeline() {
     if (!query.data || loaded !== query.data)
         return (
             <section aria-label="CAD preview" className="shrink-0 flex items-center justify-between border-t bg-panel h-14 px-4 text-caption text-muted-foreground">
-                <span>CAD preview</span>
+                <span>{liveTime !== undefined ? 'Live simulation' : 'sketch' in model ? 'Live sketch' : 'CAD preview'}</span>
                 {query.error instanceof StalePreviewError ? (
                     <button onClick={() => window.location.reload()}>Design changed · Reload</button>
                 ) : query.isError ? (
                     <button onClick={() => void query.refetch()}>Simulation unavailable · Retry</button>
                 ) : (
-                    <span>{ready ? 'Simulating…' : 'Static model'}</span>
+                    <span className="tabular-nums">
+                        {liveTime !== undefined ? liveTime.toFixed(2) + ' s' : 'sketch' in model ? 'Approximate geometry' : ready ? 'Simulating…' : 'Static model'}
+                    </span>
                 )}
             </section>
         );

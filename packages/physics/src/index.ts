@@ -309,6 +309,31 @@ function simulate(world: PhysicsWorld): SimulationResult {
     return { config, frames, contactPairs: Array.from(active(world).contactPairs.values()) };
 }
 
+// Yield to the transport between batches without changing the solver timestep.
+async function stream(world: PhysicsWorld, onFrame: (frame: SimulationFrame) => Promise<void>): Promise<SimulationResult> {
+
+    const { config } = world.config;
+
+    active(world).contactPairs.clear();
+
+    const frames = [frame(world)];
+
+    const stride = Math.max(1, Math.ceil(1 / (30 * config.timeStep)));
+
+    await onFrame(frames[0]);
+
+    for (let i = 1; i <= config.steps; i++) {
+
+        const current = step(world);
+
+        frames.push(current);
+
+        if (i % stride === 0 || i === config.steps) await onFrame(current);
+    }
+
+    return { config, frames, contactPairs: Array.from(active(world).contactPairs.values()) };
+}
+
 function dispose(world: PhysicsWorld) {
 
     world[internal]?.engine.free();
@@ -351,6 +376,6 @@ function configureMotor(world: PhysicsWorld, jointId: string, motor: Motor): voi
     state.drives.set(jointId, { a, b, axis: joint.axis, motor, loadImpulse: 0 });
 }
 
-export const $$world = { initialize, create: createWorld, step, simulate, reset, dispose } as const;
+export const $$world = { initialize, create: createWorld, step, simulate, stream, reset, dispose } as const;
 export const $$body = { create: createBody, getTransform, getVelocity } as const;
 export const $$joint = { create: createJoint, configureMotor } as const;

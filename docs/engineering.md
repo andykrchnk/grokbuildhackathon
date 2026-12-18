@@ -77,6 +77,10 @@ The server builds changed files before publishing them. The runner receives Type
 
 On a write or edit, the server starts a fresh container to load OpenCascade while the agent writes. An unused runner expires after two seconds. Each container receives at most one design.
 
+Web chat opts in with `live: true`. For a new design Grok can write `preview-1.json`, `preview-2.json` and so on in the disposable workspace. Each file represents one part, for example `{"id":"arm","name":"Arm","shapes":[{"type":"rod","from":[0,0,0],"to":[40,20,0],"radius":4}]}`. Boxes take `center` and `size` triples. Sketch coordinates are absolute millimetres. Use matching part IDs in the final assembly. Each successful tool call can publish changed sketches via `agent.sketch`. Invalid or missing sketches are skipped. The browser labels them as approximate, and only the validated source pair can produce saved CAD or enter Rapier.
+
+During scored runs the server publishes the validated CAD revision before stepping Rapier. `agent.motion` carries a sample of world transforms (SI) for that revision at up to 30 Hz of simulated time. Rendering skips stale revisions. Playback and scoring use the full recorded frame sequence. Headless runs keep their normal simulation speed.
+
 During editing, the harness samples both files every 200 ms and builds a changed pair after two matching reads. Builds run serially. Only a valid, still-current draft emits `agent.preview`. The client fetches the latest mesh by session and revision, keeping the previous model and camera while edits are incomplete. Drafts are temporary. Cancellation or a failed final build restores the saved model.
 
 The harness retains the latest successful `preview.json` outside the editable workspace. On `agent.completed` with `preview: true`, the client fetches the saved model through `experiment.preview`. The URL parameter `?experiment=<id>` reopens the saved model on this server.

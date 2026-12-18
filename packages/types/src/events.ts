@@ -5,6 +5,28 @@ import { ArtifactZod, IterationZod, TaskZod } from './experiment.ts';
 import { TransformZod } from './geometry.ts';
 import { EvaluationResultZod } from './evaluation.ts';
 
+// Temporary drawing commands use world-space CAD coordinates in millimetres.
+const coordinate = z.number().min(-1e6).max(1e6);
+
+const point = z.tuple([coordinate, coordinate, coordinate]);
+
+const length = z.number().min(0.001).max(1e6);
+
+export const SketchPartZod = z.strictObject({
+    id: IdentifierZod,
+    name: z.string().trim().min(1).max(80),
+    shapes: z
+        .array(
+            z.discriminatedUnion('type', [
+                z.strictObject({ type: z.literal('box'), center: point, size: z.tuple([length, length, length]) }),
+                z.strictObject({ type: z.literal('rod'), from: point, to: point, radius: length }).refine((s) => s.from.some((v, i) => v !== s.to[i])),
+            ]),
+        )
+        .min(1)
+        .max(24),
+});
+export type SketchPart = z.infer<typeof SketchPartZod>;
+
 export const AgentRequestZod = z
     .object({
         sessionId: IdentifierZod,
@@ -47,6 +69,8 @@ const iteration = { ...base, iterationId: IdentifierZod };
 
 export const ExperimentEventZod = z.discriminatedUnion('type', [
     ...AgentEventZod.options,
+    z.object({ ...agent, type: z.literal('agent.sketch'), part: SketchPartZod }),
+    z.object({ ...agent, type: z.literal('agent.motion'), revision: z.int().positive(), time: z.number().nonnegative(), transforms: z.record(IdentifierZod, TransformZod) }),
     z.object({ ...agent, type: z.literal('agent.progress'), message: z.string(), iteration: IterationZod.optional() }),
     z.object({ ...agent, type: z.literal('agent.building') }),
     z.object({ ...agent, type: z.literal('agent.preview'), revision: z.int().positive(), requestId: z.uuid().optional() }),

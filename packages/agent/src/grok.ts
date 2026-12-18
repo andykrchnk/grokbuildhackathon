@@ -74,7 +74,7 @@ function create({ executable, model, effort, loginHome, apiKey, timeoutMs = 300_
                           : instructions +
                             (request.visualReview
                                 ? ' First use Read on ' + join(cwd, 'preview.png') + ' to see the rendered design. Only edit '
-                                : ' Use the built-in write tool directly for edits. The only files are ') +
+                                : ' Use the built-in write tool directly for edits. Use the requested sketch files if instructed. Final source files are ') +
                             join(cwd, 'design.ts') +
                             ' and ' +
                             join(cwd, 'assembly.json') +
@@ -98,7 +98,7 @@ function create({ executable, model, effort, loginHome, apiKey, timeoutMs = 300_
                     '--no-subagents',
                     '--disable-web-search',
                     '--max-turns',
-                    '12',
+                    '18',
                 ],
                 {
                     cwd,

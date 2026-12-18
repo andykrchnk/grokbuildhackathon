@@ -7,6 +7,8 @@ import { join, isAbsolute } from 'node:path';
 import {
     DesignFormatError,
     TestPlanZod,
+    SketchPartZod,
+    type SketchPart,
     testUnits,
     type TestPlan,
     SimulationResultZod,
@@ -252,6 +254,41 @@ async function readFileText(dir: string, name: string) {
 
         await handle.close();
     }
+}
+
+// Read only bounded, single-link preview files in the disposable workspace.
+async function sketches(dir: string): Promise<SketchPart[]> {
+
+    await ensureDirectory(dir);
+
+    const names = (await readdir(dir)).filter((n) => /^preview-([1-9]|1[0-2])\.json$/.test(n)).sort((a, b) => a.length - b.length || a.localeCompare(b));
+
+    const parts: SketchPart[] = [];
+
+    for (const name of names) {
+
+        try {
+
+            const text = await readFileText(dir, name);
+
+            if (text.length > 16384) continue;
+
+            const parsed = SketchPartZod.safeParse(JSON.parse(text));
+
+            if (parsed.success) parts.push(parsed.data);
+        } catch (error) {
+
+            if (
+                error instanceof SyntaxError ||
+                error instanceof DesignFormatError ||
+                (error instanceof Error && 'code' in error && ['ENOENT', 'ELOOP'].includes(String(error.code)))
+            )
+                continue;
+            throw error;
+        }
+    }
+
+    return parts;
 }
 
 async function readPair(dir: string) {
@@ -502,4 +539,4 @@ async function edit(
     }
 }
 
-export const $$experiment = { freeze, edit, create, get, list, preview, replay, readSource, getIterations, saveIteration } as const;
+export const $$experiment = { sketches, freeze, edit, create, get, list, preview, replay, readSource, getIterations, saveIteration } as const;

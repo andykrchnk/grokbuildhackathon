@@ -7,18 +7,29 @@ import { useAssembly, prepareModel } from '@/entities/assembly';
 
 export function Model({ prepared }: { prepared: ReturnType<typeof prepareModel> }) {
 
-    const { hidden, selected, select } = useAssembly();
+    const { hidden, selected, select, model } = useAssembly();
 
     const group = useRef<Group>(null);
+
+    const mounted = useRef(false);
 
     const target = useMemo(() => new Quaternion(), []);
 
     useFrame((_, delta) => {
 
         if (!group.current) return;
+
+        const fit = mounted.current && model && 'sketch' in model ? 1 - Math.exp(-18 * delta) : 1;
+
+        mounted.current = true;
+        group.current.position.lerp(prepared.offset, fit);
+
+        const scale = group.current.scale.x;
+
+        group.current.scale.setScalar(scale + (prepared.scale - scale) * fit);
         playback.advance(delta);
 
-        const { time, result } = useSimulation.getState();
+        const { time, result, live } = useSimulation.getState();
 
         const index = result ? time / result.config.timeStep : 0;
 
@@ -30,9 +41,9 @@ export function Model({ prepared }: { prepared: ReturnType<typeof prepareModel> 
 
             const mesh = group.current.children[i];
 
-            const from = frame?.transforms[part.id] ?? part.transform;
+            const from = live?.transforms[part.id] ?? frame?.transforms[part.id] ?? part.transform;
 
-            const to = next?.transforms[part.id] ?? from;
+            const to = live ? from : (next?.transforms[part.id] ?? from);
 
             const fraction = index - Math.floor(index);
 
@@ -46,7 +57,7 @@ export function Model({ prepared }: { prepared: ReturnType<typeof prepareModel> 
     }, -2);
 
     return (
-        <group ref={group} position={prepared.offset} scale={prepared.scale}>
+        <group ref={group}>
             {prepared.parts.map(({ id, geometry, color }) => (
                 <mesh
                     key={id}
