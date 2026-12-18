@@ -4,6 +4,7 @@ import { test, expect } from 'bun:test';
 
 import { $$agent } from '@repo/agent';
 
+import { createAgentProvider } from './agent-provider.ts';
 import { createApp, createContext } from './index.ts';
 
 test('health, input rejection and unavailable sessions', async () => {
@@ -95,4 +96,19 @@ test('injected agents cannot forward events from another experiment', async () =
     });
 
     await expect(events.next()).rejects.toThrow('another session');
+});
+
+test('provider configuration validates only the selected adapter', () => {
+
+    expect(createAgentProvider({})).toBeUndefined();
+    expect(createAgentProvider({ AGENT_PROVIDER: 'disabled', GROK_BIN: 'relative' })).toBeUndefined();
+    expect(() => createAgentProvider({ AGENT_PROVIDER: 'unknown' })).toThrow('AGENT_PROVIDER');
+
+    const config = { AGENT_PROVIDER: 'grok', GROK_BIN: '/bin/grok', XAI_API_KEY: 'fixture' };
+
+    expect(() => createAgentProvider({ ...config, GROK_BIN: 'relative' })).toThrow('absolute');
+    expect(() => createAgentProvider({ ...config, XAI_API_KEY: ' ' })).toThrow('XAI_API_KEY');
+    expect(createAgentProvider(config)).toBeDefined();
+    expect(createAgentProvider({ AGENT_PROVIDER: 'grok', GROK_BIN: '/bin/grok', GROK_LOGIN_HOME: '/local/grok' })).toBeDefined();
+    expect(() => createAgentProvider({ ...config, GROK_LOGIN_HOME: 'relative' })).toThrow('GROK_LOGIN_HOME');
 });

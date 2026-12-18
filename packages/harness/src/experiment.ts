@@ -1,3 +1,4 @@
+import { tmpdir } from 'node:os';
 import { mkdir, mkdtemp, rename, rm, readFile, writeFile, readdir, lstat } from 'node:fs/promises';
 import { join, isAbsolute } from 'node:path';
 
@@ -184,4 +185,70 @@ async function getIterations(workspace: Workspace): Promise<Iteration[]> {
     return results.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
 }
 
-export const $$experiment = { create, get, list, getIterations, saveIteration } as const;
+async function readSource(dir: string, name: string) {
+
+    const path = join(dir, name);
+
+    const stat = await lstat(path);
+
+    if (!stat.isFile() || stat.nlink !== 1 || stat.size > 2_000_000) throw new Error('Invalid design source');
+
+    return readFile(path, 'utf8');
+}
+
+// Providers work on a disposable copy. Only the two source files can come back.
+async function edit(workspace: Workspace, run: (path: string) => Promise<void>, signal: AbortSignal) {
+
+    const dir = directory(workspace);
+
+    const source = join(dir, 'workspace');
+
+    await ensureDirectory(dir);
+    await ensureDirectory(source);
+
+    const names = ['design.ts', 'assembly.ts'];
+
+    const scratch = await mkdtemp(join(tmpdir(), 'engineering-'));
+
+    try {
+
+        const original = new Map<string, string>();
+
+        for (const name of names) {
+
+            const text = await readSource(source, name);
+
+            original.set(name, text);
+            await writeFile(join(scratch, name), text, { flag: 'wx' });
+        }
+
+        signal.throwIfAborted();
+        await run(scratch);
+        signal.throwIfAborted();
+        await ensureDirectory(scratch);
+        await ensureDirectory(source);
+
+        const stage = await mkdtemp(join(dir, '.edit-'));
+
+        try {
+
+            for (const name of names) {
+
+                if ((await readSource(source, name)) !== original.get(name)) throw new Error('Source changed during editing');
+                await writeFile(join(stage, name), await readSource(scratch, name), { flag: 'wx' });
+            }
+
+            signal.throwIfAborted();
+
+            for (const name of names) await rename(join(stage, name), join(source, name));
+        } finally {
+
+            await rm(stage, { recursive: true, force: true });
+        }
+    } finally {
+
+        await rm(scratch, { recursive: true, force: true });
+    }
+}
+
+export const $$experiment = { edit, create, get, list, getIterations, saveIteration } as const;

@@ -1,22 +1,29 @@
 import { EventEmitter, on } from 'node:events';
 
+import type { AgentProvider } from '@repo/agent';
+import type { ExperimentStore } from '@repo/harness';
 import type { ExperimentEvent } from '@repo/types';
+
+import { createSessions } from './sessions.ts';
 
 import type { ServerContext } from './router.ts';
 
 // The relay belongs to one server instance. It retains no event history.
-export function createContext(root: string): ServerContext {
+export function createContext(root: string, provider?: AgentProvider): ServerContext {
 
     const relay = new EventEmitter<Record<string, [ExperimentEvent]>>();
 
-    return {
-        store: {
-            root,
-            emit(event) {
+    const store: ExperimentStore = {
+        root,
+        emit(event) {
 
-                relay.emit('experiment:' + event.experimentId, event);
-            },
+            relay.emit('experiment:' + event.experimentId, event);
         },
+    };
+
+    return {
+        store,
+        sessions: provider && createSessions(store, provider),
         async *events(experimentId, signal) {
 
             try {

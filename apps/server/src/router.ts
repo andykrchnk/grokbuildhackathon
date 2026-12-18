@@ -2,12 +2,13 @@ import { initTRPC, TRPCError } from '@trpc/server';
 import { z } from 'zod';
 
 import { $$experiment, $$artifact, type ExperimentStore } from '@repo/harness';
-import { $$agent, type Agent } from '@repo/agent';
 import { IdentifierZod, ExperimentInputZod, ExperimentEventZod, NotImplementedError, type ExperimentEvent, type Artifact } from '@repo/types';
+
+import type { createSessions } from './sessions.ts';
 
 export interface ServerContext {
     store: ExperimentStore;
-    agentForExperiment?: (experimentId: string) => Agent | undefined;
+    sessions?: ReturnType<typeof createSessions>;
     events?: (experimentId: string, signal: AbortSignal | undefined) => AsyncIterable<ExperimentEvent>;
 }
 
@@ -47,16 +48,17 @@ export const appRouter = t.router({
         getIterations: procedure.input(experiment).query(({ ctx, input }) => $$experiment.getIterations({ ...ctx.store, ...input })),
     },
     agent: {
-        sendMessage: procedure.input(experiment.extend({ message: z.string().trim().min(1) })).mutation(async (): Promise<{ sessionId: string }> => {
+        sendMessage: procedure.input(experiment.extend({ message: z.string().trim().min(1) })).mutation(({ ctx, input }) => {
 
-            throw new NotImplementedError('Agent session creation');
+            if (!ctx.sessions) throw new NotImplementedError('Agent session creation');
+
+            return ctx.sessions.sendMessage(input.experimentId, input.message);
         }),
-        cancel: procedure.input(session).mutation(async ({ ctx, input }) => {
+        cancel: procedure.input(session).mutation(({ ctx, input }) => {
 
-            const agent = ctx.agentForExperiment?.(input.experimentId);
+            if (!ctx.sessions) throw new NotImplementedError('Agent cancellation');
 
-            if (!agent) throw new NotImplementedError('Agent cancellation');
-            await $$agent.cancel(agent, input.sessionId);
+            return ctx.sessions.cancel(input.experimentId, input.sessionId);
         }),
         events: procedure.input(experiment).subscription(async function* ({ ctx, input, signal }): AsyncGenerator<ExperimentEvent> {
 

@@ -173,6 +173,10 @@ importers:
       '@repo/types':
         specifier: workspace:*
         version: link:../types
+    devDependencies:
+      '@types/node':
+        specifier: ^24
+        version: 24.19.5
 
   packages/cad:
     dependencies:

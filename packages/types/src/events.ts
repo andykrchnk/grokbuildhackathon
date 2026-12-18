@@ -10,6 +10,7 @@ export const AgentRequestZod = z
         sessionId: IdentifierZod,
         experimentId: IdentifierZod,
         workspace: z.string().min(1),
+        message: z.string().trim().min(1).optional(),
         instructions: z.string().min(1),
         commands: z.array(z.string().min(1)).min(1),
         task: TaskZod,
@@ -44,6 +45,9 @@ const iteration = { ...base, iterationId: IdentifierZod };
 
 export const ExperimentEventZod = z.discriminatedUnion('type', [
     ...AgentEventZod.options,
+    z.object({ ...agent, type: z.literal('agent.completed') }),
+    z.object({ ...agent, type: z.literal('agent.cancelled') }),
+    z.object({ ...agent, type: z.literal('agent.failed'), reason: z.string() }),
     ...ViewportCommandZod.options,
     z.object({ ...base, type: z.literal('experiment.created') }),
     z.object({ ...iteration, type: z.literal('design.building') }),

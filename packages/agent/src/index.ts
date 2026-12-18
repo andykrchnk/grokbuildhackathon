@@ -31,3 +31,4 @@ function cancel(agent: Agent, sessionId: string) {
 }
 
 export const $$agent = { create, run, cancel } as const;
+export { $$grok } from './grok.ts';
