@@ -1,6 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { tmpdir } from 'node:os';
-import { mkdtemp, rm, writeFile, readFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { z } from 'zod';
@@ -11,6 +11,8 @@ import { $$agent, type AgentProvider } from '@repo/agent';
 import { $$harness, $$experiment, sketchInstructions, designInstructions, planningInstructions, reviewInstructions, type DesignSandbox, type ExperimentStore } from '@repo/harness';
 
 import { needsTerrain, terrainInstructions, terrainPlan } from './terrain.ts';
+
+import type { Snapshots } from './snapshots.ts';
 
 interface GenerationOptions {
     visualReview?: boolean;
@@ -42,7 +44,7 @@ function sketchPart(line: string) {
     }
 }
 
-export function createSessions(store: ExperimentStore, provider: AgentProvider, sandbox?: DesignSandbox) {
+export function createSessions(store: ExperimentStore, provider: AgentProvider, sandbox?: DesignSandbox, snapshots?: Snapshots) {
 
     const agent = $$agent.create(provider);
 
@@ -63,7 +65,9 @@ export function createSessions(store: ExperimentStore, provider: AgentProvider, 
 
     async function sendMessage(experimentId: string, message: string, { visualReview, autoEvaluate, live, quickSketch }: GenerationOptions = {}) {
 
-        const target = { ...store, experimentId };
+        const location = await snapshots?.open(experimentId);
+
+        const target = { ...store, root: location?.root ?? store.root, experimentId };
 
         let experiment = await $$experiment.get(target);
 
@@ -465,7 +469,17 @@ export function createSessions(store: ExperimentStore, provider: AgentProvider, 
                 captures.set(experimentId, { sessionId, requestId, revision, resolve: pending.resolve });
                 publish(model, requestId);
 
-                return await pending.promise;
+                const image = await pending.promise;
+
+                if (image && snapshots) {
+
+                    const dir = join(target.root, experimentId, 'reviews');
+
+                    await mkdir(dir, { recursive: true });
+                    await writeFile(join(dir, requestId + '.png'), image, { flag: 'wx' });
+                }
+
+                return image;
             } finally {
 
                 clearTimeout(timeout);
@@ -646,7 +660,18 @@ export function createSessions(store: ExperimentStore, provider: AgentProvider, 
         }
 
         void execute()
-            .finally(() => clearTimeout(timer))
+            .finally(async () => {
+
+                clearTimeout(timer);
+
+                try {
+
+                    await snapshots?.save(experimentId, location);
+                } catch {
+
+                    throw new DesignFormatError('Cloud save failed. Check the connection or reload if another device edited this project.');
+                }
+            })
             .then(
                 (preview) => finish(true, preview),
                 (error: unknown) => finish(false, false, error),

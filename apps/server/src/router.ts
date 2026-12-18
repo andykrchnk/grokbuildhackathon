@@ -19,11 +19,13 @@ import { $$chat } from './chat.ts';
 import { $$designs, requireDb } from './designs.ts';
 
 import type { Db } from 'mongodb';
+import type { Snapshots } from './snapshots.ts';
 import type { AgentAuth } from './agent-auth.ts';
 import type { createSessions } from './sessions.ts';
 
 export interface ServerContext {
     store: ExperimentStore;
+    snapshots?: Snapshots;
     auth?: AgentAuth;
     sessions?: ReturnType<typeof createSessions>;
     events?: (experimentId: string, signal: AbortSignal | undefined, sessionId?: string) => AsyncIterable<ExperimentEvent>;
@@ -57,6 +59,13 @@ const procedure = t.procedure.use(async ({ next }) => {
 
 const experiment = z.object({ experimentId: IdentifierZod });
 
+const stored = procedure.input(experiment).use(async ({ ctx, input, next }) => {
+
+    const location = await ctx.snapshots?.open(input.experimentId);
+
+    return next({ ctx: { store: { ...ctx.store, root: location?.root ?? ctx.store.root } } });
+});
+
 const artifact = experiment.extend({ artifactId: IdentifierZod });
 
 const session = experiment.extend({ sessionId: IdentifierZod });
@@ -72,25 +81,28 @@ export const appRouter = t.router({
         history: procedure.input(DesignIdInputZod).query(({ ctx, input }) => $$chat.history({ ctx, designId: input.designId })),
     },
     experiment: {
-        create: procedure
-            .input(ExperimentInputZod)
-            .mutation(({ ctx, input }) =>
-                $$experiment.create({ ...ctx.store, experimentId: crypto.randomUUID() }, needsTerrain(input.task.requirements) ? input : $$harness.plan(input)),
-            ),
-        get: procedure.input(experiment).query(({ ctx, input }) => $$experiment.get({ ...ctx.store, ...input })),
-        list: procedure.query(({ ctx }) => $$experiment.list(ctx.store)),
-        preview: procedure
+        create: procedure.input(ExperimentInputZod).mutation(async ({ ctx, input }) => {
+
+            const result = await $$experiment.create({ ...ctx.store, experimentId: crypto.randomUUID() }, needsTerrain(input.task.requirements) ? input : $$harness.plan(input));
+
+            await ctx.snapshots?.save(result.id);
+
+            return result;
+        }),
+        get: stored.query(({ ctx, input }) => $$experiment.get({ ...ctx.store, ...input })),
+        list: procedure.query(({ ctx }) => ctx.snapshots?.list() ?? $$experiment.list(ctx.store)),
+        preview: stored
             .input(experiment.extend({ iterationId: IdentifierZod.optional() }))
             .query(({ ctx, input }) => $$experiment.preview({ ...ctx.store, ...input }, input.iterationId)),
-        replay: procedure
+        replay: stored
             .input(experiment.extend({ iterationId: IdentifierZod }))
             .query(({ ctx, input }) => $$experiment.replay({ ...ctx.store, experimentId: input.experimentId }, input.iterationId)),
-        simulate: procedure
+        simulate: stored
             .input(experiment.extend({ revision: z.uuid() }))
             .mutation(({ ctx, input }) =>
                 $$harness.simulate({ ...ctx.store, experimentId: input.experimentId, runtime: null }, { timeStep: 1 / 120, steps: 1200 }, { revision: input.revision }),
             ),
-        getIterations: procedure.input(experiment).query(({ ctx, input }) => $$experiment.getIterations({ ...ctx.store, ...input })),
+        getIterations: stored.query(({ ctx, input }) => $$experiment.getIterations({ ...ctx.store, ...input })),
     },
     agent: {
         preview: procedure
@@ -152,7 +164,7 @@ export const appRouter = t.router({
         }),
     },
     artifact: {
-        get: procedure.input(artifact).query(({ ctx, input }) => $$artifact.get({ ...ctx.store, experimentId: input.experimentId }, input.artifactId)),
+        get: stored.input(artifact).query(({ ctx, input }) => $$artifact.get({ ...ctx.store, experimentId: input.experimentId }, input.artifactId)),
         download: procedure.input(artifact).query(async (): Promise<{ url: string }> => {
 
             throw new NotImplementedError('Artifact download');

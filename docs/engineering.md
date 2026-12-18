@@ -168,3 +168,11 @@ To stop a run, POST the experiment ID and session ID as JSON to `/trpc/agent.can
 Grok receives a temporary prompt, a copy of the two source files, an optional review image, a file tool allowlist and a five-minute deadline. Only successful runs can publish regular source files back to the workspace. The host supplies history directly. The agent cannot run shell commands. The harness runs the generated design separately in Docker. The CLI's strict sandbox does not enforce network isolation on macOS. Keep this unauthenticated server on loopback for trusted local use.
 
 To switch providers, implement `AgentProvider` inside `@repo/agent` and select it in `apps/server/src/agent-provider.ts`. Emit only public messages and tool status, throw on failure, and stop the process on cancellation. The server owns terminal events and the harness owns file publication.
+
+## Server project storage
+
+The server saves an experiment when created and after each agent run, including failed or cancelled runs. MongoDB GridFS holds compressed snapshots of CAD sources, previews, test inputs, terrain, iteration results, replays and available review images. The server publishes the new version in `experimentHeads` only after upload and rejects stale writes. Keep the heads and both `experimentSnapshots` collections together in backups.
+
+Opening a saved project restores its current version under `EXPERIMENTS_ROOT` on demand. Wait for the run to finish before switching machines. Live streams, unfinished edits, credentials and CLI-only runs stay local. The archive limit is 256 MiB before compression including base64 overhead. Older versions and local restore directories currently have no automatic cleanup.
+
+Run `bun apps/server/src/import-projects.ts` from the repository root on each machine with pre-existing projects. It skips experiments already in MongoDB and reports missing local files.
