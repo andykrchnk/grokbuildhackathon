@@ -1,0 +1,13 @@
+{
+    "name": "@repo/evaluation",
+    "private": true,
+    "type": "module",
+    "exports": "./src/index.ts",
+    "scripts": {
+        "lint": "eslint src",
+        "check-types": "tsc"
+    },
+    "dependencies": {
+        "@repo/types": "workspace:*"
+    }
+}

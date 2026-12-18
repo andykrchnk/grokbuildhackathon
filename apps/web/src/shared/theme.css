@@ -1,0 +1,63 @@
+@theme inline {
+    --font-sans: 'Inter Variable', sans-serif;
+    --font-heading: 'Montserrat Variable';
+    --color-background: var(--background);
+    --color-foreground: var(--foreground);
+    --color-muted-foreground: var(--muted-foreground);
+    --color-border: var(--border);
+    --color-primary: var(--foreground);
+    --color-primary-foreground: var(--background);
+    --color-muted: var(--hover);
+    --color-popover: var(--surface-2);
+    --color-popover-foreground: var(--foreground);
+}
+:root {
+    --fluid-accent: #6b97ff;
+    --background: #fafafa;
+    --foreground: #16181b;
+    --muted-foreground: #626871;
+    --border: #dedfe2;
+    --stage: #eef0f3;
+    color-scheme: light;
+}
+html.dark {
+    --background: #17181b;
+    --foreground: #eeeef1;
+    --muted-foreground: #a1a5af;
+    --border: #303236;
+    --stage: #101114;
+    color-scheme: dark;
+}
+@layer base {
+    * {
+        border-color: var(--border);
+    }
+    body {
+        background: var(--background);
+        color: var(--foreground);
+        font:
+            var(--fs-body)/var(--lh-body) 'Inter Variable',
+            sans-serif;
+        font-optical-sizing: auto;
+    }
+    h1,
+    h2,
+    h3 {
+        font-family: var(--font-heading), sans-serif;
+        font-variation-settings: normal !important;
+        font-synthesis-weight: none;
+        font-weight: 550 !important;
+    }
+    h1 {
+        font-weight: 700 !important;
+    }
+    button {
+        cursor: pointer;
+    }
+    :focus-visible {
+        outline: 1px solid var(--fluid-accent);
+    }
+    svg.lucide {
+        stroke-width: 1.6;
+    }
+}

@@ -1,0 +1,8 @@
+pnpm-lock.yaml
+*.gen.ts
+.agents/skills/agent-browser/
+skills-lock.json
+.agents/skills/fluid-functionalism/
+.agents/skills/emil-design-eng/
+.agents/skills/break-ui/
+.agents/skills/fix-layout-shift/

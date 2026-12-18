@@ -1,0 +1,134 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm, writeFile, mkdir, symlink } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+
+import { $$cad, $$cadExport, $$geometry } from '@repo/cad';
+import { $$world, $$body, $$joint } from '@repo/physics';
+import { $$evaluation, $$metrics } from '@repo/evaluation';
+import { ExperimentInputZod, ExperimentEventZod, NotImplementedError, QuaternionZod, MeshDataZod, type ExperimentEvent } from '@repo/types';
+
+import { $$experiment, $$viewport, $$artifact, $$harness } from './index.ts';
+
+const input = ExperimentInputZod.parse({
+    task: { requirements: 'Lift a load' },
+    environment: { gravity: { x: 0, y: -9.81, z: 0 }, objects: [] },
+    objectives: [{ id: 'lift', metric: 'height', operator: 'atLeast', target: 1, unit: 'm' }],
+});
+
+test('experiment roots are exclusive and frozen criteria stay outside editable source', async (t) => {
+
+    const root = await mkdtemp(join(tmpdir(), 'engineering-'));
+
+    t.after(() => rm(root, { recursive: true, force: true }));
+
+    const events: ExperimentEvent[] = [];
+
+    const first = { root, experimentId: 'one', emit: (event: ExperimentEvent) => events.push(event) };
+
+    const second = { root, experimentId: 'two' };
+
+    const experiment = await $$experiment.create(first, input);
+
+    await $$experiment.create(second, input);
+    assert.equal((await $$experiment.list({ root })).length, 2);
+    assert.equal(ExperimentEventZod.parse(JSON.parse(JSON.stringify(events[0]))).type, 'experiment.created');
+    assert.ok(Object.isFrozen(experiment.objectives) && Object.isFrozen(experiment.objectives[0]));
+    await assert.rejects($$experiment.create(first, input), { code: 'EEXIST' });
+    await assert.rejects($$experiment.get({ ...first, experimentId: '../two' }));
+    await writeFile(join(root, 'one/workspace/design.ts'), 'throw new Error()');
+    assert.equal(await readFile(join(root, 'two/workspace/design.ts'), 'utf8'), '');
+    assert.deepEqual(await $$experiment.get(first), experiment);
+    assert.deepEqual(await $$experiment.getIterations(first), []);
+
+    const path = join(root, 'one/iterations/v1');
+
+    await mkdir(path);
+    await writeFile(join(path, 'iteration.json'), JSON.stringify({ id: 'v1', experimentId: 'two', createdAt: new Date().toISOString() }));
+    await assert.rejects($$experiment.getIterations(first), /identity mismatch/);
+    await symlink(join(root, 'two'), join(root, 'alias'));
+    await assert.rejects($$experiment.get({ ...first, experimentId: 'alias' }));
+});
+test('viewport commands are serializable and screenshots can be unavailable', async () => {
+
+    const events: ExperimentEvent[] = [];
+
+    const viewport = {
+        experimentId: 'one',
+        send: async (event: ExperimentEvent) => {
+
+            events.push(event);
+        },
+    };
+
+    await $$viewport.focus(viewport, 'arm');
+    assert.equal(ExperimentEventZod.parse(events[0]).type, 'viewport.focus');
+    assert.deepEqual(await $$viewport.captureScreenshot(viewport), { type: 'unavailable' });
+});
+test('invalid rotations and mesh indices are rejected', () => {
+
+    const origin = { x: 0, y: 0, z: 0 };
+
+    assert.equal(QuaternionZod.safeParse({ ...origin, w: 0 }).success, false);
+    assert.equal(MeshDataZod.safeParse({ vertices: [origin, origin, origin], triangles: [[0, 1, 3]] }).success, false);
+});
+test('headless public models load without native engines and fail explicitly', async () => {
+
+    for (const model of [$$cad, $$cadExport, $$geometry, $$world, $$body, $$joint, $$evaluation, $$metrics, $$artifact, $$harness]) {
+
+        for (const method of Object.values(model)) assert.equal(typeof method, 'function');
+    }
+
+    await assert.rejects($$cad.initialize(), NotImplementedError);
+    await assert.rejects($$world.initialize(), NotImplementedError);
+    await assert.rejects($$harness.build({ root: tmpdir(), experimentId: 'one', runtime: null }), NotImplementedError);
+});
+
+test('only one concurrent publisher can commit an iteration ID', async (t) => {
+
+    const root = await mkdtemp(join(tmpdir(), 'snapshots-'));
+
+    t.after(() => rm(root, { recursive: true, force: true }));
+
+    const workspace = { root, experimentId: 'lift' };
+
+    await $$experiment.create(workspace, input);
+
+    const component = { id: 'plate', name: 'Plate', material: 'Aluminum' };
+
+    const origin = { x: 0, y: 0, z: 0 };
+
+    const snapshot = {
+        iteration: {
+            id: 'v1',
+            experimentId: 'lift',
+            createdAt: new Date().toISOString(),
+            evaluation: { passed: false, metrics: [], failures: [{ objectiveId: 'lift', reason: 'No motion' }] },
+        },
+        source: { design: '// original', assembly: '// assembly' },
+        design: {
+            assembly: { name: 'Platform', groups: [{ name: 'Base', components: [component] }] },
+            joints: [],
+            parts: [
+                {
+                    ...component,
+                    material: { name: component.material, density: 2700, friction: 0.3 },
+                    motion: 'fixed',
+                    transform: { position: origin, rotation: { ...origin, w: 1 } },
+                    colliders: [{ type: 'box', size: { x: 1, y: 1, z: 1 } }],
+                    mesh: { vertices: [origin, { ...origin, x: 1 }, { ...origin, y: 1 }], triangles: [[0, 1, 2]] },
+                },
+            ],
+        },
+        simulation: { config: { timeStep: 0.01, steps: 1 }, frames: [] },
+    } satisfies import('@repo/types').IterationSnapshot;
+
+    const attempts = await Promise.allSettled([$$experiment.saveIteration(workspace, snapshot), $$experiment.saveIteration(workspace, snapshot)]);
+
+    assert.equal(attempts.filter((result) => result.status === 'fulfilled').length, 1);
+    snapshot.source.design = '// changed';
+    await assert.rejects($$experiment.saveIteration(workspace, snapshot));
+    assert.equal(await readFile(join(root, 'lift/iterations/v1/source/design.ts'), 'utf8'), '// original');
+    assert.deepEqual(await $$experiment.getIterations(workspace), [snapshot.iteration]);
+});

@@ -1,0 +1,23 @@
+{
+    "name": "@repo/cli",
+    "private": true,
+    "type": "module",
+    "exports": "./src/index.ts",
+    "scripts": {
+        "lint": "eslint src",
+        "check-types": "tsc",
+        "build": "bun build src/main.ts --target=bun --outdir=dist",
+        "engine": "bun src/main.ts",
+        "test": "bun test"
+    },
+    "dependencies": {
+        "@repo/types": "workspace:*",
+        "@repo/harness": "workspace:*"
+    },
+    "devDependencies": {
+        "@types/bun": "^1.2.20"
+    },
+    "bin": {
+        "engine": "./src/main.ts"
+    }
+}

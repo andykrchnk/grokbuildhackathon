@@ -1,0 +1,20 @@
+{
+    "name": "@repo/harness",
+    "private": true,
+    "type": "module",
+    "exports": "./src/index.ts",
+    "scripts": {
+        "lint": "eslint src",
+        "check-types": "tsc",
+        "test": "node --experimental-strip-types --test src/*.test.ts"
+    },
+    "dependencies": {
+        "@repo/types": "workspace:*",
+        "@repo/cad": "workspace:*",
+        "@repo/physics": "workspace:*",
+        "@repo/evaluation": "workspace:*"
+    },
+    "devDependencies": {
+        "@types/node": "^24"
+    }
+}
