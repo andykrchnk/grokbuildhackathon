@@ -9,7 +9,9 @@ import { $$experiment } from '@repo/harness';
 import type { ExperimentEvent, MeshData, TestPlan } from '@repo/types';
 
 import { createAgentProvider } from './agent-provider.ts';
+import { $$designs } from './designs.ts';
 import { appRouter, createContext } from './index.ts';
+import { createFakeDb } from './test-db.ts';
 
 const reference = new URL('../../../examples/wheel/', import.meta.url);
 
@@ -30,11 +32,15 @@ async function setup(script: string, timeoutMs?: number, auth: 'oauth' | 'key' =
             ? createAgentProvider({ AGENT_PROVIDER: 'grok', GROK_BIN: executable, GROK_LOGIN_HOME: root, GROK_MODEL: 'grok-4.7[fast=true]', GROK_REASONING_EFFORT: 'low' })
             : $$grok.create({ executable, apiKey: 'fixture', timeoutMs });
 
-    const ctx = createContext(root, provider);
+    const ctx = { ...createContext(root, provider), db: createFakeDb().db };
 
     const caller = appRouter.createCaller(ctx);
 
     const experimentId = 'lift';
+
+    const design = await caller.design.create({ name: 'Lift' });
+
+    await $$designs.reserveExperiment({ db: ctx.db, designId: design.id, experimentId });
 
     await $$experiment.create(
         { ...ctx.store, experimentId },
@@ -64,7 +70,7 @@ async function setup(script: string, timeoutMs?: number, auth: 'oauth' | 'key' =
         events,
         done: done.promise,
         ready: ready.promise,
-        start: () => caller.agent.sendMessage({ experimentId, message: 'Design a lever' }),
+        start: () => caller.agent.sendMessage({ designId: design.id, clientMessageId: crypto.randomUUID(), message: 'Design a lever' }),
         cancel: (sessionId: string) => caller.agent.cancel({ experimentId, sessionId }),
         design: () => readFile(join(root, experimentId, 'workspace/design.ts'), 'utf8'),
         cleanup: () => rm(root, { force: true, recursive: true }),
@@ -165,23 +171,30 @@ test('a different provider can continue from the saved source without Grok confi
 
     const experimentId = 'arm';
 
-    const ctx = createContext(root, {
-        async *run(request) {
+    const ctx = {
+        ...createContext(root, {
+            async *run(request) {
 
-            const file = join(request.workspace, 'design.ts');
+                const file = join(request.workspace, 'design.ts');
 
-            const previous = await readFile(file, 'utf8');
+                const previous = await readFile(file, 'utf8');
 
-            await writeFile(join(request.workspace, 'assembly.json'), assembly);
-            await writeFile(file, (previous || design) + '\n// ' + request.message);
-            yield { type: 'agent.message', message: previous, eventId: crypto.randomUUID(), timestamp: new Date().toISOString(), sessionId: request.sessionId, experimentId };
-        },
-        async cancel() {},
-    });
+                await writeFile(join(request.workspace, 'assembly.json'), assembly);
+                await writeFile(file, (previous || design) + '\n// ' + request.message?.split('\n').at(-1));
+                yield { type: 'agent.message', message: previous, eventId: crypto.randomUUID(), timestamp: new Date().toISOString(), sessionId: request.sessionId, experimentId };
+            },
+            async cancel() {},
+        }),
+        db: createFakeDb().db,
+    };
 
     try {
 
         const caller = appRouter.createCaller(ctx);
+
+        const { id: designId } = await caller.design.create({ name: 'Arm' });
+
+        await $$designs.reserveExperiment({ db: ctx.db, designId, experimentId });
 
         await $$experiment.create(
             { ...ctx.store, experimentId },
@@ -201,11 +214,12 @@ test('a different provider can continue from the saved source without Grok confi
                 if (event.type === 'agent.completed' || event.type === 'agent.failed') done.resolve(event.type);
             };
 
-            await caller.agent.sendMessage({ experimentId, message });
+            await caller.agent.sendMessage({ designId, clientMessageId: crypto.randomUUID(), message });
             expect(await done.promise).toBe('agent.completed');
         }
 
-        expect(await readFile(join(root, experimentId, 'workspace/design.ts'), 'utf8')).toBe(design + '\n// one\n// two');
+        // The server composes later prompts from the stored conversation; the last line is the request.
+        expect(await readFile(join(root, experimentId, 'workspace/design.ts'), 'utf8')).toBe(design + '\n// one\n// Current user request: two');
     } finally {
 
         await rm(root, { force: true, recursive: true });
@@ -311,7 +325,7 @@ for (const outcome of ['revised', 'unavailable', 'invalid', 'cancelled'] as cons
 
             await $$experiment.create(target, { task: { requirements: 'Build an axle' }, environment: { gravity: { x: 0, y: -9.81, z: 0 }, objects: [] }, objectives: [] });
 
-            const { sessionId } = await caller.agent.sendMessage({ experimentId, message: 'Build an axle', visualReview: true });
+            const { sessionId } = await ctx.sessions!.sendMessage(experimentId, 'Build an axle', true);
 
             const capture = await request.promise;
 

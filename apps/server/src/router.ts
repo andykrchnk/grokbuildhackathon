@@ -2,8 +2,22 @@ import { initTRPC, TRPCError } from '@trpc/server';
 import { z } from 'zod';
 
 import { StalePreviewError, $$harness, $$experiment, $$artifact, type ExperimentStore } from '@repo/harness';
-import { IdentifierZod, ExperimentInputZod, ExperimentEventZod, NotImplementedError, type ExperimentEvent } from '@repo/types';
+import {
+    IdentifierZod,
+    ExperimentInputZod,
+    ExperimentEventZod,
+    DesignCreateInputZod,
+    DesignIdInputZod,
+    SendMessageInputZod,
+    NotImplementedError,
+    type ExperimentEvent,
+    type SendMessageResult,
+} from '@repo/types';
 
+import { $$chat } from './chat.ts';
+import { $$designs, requireDb } from './designs.ts';
+
+import type { Db } from 'mongodb';
 import type { AgentAuth } from './agent-auth.ts';
 import type { createSessions } from './sessions.ts';
 
@@ -12,6 +26,8 @@ export interface ServerContext {
     auth?: AgentAuth;
     sessions?: ReturnType<typeof createSessions>;
     events?: (experimentId: string, signal: AbortSignal | undefined) => AsyncIterable<ExperimentEvent>;
+    /** Native database for designs and chat; absent when persistence is not configured. */
+    db?: Db;
 }
 
 const t = initTRPC.context<ServerContext>().create({
@@ -45,6 +61,15 @@ const artifact = experiment.extend({ artifactId: IdentifierZod });
 const session = experiment.extend({ sessionId: IdentifierZod });
 
 export const appRouter = t.router({
+    design: {
+        create: procedure.input(DesignCreateInputZod).mutation(({ ctx, input }) => $$designs.create({ db: requireDb(ctx), name: input.name })),
+        list: procedure.query(({ ctx }) => $$designs.list({ db: requireDb(ctx) })),
+        get: procedure.input(DesignIdInputZod).query(({ ctx, input }) => $$designs.get({ db: requireDb(ctx), designId: input.designId })),
+    },
+    chat: {
+        /** Ordered messages of a design; interrupted runs come back as failed with their partial text. */
+        history: procedure.input(DesignIdInputZod).query(({ ctx, input }) => $$chat.history({ ctx, designId: input.designId })),
+    },
     experiment: {
         create: procedure.input(ExperimentInputZod).mutation(({ ctx, input }) => $$experiment.create({ ...ctx.store, experimentId: crypto.randomUUID() }, $$harness.plan(input))),
         get: procedure.input(experiment).query(({ ctx, input }) => $$experiment.get({ ...ctx.store, ...input })),
@@ -100,16 +125,8 @@ export const appRouter = t.router({
 
             return ctx.auth.login();
         }),
-        sendMessage: procedure
-            .input(
-                experiment.extend({ message: z.string().trim().min(1), live: z.boolean().optional(), autoEvaluate: z.boolean().optional(), visualReview: z.boolean().optional() }),
-            )
-            .mutation(({ ctx, input }) => {
-
-                if (!ctx.sessions) throw new NotImplementedError('Agent session creation');
-
-                return ctx.sessions.sendMessage(input.experimentId, input.message, input.visualReview, input.autoEvaluate, input.live);
-            }),
+        /** Stores the user message, dispatches one run and returns the stored pair; retries with the same clientMessageId are idempotent. */
+        sendMessage: procedure.input(SendMessageInputZod).mutation(({ ctx, input }): Promise<SendMessageResult> => $$chat.send({ ctx, input })),
         cancel: procedure.input(session).mutation(({ ctx, input }) => {
 
             if (!ctx.sessions) throw new NotImplementedError('Agent cancellation');

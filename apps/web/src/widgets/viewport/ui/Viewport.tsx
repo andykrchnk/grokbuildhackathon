@@ -1,13 +1,19 @@
 import { lazy, Suspense } from 'react';
 
+import { typeClass } from '@/shared/lib/size-context';
+import { cn } from '@/shared/lib/utils';
+
+import type { GizmoPlacement } from './Scene';
+
 const Scene = lazy(() => import('./Scene'));
 
-export function Viewport({ grid }: { grid: boolean }) {
+/** The 3D stage. It fills its positioned parent; the page floats its tools over it. */
+export function Viewport({ grid, gizmo = 'bottom-right' }: { grid: boolean; gizmo?: GizmoPlacement }) {
 
     return (
-        <section className="relative flex-1 min-h-0 overflow-hidden bg-(--stage)">
-            <Suspense fallback={<p className="absolute inset-0 grid place-items-center">Loading viewport…</p>}>
-                <Scene grid={grid} />
+        <section className="absolute inset-0 overflow-hidden bg-(--stage)">
+            <Suspense fallback={<p className={cn('absolute inset-0 grid place-items-center text-muted-foreground', typeClass('caption'))}>Loading viewport…</p>}>
+                <Scene grid={grid} gizmo={gizmo} />
             </Suspense>
         </section>
     );

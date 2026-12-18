@@ -6,3 +6,4 @@ export * from './events.ts';
 export * from './experiment.ts';
 export * from './geometry.ts';
 export * from './simulation.ts';
+export * from './design-record.ts';

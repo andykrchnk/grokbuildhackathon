@@ -127,3 +127,36 @@ html.dark {
         scrollbar-color: color-mix(in oklab, var(--muted-foreground) 30%, transparent) transparent;
     }
 }
+
+/* Floating chrome over the canvas: the stock surface, see-through, with the
+   scene blurred and saturated behind it so the model's color carries into
+   the panels. Unlayered so it wins over the surface's own background
+   utility. `glass-dense` is for panels of running text (the conversation),
+   where a bright part behind would cost contrast. People who ask for less
+   transparency get the opaque surface. */
+.glass {
+    background-color: color-mix(in oklab, var(--surface-3) 68%, transparent);
+    -webkit-backdrop-filter: blur(20px) saturate(1.8);
+    backdrop-filter: blur(20px) saturate(1.8);
+}
+.glass.glass-dense {
+    background-color: color-mix(in oklab, var(--surface-3) 88%, transparent);
+    -webkit-backdrop-filter: blur(28px) saturate(1.4);
+    backdrop-filter: blur(28px) saturate(1.4);
+}
+/* Glass catches light on its top edge: a 1px highlight in dark, where the
+   panel would otherwise melt into the near-black stage. Drawn as a background
+   layer so it keeps the surface's own shadow and ring. */
+html.dark .glass {
+    background-image: linear-gradient(rgb(255 255 255 / 0.07) 0 1px, transparent 1px);
+}
+@media (prefers-reduced-transparency: reduce) {
+    .glass,
+    .glass.glass-dense,
+    html.dark .glass {
+        background-color: var(--surface-3);
+        background-image: none;
+        -webkit-backdrop-filter: none;
+        backdrop-filter: none;
+    }
+}

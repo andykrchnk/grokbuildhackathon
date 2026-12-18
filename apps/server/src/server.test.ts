@@ -8,19 +8,34 @@ import { $$agent } from '@repo/agent';
 
 import { createAgentAuth } from './agent-auth.ts';
 import { createAgentProvider } from './agent-provider.ts';
-import { createApp, createContext } from './index.ts';
+import { appRouter, createApp, createContext } from './index.ts';
+import { createFakeDb } from './test-db.ts';
 
-test('health, input rejection and unavailable sessions', async () => {
+test('health, input rejection, storage and unavailable sessions', async () => {
 
-    const app = createApp(createContext(tmpdir()));
+    expect(await (await createApp(createContext(tmpdir())).request('/health')).json()).toEqual({ status: 'ok' });
 
-    expect(await (await app.request('/health')).json()).toEqual({ status: 'ok' });
+    const send = (app: ReturnType<typeof createApp>, designId: string) =>
+        app.request('/trpc/agent.sendMessage', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ designId, clientMessageId: 'client-1', message: 'Design' }),
+        });
 
-    const send = (experimentId: string) =>
-        app.request('/trpc/agent.sendMessage', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ experimentId, message: 'Design' }) });
+    const withoutStorage = createApp(createContext(tmpdir()));
 
-    expect((await send('../bad')).status).toBe(400);
-    expect((await send('demo')).status).toBe(501);
+    expect((await send(withoutStorage, '../bad')).status).toBe(400);
+    expect((await send(withoutStorage, 'demo')).status).toBe(503);
+
+    const context = { ...createContext(tmpdir()), db: createFakeDb().db };
+
+    const app = createApp(context);
+
+    expect((await send(app, 'demo')).status).toBe(404);
+
+    const design = await appRouter.createCaller(context).design.create({ name: 'Demo' });
+
+    expect((await send(app, design.id)).status).toBe(501);
 });
 test('tRPC SSE delivers only events for the subscribed experiment', async () => {
 

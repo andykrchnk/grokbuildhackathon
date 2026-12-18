@@ -12,7 +12,7 @@ Primary audience for now: hackathon judges watching a live demo. They see the pr
 
 ## Product Purpose
 
-Axial is an engineering workspace where a design agent (Grok Build) edits a mechanical assembly, runs a headless physics simulation, and reports each design iteration against frozen objectives. Success: a viewer sees a prompt turn into a new, simulated iteration they can open in the 3D viewport.
+TendonAI is an engineering workspace where a design agent (Grok Build) edits a mechanical assembly, runs a headless physics simulation, and reports each design iteration against frozen objectives. Success: a viewer sees a prompt turn into a new, simulated iteration they can open in the 3D viewport.
 
 ## Positioning
 
@@ -30,7 +30,7 @@ Single-screen workspace: assembly tree (parts, visibility, selection), 3D viewpo
 
 ## Brand Commitments
 
-- Name stays "Axial". Logo, typeface and palette may change.
+- The product name is "TendonAI" (renamed from Axial). Logo, typeface and palette may change.
 - No generic "AI" visual cues (sparkles, gradient orbs, glowing chat bubbles).
 
 ## Evidence on Hand

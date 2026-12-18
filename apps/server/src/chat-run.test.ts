@@ -1,0 +1,146 @@
+import { describe, expect, test } from 'bun:test';
+
+import type { ExperimentEvent } from '@repo/types';
+
+import { composePrompt, createRunState, decideSend, isInterrupted, reduceRunEvent, type RunState } from './chat-run.ts';
+
+const experimentId = 'exp';
+
+const sessionId = 'run';
+
+let counter = 0;
+
+function event(fields: Record<string, unknown>): ExperimentEvent {
+
+    return { eventId: 'e' + ++counter, experimentId, sessionId, timestamp: new Date().toISOString(), ...fields } as ExperimentEvent;
+}
+
+function run(events: ExperimentEvent[], state: RunState = createRunState()) {
+
+    return events.reduce((current, next) => reduceRunEvent({ state: current, event: next, sessionId }), state);
+}
+
+describe('reduceRunEvent', () => {
+
+    test('appends text deltas and separates text after a tool call', () => {
+
+        const state = run([
+            event({ type: 'agent.message', message: 'Reading' }),
+            event({ type: 'agent.tool.started', callId: 'c1', tool: 'Write' }),
+            event({ type: 'agent.tool.completed', callId: 'c1', tool: 'Write', success: true }),
+            event({ type: 'agent.message', message: 'Done' }),
+            event({ type: 'agent.message', message: '.' }),
+        ]);
+
+        expect(state.content).toBe('Reading\n\nDone.');
+        expect(state.tools).toEqual([{ callId: 'c1', tool: 'Write', status: 'complete' }]);
+        expect(state.status).toBe('streaming');
+    });
+
+    test('a replayed event ID does not duplicate text', () => {
+
+        const message = event({ type: 'agent.message', message: 'Hello' });
+
+        expect(run([message, message, message]).content).toBe('Hello');
+    });
+
+    test('ignores events of other sessions and experiments without a session', () => {
+
+        const state = run([event({ type: 'agent.message', message: 'other', sessionId: 'another' }), event({ type: 'viewport.focus', partId: 'arm', sessionId: undefined })]);
+
+        expect(state.content).toBe('');
+    });
+
+    test('a failed tool without a start is recorded as an error ref', () => {
+
+        expect(run([event({ type: 'agent.tool.completed', callId: 'c2', tool: 'Edit', success: false })]).tools).toEqual([{ callId: 'c2', tool: 'Edit', status: 'error' }]);
+    });
+
+    for (const [type, status] of [
+        ['agent.completed', 'complete'],
+        ['agent.failed', 'failed'],
+        ['agent.cancelled', 'cancelled'],
+    ] as const) {
+
+        test(type + ' finishes as ' + status + ' and keeps partial text', () => {
+
+            const state = run([event({ type: 'agent.message', message: 'partial' }), event({ type, reason: 'boom' }), event({ type: 'agent.message', message: ' late' })]);
+
+            expect(state.status).toBe(status);
+            expect(state.content).toBe('partial');
+        });
+    }
+
+    test('records the latest iteration of the run', () => {
+
+        expect(run([event({ type: 'iteration.created', iterationId: 'it-1', sessionId: undefined })]).iterationId).toBe('it-1');
+    });
+});
+
+describe('decideSend', () => {
+
+    test('a new message creates its reply', () => {
+
+        expect(decideSend({ reply: null, live: false })).toEqual({ type: 'reply' });
+    });
+
+    test('a dispatched reply is replayed, never dispatched again', () => {
+
+        for (const status of ['streaming', 'complete', 'failed', 'cancelled'] as const)
+            expect(decideSend({ reply: { sessionId: 's', status }, live: false })).toEqual({ type: 'replay' });
+    });
+
+    test('a reply another request is dispatching is busy', () => {
+
+        expect(decideSend({ reply: { status: 'pending' }, live: true })).toEqual({ type: 'busy' });
+    });
+
+    test('an undispatched failed or abandoned reply is claimed', () => {
+
+        expect(decideSend({ reply: { status: 'failed' }, live: false })).toEqual({ type: 'claim' });
+        expect(decideSend({ reply: { status: 'pending' }, live: false })).toEqual({ type: 'claim' });
+    });
+});
+
+describe('isInterrupted', () => {
+
+    test('only open assistant messages without a live run are interrupted', () => {
+
+        expect(isInterrupted({ message: { role: 'assistant', status: 'streaming' }, live: false })).toBe(true);
+        expect(isInterrupted({ message: { role: 'assistant', status: 'pending' }, live: false })).toBe(true);
+        expect(isInterrupted({ message: { role: 'assistant', status: 'streaming' }, live: true })).toBe(false);
+        expect(isInterrupted({ message: { role: 'assistant', status: 'complete' }, live: false })).toBe(false);
+        expect(isInterrupted({ message: { role: 'user', status: 'pending' }, live: false })).toBe(false);
+    });
+});
+
+describe('composePrompt', () => {
+
+    test('the first message is sent as is', () => {
+
+        expect(composePrompt({ history: [], text: 'Design a lever' })).toBe('Design a lever');
+    });
+
+    test('later messages carry recent history and the saved model', () => {
+
+        const prompt = composePrompt({
+            history: [
+                { role: 'user', content: 'one' },
+                { role: 'assistant', content: '' },
+                { role: 'assistant', content: 'Drafted' },
+            ],
+            text: 'two',
+            modelName: 'Lever',
+        });
+
+        expect(prompt).toBe('Current CAD model: Lever. Read the two files for its geometry.\nRecent conversation:\nuser: one\nassistant: Drafted\nCurrent user request: two');
+    });
+
+    test('history keeps the last ten turns and 12,000 characters', () => {
+
+        const history = Array.from({ length: 15 }, (_, index) => ({ role: 'user' as const, content: 'm' + index }));
+
+        expect(composePrompt({ history, text: 'x' })).not.toContain('m4\n');
+        expect(composePrompt({ history: [{ role: 'user', content: 'a'.repeat(20000) }], text: 'x' }).length).toBeLessThan(12100);
+    });
+});

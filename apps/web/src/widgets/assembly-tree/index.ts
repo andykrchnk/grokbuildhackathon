@@ -1,1 +1,1 @@
-export { AssemblyTree } from './ui/AssemblyTree';
+export { AssemblyWindow } from './ui/AssemblyWindow';

@@ -1,360 +1,472 @@
 import { useEffect } from 'react';
-import { useNavigate, useSearch } from '@tanstack/react-router';
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { create } from 'zustand';
 
-import { playback, revisionPreview } from '@/entities/simulation';
-import { useAssembly, renderReview } from '@/entities/assembly';
+import type { ChatMessage, DesignPreview, DesignRecord } from '@repo/types';
+import { useAssembly } from '@/entities/assembly';
+import { useRefreshDesign } from '@/entities/workspace';
 
-import { ChatError, submitScreenshot, loadDraft, loadPreview, cancel, createExperiment, stream } from '../api/agent.ts';
+import { ChatError, cancel, loadDraft, loadHistory, loadPreview, sendMessage, watchEvents } from '../api/agent.ts';
 
-import { sketchQueue } from './sketches.ts';
-import { noteEngineering, type DesignResult } from './results.ts';
+import { liveTail, mergeTurns, toTurn, toTurns } from './messages.ts';
+import { createRun, receive, replyText, replyTools, startSession, type RunState } from './reconcile.ts';
+import { mockDesignResult, noteEngineering } from './results.ts';
 
+import type { ChatTurn } from './turns.ts';
+
+export type { ChatTurn, ToolStep } from './turns.ts';
 export type { DesignResult } from './results.ts';
 export { openDesignResult } from './results.ts';
 
-export type ToolStep = {
-    callId: string;
-    tool: string;
-    status: 'active' | 'complete' | 'error';
-    arguments?: string;
-    result?: string;
-    files?: string[];
-    command?: string;
-};
-
-export type ChatTurn = { id: string; role: 'user' | 'assistant'; text: string; tools: ToolStep[]; result?: DesignResult };
+// The open design's one conversation. The server stores it; this store holds
+// what the panel renders: the restored history plus the live run streaming
+// into its last turn. Opening another design drops the live view (the run, if
+// any, keeps going on the server and is restored from history on return).
 
 type Session = Parameters<typeof cancel>[0];
 
 type Phase = 'idle' | 'submitted' | 'streaming' | 'error';
 
 interface Conversation {
+    designId?: string;
+    /** History for designId has loaded at least once. */
+    ready: boolean;
+    loadError: string;
     turns: ChatTurn[];
     experimentId?: string;
     phase: Phase;
     notice: string;
     session?: Session;
+    seenIterations: number;
+    /** A prompt the server never accepted; retrying reuses its id. */
+    failed?: { text: string; clientMessageId: string };
 }
 
-export const useConversation = create<Conversation>(() => ({ turns: [], phase: 'idle', notice: '' }));
+const initial: Conversation = { ready: false, loadError: '', turns: [], phase: 'idle', notice: '', seenIterations: 0 };
+
+export const useConversation = create<Conversation>(() => initial);
 
 const update = useConversation.setState;
+
+const get = useConversation.getState;
 
 function busy(phase: Phase) {
 
     return phase === 'submitted' || phase === 'streaming';
 }
 
-function withAssistant(turns: ChatTurn[], patch: (turn: ChatTurn) => ChatTurn) {
+/** Refreshes server state (history, design link) after a run; set by useDesignConversation. */
+let refreshServer: (designId: string) => void = () => {};
 
-    const next = [...turns];
+type Active = {
+    controller: AbortController;
+    run: RunState;
+    assistantId: string;
+    finished: PromiseWithResolvers<void>;
+    lastEvent: number;
+    /** Give up after this long without events. */
+    limit: number;
+    draft?: AbortController;
+    showingDraft: boolean;
+    saved: DesignPreview | null;
+};
 
-    for (let index = next.length - 1; index >= 0; index -= 1) {
+let active: Active | undefined;
 
-        const turn = next[index];
+/** Stored runs we stopped following; never resumed again in this page. */
+const abandoned = new Set<string>();
 
-        if (turn?.role !== 'assistant') continue;
-        next[index] = patch(turn);
+function isCurrent(run: Active) {
 
-        return next;
-    }
-
-    return next;
+    return active === run && !run.controller.signal.aborted;
 }
 
-async function sendPrompt({ text }: { text: string }) {
+function stopWatching() {
 
-    const state = useConversation.getState();
+    active?.draft?.abort();
+    active?.controller.abort(new ChatError('Closed'));
+    active = undefined;
+}
 
-    if (!text || busy(state.phase)) return;
+function patchTurn(id: string, patch: (turn: ChatTurn) => ChatTurn) {
 
-    const turns: ChatTurn[] = [...state.turns, { id: crypto.randomUUID(), role: 'user', text, tools: [] }, { id: crypto.randomUUID(), role: 'assistant', text: '', tools: [] }];
+    update({ turns: get().turns.map((turn) => (turn.id === id ? patch(turn) : turn)) });
+}
 
-    update({ turns, phase: 'submitted', notice: '' });
+function render(current: Active) {
 
-    let reply = '';
+    const text = replyText(current.run);
 
-    let afterTool = false;
+    const tools = replyTools(current.run);
 
-    let built = false;
+    patchTurn(current.assistantId, (turn) => ({
+        ...turn,
+        text,
+        tools: tools.map((step) => ({ ...turn.tools.find((item) => item.callId === step.callId), ...step })),
+    }));
 
-    let reviewing = false;
+    if ((text || tools.length > 0) && get().phase === 'submitted') update({ phase: 'streaming' });
+}
 
-    let pending: AbortController | undefined;
+function effect(current: Active, event: Parameters<typeof noteEngineering>[0]) {
 
-    let showingDraft = false;
+    const turn = get().turns.find((item) => item.id === current.assistantId);
 
-    let displayedRevision: number | undefined;
+    const engineering = noteEngineering(event, turn?.result ?? mockDesignResult, get().seenIterations);
 
-    const saved = useAssembly.getState().latest;
+    if (engineering) {
 
-    if (saved !== useAssembly.getState().model) useAssembly.getState().display(saved);
+        update({ seenIterations: engineering.seenIterations });
+        patchTurn(current.assistantId, (item) => ({ ...item, result: engineering.result }));
+    }
 
-    const sketches = sketchQueue((part) => {
+    switch (event.type) {
+        case 'agent.message':
+            if (event.message) update({ phase: 'streaming', notice: '' });
+            break;
+        case 'agent.tool.started':
+            update({ phase: 'streaming', notice: event.tool === 'read_file' || event.tool === 'Read' ? 'Reading design…' : 'Working on design…' });
+            break;
+        case 'agent.building':
+            update({ notice: 'Building 3D model…' });
+            break;
+        case 'agent.preview': {
 
-        showingDraft = true;
-        useAssembly.getState().sketch(part);
-        update({ notice: 'Sketching ' + part.name + '…' });
-    });
+            const { experimentId } = current.run;
 
-    const assessments = new Map<string, string>();
+            if (!experimentId) break;
+            current.draft?.abort();
+
+            const request = new AbortController();
+
+            current.draft = request;
+            void loadDraft({ experimentId, sessionId: event.sessionId, revision: event.revision }, request.signal)
+                .then((draft) => {
+
+                    if (!draft || request.signal.aborted || !isCurrent(current)) return;
+                    current.showingDraft = true;
+                    useAssembly.getState().display(draft);
+
+                    if (get().notice === 'Building 3D model…') update({ notice: 'Preview updated. Still designing…' });
+                })
+                .catch(() => {
+
+                    if (!request.signal.aborted && isCurrent(current)) update({ notice: 'Waiting for the next preview…' });
+                });
+            break;
+        }
+
+        case 'agent.completed':
+            update(event.preview ? { session: undefined, notice: 'Loading model…' } : { notice: replyText(current.run).trim() ? '' : 'Request complete.' });
+            break;
+        case 'agent.failed':
+            update({ phase: 'error', notice: event.reason });
+            break;
+        case 'agent.cancelled':
+            update({ notice: 'Stopped.' });
+            break;
+    }
+}
+
+function handlers(current: Active) {
+
+    return {
+        onEvent: (event: Parameters<typeof effect>[1]) => {
+
+            if (!isCurrent(current)) return;
+
+            const { run, accepted } = receive(current.run, event, get().designId);
+
+            if (accepted.length === 0) {
+
+                current.run = run;
+
+                return;
+            }
+
+            current.run = run;
+            current.lastEvent = Date.now();
+
+            for (const item of accepted) effect(current, item);
+            render(current);
+
+            if (run.status !== 'running') current.finished.resolve();
+        },
+        onLost: () => {
+
+            if (!isCurrent(current)) return;
+
+            void storedReply(current).then((stored) => {
+
+                if (stored && stored.status !== 'pending' && stored.status !== 'streaming') current.finished.resolve();
+                else current.finished.reject(new ChatError('Lost the live connection. The run may still finish; its saved reply appears when it does.'));
+            });
+        },
+    };
+}
+
+async function storedReply(current: Active): Promise<ChatMessage | undefined> {
 
     try {
 
-        const experimentId = state.experimentId ?? (await createExperiment(text));
+        return (await loadHistory(current.run.designId, current.controller.signal)).find((message) => message.id === current.assistantId);
+    } catch {
 
-        update({ experimentId });
+        return undefined;
+    }
+}
 
-        const history = state.turns
-            .slice(-10)
-            .map((turn) => turn.role + ': ' + turn.text)
-            .join('\n')
-            .slice(-12000);
+function begin(run: RunState, assistantId: string, limit: number): Active {
 
-        const viewport = saved ? 'Current CAD model: ' + saved.assembly.name + '. Read the two files for its geometry.' : '';
+    stopWatching();
 
-        const message = [viewport, history && 'Recent conversation:\n' + history, saved || history ? 'Current user request: ' + text : text].filter(Boolean).join('\n');
+    const controller = new AbortController();
 
-        await stream(
-            { experimentId, message, live: true, visualReview: true, autoEvaluate: true },
-            (session) => update({ session, notice: saved ? 'Reviewing assembly…' : 'Reading request…' }),
-            (event) => {
+    const current: Active = {
+        controller,
+        run,
+        assistantId,
+        finished: Promise.withResolvers<void>(),
+        lastEvent: Date.now(),
+        limit,
+        showingDraft: false,
+        saved: useAssembly.getState().model,
+    };
 
-                const result = noteEngineering(event, useConversation.getState().turns.at(-1)?.result);
+    current.finished.promise.catch(() => {});
+    controller.signal.addEventListener('abort', () => current.finished.reject(controller.signal.reason), { once: true });
+    active = current;
 
-                if (result) update({ turns: withAssistant(useConversation.getState().turns, (turn) => ({ ...turn, result })) });
+    return current;
+}
 
-                switch (event.type) {
-                    case 'agent.sketch':
-                        if (!saved && displayedRevision === undefined) sketches.add(event.part);
-                        break;
-                    case 'agent.motion':
-                        if (event.revision === displayedRevision) {
+/** Waits for a terminal event; checks the stored reply when events go quiet. */
+async function waitForEnd(current: Active) {
 
-                            playback.live({ time: event.time, transforms: event.transforms });
+    const poll = setInterval(() => {
 
-                            if (event.time < 0.2) update({ notice: 'Simulating…' });
-                        }
+        const quiet = Date.now() - current.lastEvent;
 
-                        break;
-                    case 'agent.progress': {
+        if (quiet < 20000 || !isCurrent(current)) return;
 
-                        update({ notice: event.message });
+        void storedReply(current).then((stored) => {
 
-                        if (/^(Frozen checks|Unverified|Attempt limit|Test planning)/.test(event.message)) {
+            if (stored && stored.status !== 'pending' && stored.status !== 'streaming') current.finished.resolve();
+            else if (Date.now() - current.lastEvent > current.limit) {
 
-                            reply += (reply ? '\n\n' : '') + event.message + '\n\n';
-                            update({ turns: withAssistant(useConversation.getState().turns, (turn) => ({ ...turn, text: reply })) });
-                        }
+                abandoned.add(current.assistantId);
+                current.finished.reject(new ChatError('The run stopped reporting progress. Its saved reply is shown.'));
+            }
+        });
+    }, 10000);
 
-                        if (event.iteration) {
+    try {
 
-                            playback.live(null);
-                            displayedRevision = undefined;
+        await current.finished.promise;
+    } finally {
 
-                            const { id } = event.iteration;
+        clearInterval(poll);
+    }
+}
 
-                            assessments.set(id, event.message);
-                            reply += (reply ? '\n\n' : '') + '**' + event.message + '**\n\n';
-                            update({ turns: withAssistant(useConversation.getState().turns, (turn) => ({ ...turn, text: reply })) });
-                            pending?.abort();
+/** Ends the live view: final model, settled phase, then a history re-read. */
+async function settle(current: Active, error?: unknown) {
 
-                            const request = new AbortController();
+    current.draft?.abort();
 
-                            pending = request;
-                            void revisionPreview(experimentId, id)
-                                .then((model) => {
+    if (!isCurrent(current)) return;
 
-                                    if (request.signal.aborted) return;
-                                    showingDraft = true;
-                                    useAssembly.getState().display(model);
-                                })
-                                .catch(() => {
+    if (error !== undefined)
+        update({ phase: 'error', notice: error instanceof ChatError ? error.message : 'Could not connect to the design agent. Check the server and try again.' });
 
-                                    if (!request.signal.aborted) update({ notice: 'Could not open iteration.' });
-                                });
-                        }
+    const { experimentId, built, status } = current.run;
 
-                        break;
-                    }
+    if (built && experimentId) {
 
-                    case 'agent.message':
-                        if (!event.message) break;
-
-                        if (afterTool && reply.trim()) reply = reply.trimEnd() + '\n\n';
-                        afterTool = false;
-                        reply += event.message;
-                        update({
-                            phase: 'streaming',
-                            notice: '',
-                            turns: withAssistant(useConversation.getState().turns, (turn) => ({ ...turn, text: reply })),
-                        });
-                        break;
-                    case 'agent.tool.started':
-                        afterTool = true;
-                        update({
-                            phase: 'streaming',
-                            notice: event.tool === 'read_file' || event.tool === 'Read' ? 'Reading design…' : 'Working on design…',
-                            turns: withAssistant(useConversation.getState().turns, (turn) => ({
-                                ...turn,
-                                tools: [...turn.tools, { callId: event.callId, tool: event.tool, status: 'active' }],
-                            })),
-                        });
-                        break;
-                    case 'agent.tool.completed':
-                        update({
-                            phase: 'streaming',
-                            turns: withAssistant(useConversation.getState().turns, (turn) => ({
-                                ...turn,
-                                tools: turn.tools.some((step) => step.callId === event.callId)
-                                    ? turn.tools.map((step) => (step.callId === event.callId ? { ...step, status: event.success ? 'complete' : 'error' } : step))
-                                    : [...turn.tools, { callId: event.callId, tool: event.tool, status: event.success ? 'complete' : 'error' }],
-                            })),
-                        });
-                        break;
-                    case 'agent.building':
-                        update({ notice: 'Building 3D model…' });
-                        break;
-                    case 'agent.preview': {
-
-                        sketches.clear();
-
-                        playback.live(null);
-                        displayedRevision = undefined;
-
-                        pending?.abort();
-
-                        const request = new AbortController();
-
-                        pending = request;
-
-                        const { sessionId, revision, requestId } = event;
-
-                        if (requestId) reviewing = true;
-
-                        void loadDraft({ experimentId, sessionId, revision }, request.signal)
-                            .then((draft) => {
-
-                                if (!draft || request.signal.aborted) return;
-                                showingDraft = true;
-
-                                const { samples, ...model } = draft;
-
-                                if (!samples) displayedRevision = revision;
-                                useAssembly.getState().display(model);
-
-                                if (requestId) {
-
-                                    afterTool = true;
-                                    update({ notice: 'Preparing visual review…' });
-
-                                    const png = renderReview(draft);
-
-                                    return submitScreenshot({ experimentId, sessionId, requestId, revision, png });
-                                }
-
-                                if (useConversation.getState().notice === 'Building 3D model…') update({ notice: 'Preview updated. Still designing…' });
-                            })
-                            .catch(() => {
-
-                                if (!request.signal.aborted) update({ notice: 'Waiting for the next preview…' });
-                            });
-                        break;
-                    }
-
-                    case 'agent.completed':
-                        if (event.preview) {
-
-                            built = true;
-                            update({ session: undefined, notice: 'Loading model…' });
-                            break;
-                        }
-
-                        update({ phase: 'idle', notice: reply.trim() ? '' : 'Request complete.' });
-                        break;
-                    case 'agent.failed':
-                        update({ phase: 'error', notice: event.reason });
-                        break;
-                    case 'agent.cancelled':
-                        update({ phase: 'idle', notice: 'Stopped.' });
-                        break;
-                }
-            },
-        );
-
-        pending?.abort();
-
-        if (reviewing && !built) {
-
-            useAssembly.getState().display(await loadPreview(experimentId));
-            showingDraft = false;
-
-            return experimentId;
-        }
-
-        if (built) {
+        try {
 
             const preview = await loadPreview(experimentId);
 
-            const assessment = assessments.get(preview.iterationId ?? '');
-
+            if (!isCurrent(current)) return;
             useAssembly.getState().display(preview);
-            showingDraft = false;
-            update({
-                phase: 'idle',
-                notice: '',
-                turns: withAssistant(useConversation.getState().turns, (turn) => ({
-                    ...turn,
-                    result: {
-                        command: { type: 'viewport.focus', partId: null },
-                        ...turn.result,
-                        revision: preview.revision,
-                        title: assessment ? 'Tested' : (turn.result?.title ?? 'CAD'),
-                        name: preview.assembly.name,
-                        summary: assessment || preview.parts.map((part) => part.name).join(' · '),
-                    },
-                })),
-            });
+            current.showingDraft = false;
+            update({ notice: replyText(current.run).trim() ? '' : 'Model ready.' });
+        } catch (failure) {
 
-            return experimentId;
+            if (!isCurrent(current)) return;
+            update({ phase: 'error', notice: failure instanceof ChatError ? failure.message : 'Could not load the new model.' });
         }
+    }
+
+    if (current.showingDraft && !built) useAssembly.getState().display(current.saved);
+
+    active = undefined;
+
+    const phase = get().phase === 'error' || status === 'failed' ? 'error' : 'idle';
+
+    update({ phase, session: undefined });
+    refreshServer(current.run.designId);
+}
+
+async function follow(current: Active, experimentId: string) {
+
+    try {
+
+        await watchEvents(experimentId, handlers(current), current.controller.signal);
+        await waitForEnd(current);
+        await settle(current);
     } catch (error) {
 
-        update({ phase: 'error', notice: error instanceof ChatError ? error.message : 'Could not connect to the design agent. Check the server and try again.' });
-    } finally {
+        await settle(current, error);
+    }
+}
 
-        sketches.clear();
-        playback.live(null);
-        pending?.abort();
+/** Re-attaches to a run the server still reports as live (after a refresh or reopen). */
+function resume(designId: string, experimentId: string, tail: ChatMessage) {
 
-        if (showingDraft && !built) useAssembly.getState().display(saved);
+    if (!tail.sessionId || abandoned.has(tail.id) || active) return;
 
-        const phase = useConversation.getState().phase;
+    const turn = toTurn(tail);
 
-        update({ phase: phase === 'error' ? 'error' : 'idle', session: undefined });
+    const run = createRun({ designId, experimentId, sessionId: tail.sessionId, base: tail.content, since: tail.updatedAt, tools: turn.tools });
+
+    const current = begin(run, tail.id, 60000);
+
+    update({ phase: 'streaming', session: { experimentId, sessionId: tail.sessionId }, notice: 'Reconnecting to the run…' });
+    void follow(current, experimentId).then(() => {
+
+        if (get().notice === 'Reconnecting to the run…') update({ notice: '' });
+    });
+}
+
+/** Puts stored history into the panel unless a live run owns it right now. */
+function hydrate(designId: string, messages: ChatMessage[], experimentId: string | undefined) {
+
+    const state = get();
+
+    if (state.designId !== designId || active) return;
+
+    let turns = mergeTurns(toTurns(messages), state.turns);
+
+    const { failed } = state;
+
+    if (failed && !messages.some((message) => message.role === 'user' && message.content === failed.text))
+        turns = [...turns, { id: failed.clientMessageId, role: 'user', text: failed.text, tools: [] }];
+
+    update({ turns, ready: true, loadError: '', experimentId: state.experimentId ?? experimentId });
+
+    const tail = liveTail(messages);
+
+    const experiment = get().experimentId;
+
+    if (tail && experiment) resume(designId, experiment, tail);
+}
+
+/** Shows `designId`'s conversation; undefined closes it. Same id is a no-op. */
+export function openDesign(designId: string | undefined) {
+
+    if (get().designId === designId) return;
+    stopWatching();
+    useAssembly.getState().display(null);
+    update({ ...initial, designId });
+}
+
+async function send(text: string, clientMessageId: string) {
+
+    const state = get();
+
+    const designId = state.designId;
+
+    if (!text || !designId || !state.ready || busy(state.phase) || active) return;
+
+    const assistantId = 'reply-' + clientMessageId;
+
+    update({
+        turns: [
+            ...state.turns.filter((turn) => turn.id !== clientMessageId),
+            { id: clientMessageId, role: 'user', text, tools: [] },
+            { id: assistantId, role: 'assistant', text: '', tools: [] },
+        ],
+        phase: 'submitted',
+        notice: '',
+        failed: undefined,
+    });
+
+    const current = begin(createRun({ designId, experimentId: state.experimentId }), assistantId, 390000);
+
+    const events = handlers(current);
+
+    let sent = false;
+
+    try {
+
+        // A linked experiment can be watched before sending, so no event is missed.
+        if (state.experimentId) await watchEvents(state.experimentId, events, current.controller.signal);
+
+        const result = await sendMessage({ designId, clientMessageId, message: text });
+
+        sent = true;
+
+        if (!isCurrent(current)) return;
+
+        current.assistantId = result.assistantMessage.id;
+        update({
+            turns: get().turns.map((turn) =>
+                turn.id === clientMessageId ? { ...turn, id: result.userMessage.id } : turn.id === assistantId ? { ...turn, id: result.assistantMessage.id } : turn,
+            ),
+            experimentId: result.experimentId,
+            session: { experimentId: result.experimentId, sessionId: result.sessionId },
+            notice: current.saved ? 'Reviewing assembly…' : 'Reading request…',
+        });
+
+        const started = startSession(current.run, result, designId);
+
+        current.run = started.run;
+
+        for (const item of started.accepted) effect(current, item);
+        render(current);
+
+        if (!state.experimentId) {
+
+            // First message: the experiment exists only now. Anything emitted
+            // before the stream connected is recovered from stored history.
+            await watchEvents(result.experimentId, events, current.controller.signal);
+
+            const stored = await storedReply(current);
+
+            if (stored && stored.status !== 'pending' && stored.status !== 'streaming') current.finished.resolve();
+        }
+
+        if (current.run.status !== 'running') current.finished.resolve();
+        await waitForEnd(current);
+        await settle(current);
+    } catch (error) {
+
+        if (!sent && isCurrent(current)) {
+
+            update({ failed: { text, clientMessageId }, turns: get().turns.filter((turn) => turn.id !== assistantId) });
+        }
+
+        await settle(current, error);
     }
 }
 
 export function useSendPrompt() {
 
-    const navigate = useNavigate({ from: '/' });
+    return ({ text }: { text: string }) => void send(text.trim(), crypto.randomUUID());
+}
 
-    return useMutation({
-        mutationFn: sendPrompt,
-        retry: false,
-        networkMode: 'always',
-        onSuccess: (experiment) => {
+/** Re-sends the prompt the server never accepted, with the same id. */
+export function retryPrompt() {
 
-            if (experiment) void navigate({ search: { experiment }, replace: true });
-        },
-    }).mutate;
+    const { failed } = get();
+
+    if (failed) void send(failed.text, failed.clientMessageId);
 }
 
 export async function stopPrompt() {
 
-    const { session, phase } = useConversation.getState();
+    const { session, phase } = get();
 
     if (!session || !busy(phase)) return;
 
@@ -367,37 +479,83 @@ export async function stopPrompt() {
         await cancel(session);
     } catch {
 
-        if (useConversation.getState().experimentId === experimentId && useConversation.getState().notice === 'Stopping…')
-            update({ notice: 'Could not stop the request. Try again.' });
+        if (get().experimentId === experimentId && get().notice === 'Stopping…') update({ notice: 'Could not stop the request. Try again.' });
     }
 }
 
-export function useRestorePreview() {
+export const historyKey = (designId: string) => ['chat-history', designId] as const;
 
-    const { experiment } = useSearch({ from: '/' });
+/**
+ * Opens `design` in the panel and keeps it in step with the server: loads
+ * its stored conversation, re-reads it after each run, on reconnect and on
+ * refresh, and shows its saved model. Mount once, on the workspace page.
+ */
+export function useDesignConversation(design: DesignRecord | undefined) {
 
-    const active = useConversation((state) => state.experimentId);
+    const client = useQueryClient();
 
-    const restore = Boolean(experiment && experiment !== active);
+    const refreshDesign = useRefreshDesign();
 
-    const { data, isError } = useQuery({
-        queryKey: ['preview', experiment],
-        queryFn: () => loadPreview(experiment ?? ''),
-        enabled: restore,
+    const designId = design?.id;
+
+    useEffect(() => {
+
+        openDesign(designId);
+
+        return () => openDesign(undefined);
+    }, [designId]);
+
+    useEffect(() => {
+
+        refreshServer = (id) => {
+
+            void client.invalidateQueries({ queryKey: historyKey(id) });
+            refreshDesign(id);
+        };
+
+        return () => {
+
+            refreshServer = () => {};
+        };
+    }, [client, refreshDesign]);
+
+    const history = useQuery({
+        queryKey: historyKey(designId ?? ''),
+        queryFn: ({ signal }) => loadHistory(designId ?? '', signal),
+        enabled: Boolean(designId),
+        retry: 1,
+        refetchOnWindowFocus: false,
+    });
+
+    const { data, error, isError } = history;
+
+    useEffect(() => {
+
+        if (designId && data) hydrate(designId, data, design?.experimentId);
+    }, [data, designId, design?.experimentId]);
+
+    useEffect(() => {
+
+        if (designId && isError && !get().ready && get().designId === designId)
+            update({ loadError: error instanceof ChatError ? error.message : 'Could not load this conversation.' });
+    }, [designId, isError, error]);
+
+    const experimentId = design?.experimentId;
+
+    const live = useConversation((state) => busy(state.phase));
+
+    const preview = useQuery({
+        queryKey: ['preview', experimentId],
+        queryFn: () => loadPreview(experimentId ?? ''),
+        enabled: Boolean(experimentId) && !live,
         retry: false,
+        refetchOnWindowFocus: false,
     });
 
     useEffect(() => {
 
-        if (!restore) return;
+        if (preview.data && !active && get().designId === designId) useAssembly.getState().display(preview.data);
+    }, [preview.data, designId]);
 
-        if (data) {
-
-            useAssembly.getState().display(data);
-            update({ experimentId: experiment, notice: '', turns: [], phase: 'idle' });
-        } else if (isError) {
-
-            update({ notice: 'This model is unavailable. Check the server and reload.', phase: 'error' });
-        } else update({ notice: 'Loading model…', phase: 'submitted' });
-    }, [data, isError, experiment, restore]);
+    return { retry: () => void history.refetch() };
 }

@@ -1,105 +1,165 @@
-import { motion, useReducedMotion } from 'motion/react';
-import { useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useCallback, useState, useSyncExternalStore } from 'react';
+import { useSearch } from '@tanstack/react-router';
 
-import { spring } from '@/shared/lib/springs';
+import type { DesignRecord } from '@repo/types';
+import { useDesign } from '@/entities/workspace';
+import { useDesignConversation } from '@/features/send-prompt';
 import { cn } from '@/shared/lib/utils';
-import { AssemblyTree } from '@/widgets/assembly-tree';
-import { AgentPanel } from '@/widgets/agent-panel';
-import { Toolbar } from '@/widgets/toolbar';
+import { AgentDock } from '@/widgets/agent-panel';
+import { AssemblyWindow } from '@/widgets/assembly-tree';
 import { SimulationTimeline } from '@/widgets/simulation-timeline';
+import { CanvasTools, ProjectBar } from '@/widgets/toolbar';
 import { Viewport } from '@/widgets/viewport';
+
+import { DesignUnavailable } from './DesignUnavailable';
+
+// The canvas fills the screen and every tool floats over it:
+//   top-left    project pill (brand, project switcher)
+//   top-center  canvas tools (grid, focus, reset, assembly, theme)
+//   top-right   Assembly window, draggable, position remembered
+//   bottom      the agent's bar, centered; the conversation opens above it
+//   bottom-left simulation card, beside the bar while there is room for both
+// Under 1240px the simulation card stacks above the bar; under 960px the
+// Assembly window docks under the top bar and the gizmo moves to the top-left.
 
 const compactQuery = '(width < 960px)';
 
-function subscribeToWidth(notify: () => void) {
+const stackedQuery = '(width < 1240px)';
 
-    const media = window.matchMedia(compactQuery);
+const assemblyKey = 'axial.assembly.open';
 
-    media.addEventListener('change', notify);
+function useMedia(query: string) {
 
-    return () => media.removeEventListener('change', notify);
-}
+    const subscribe = useCallback(
+        (notify: () => void) => {
 
-function WorkspacePanel({ side, open, compact, children }: { side: 'left' | 'right'; open: boolean; compact: boolean; children: ReactNode }) {
+            const media = window.matchMedia(query);
 
-    const reduced = useReducedMotion();
+            media.addEventListener('change', notify);
 
-    const timing = compact ? spring.moderate : spring.slow;
-
-    // Keep the content at its full width while the inside edge follows the viewport.
-    return (
-        <motion.div
-            initial={false}
-            inert={!open}
-            animate={{ '--reveal': open ? 1 : 0 }}
-            transition={reduced ? { duration: 0 } : open ? timing : timing.exit}
-            className={cn(
-                'flex shrink-0 overflow-clip max-w-(--panel-width) w-[calc(var(--panel-width)*var(--reveal))]',
-                side === 'left' ? 'justify-end [--panel-width:clamp(212px,18vw,276px)]' : '[--panel-width:clamp(300px,25vw,400px)]',
-                compact && 'absolute inset-y-0 z-20 bg-panel shadow-surface-6',
-                compact && (side === 'left' ? 'left-0' : 'right-0'),
-            )}
-        >
-            <div className="w-(--panel-width) shrink-0">{children}</div>
-        </motion.div>
+            return () => media.removeEventListener('change', notify);
+        },
+        [query],
     );
-}
 
-export function Workspace() {
-
-    const compact = useSyncExternalStore(
-        subscribeToWidth,
-        () => window.matchMedia(compactQuery).matches,
+    return useSyncExternalStore(
+        subscribe,
+        () => window.matchMedia(query).matches,
         () => false,
     );
+}
 
-    const reduced = useReducedMotion();
+function useRememberedFlag(key: string, fallback: boolean) {
+
+    const [value, setValue] = useState(() => {
+
+        try {
+
+            const stored = localStorage.getItem(key);
+
+            return stored === null ? fallback : stored === 'true';
+        } catch {
+
+            return fallback;
+        }
+    });
+
+    const update = useCallback(
+        (next: boolean) => {
+
+            setValue(next);
+
+            try {
+
+                localStorage.setItem(key, String(next));
+            } catch {
+
+                // Remembering the window is a convenience; it still toggles without storage.
+            }
+        },
+        [key],
+    );
+
+    return [value, update] as const;
+}
+
+/** A design's workspace; the route shows the home page while no design is chosen. */
+export function Workspace() {
+
+    const { design: designId } = useSearch({ from: '/' });
+
+    const design = useDesign(designId);
+
+    if (!designId) return null;
+
+    if (design.isError && !design.data) return <DesignUnavailable error={design.error} onRetry={() => void design.refetch()} />;
+
+    // While a design loads the canvas stays mounted; the agent bar shows its loading state.
+    return <DesignWorkspace design={design.data} />;
+}
+
+function DesignWorkspace({ design }: { design: DesignRecord | undefined }) {
+
+    useDesignConversation(design);
+
+    const compact = useMedia(compactQuery);
+
+    const stacked = useMedia(stackedQuery);
 
     const [grid, setGrid] = useState(true);
 
-    const [left, setLeft] = useState(true);
+    const [wideAssembly, setWideAssembly] = useRememberedFlag(assemblyKey, true);
 
-    const [right, setRight] = useState(true);
+    const [compactAssembly, setCompactAssembly] = useState(false);
 
-    const [overlay, setOverlay] = useState<'assembly' | 'agent' | null>(null);
+    const [chat, setChat] = useState(false);
 
-    const showLeft = compact ? overlay === 'assembly' : left;
+    const assembly = compact ? compactAssembly : wideAssembly;
 
-    const showRight = compact ? overlay === 'agent' : right;
+    // The bottom column. Wide, it fits between the timeline card and the gizmo.
+    // Stacked, it stays clear of the 272 px Assembly window on either side
+    // (2 × (272 + 12 + 12)), so the window never covers the open conversation.
+    // Compact, the window docks under the top bar instead.
+    const column = compact ? 'w-full max-w-130' : stacked ? 'w-full max-w-[min(520px,calc(100vw-592px))]' : 'w-[min(520px,calc(100vw-720px))]';
 
-    const covered = compact && overlay !== null;
+    // On a narrow screen the docked Assembly panel and the conversation would
+    // cover each other, so opening one closes the other.
+    const showAssembly = (open: boolean) => {
+
+        if (!compact) return setWideAssembly(open);
+
+        setCompactAssembly(open);
+
+        if (open) setChat(false);
+    };
+
+    const showChat = (open: boolean) => {
+
+        setChat(open);
+
+        if (open && compact) setCompactAssembly(false);
+    };
 
     return (
-        <main className="h-dvh flex flex-col">
-            <Toolbar
-                grid={grid}
-                onGrid={() => setGrid(!grid)}
-                left={showLeft}
-                right={showRight}
-                onLeft={() => (compact ? setOverlay(showLeft ? null : 'assembly') : setLeft(!left))}
-                onRight={() => (compact ? setOverlay(showRight ? null : 'agent') : setRight(!right))}
-            />
-            <div className="relative flex flex-1 min-h-0">
-                <motion.button
-                    type="button"
-                    aria-label="Close panel"
-                    inert={!covered}
-                    initial={false}
-                    animate={{ opacity: covered ? 1 : 0 }}
-                    transition={reduced ? { duration: 0 } : covered ? spring.moderate : spring.moderate.exit}
-                    className="absolute inset-0 z-10 bg-black/40 inert:pointer-events-none"
-                    onClick={() => setOverlay(null)}
-                />
-                <WorkspacePanel open={showLeft} compact={compact} side="left">
-                    <AssemblyTree />
-                </WorkspacePanel>
-                <div inert={covered} className="flex flex-1 flex-col min-w-0">
-                    <Viewport grid={grid} />
-                    <SimulationTimeline />
+        <main className="relative h-dvh overflow-hidden bg-(--stage)">
+            <Viewport grid={grid} gizmo={compact ? 'top-left' : 'bottom-right'} />
+
+            <div className="pointer-events-none absolute inset-x-3 top-3 z-20 flex items-start justify-between gap-2 min-[960px]:grid min-[960px]:grid-cols-[1fr_auto_1fr]">
+                <div className="pointer-events-auto flex min-w-0">
+                    <ProjectBar />
                 </div>
-                <WorkspacePanel open={showRight} compact={compact} side="right">
-                    <AgentPanel />
-                </WorkspacePanel>
+                <div className="pointer-events-auto flex shrink-0">
+                    <CanvasTools grid={grid} onGrid={() => setGrid(!grid)} assembly={assembly} onAssembly={() => showAssembly(!assembly)} />
+                </div>
+            </div>
+
+            <AssemblyWindow open={assembly} onOpenChange={showAssembly} compact={compact} />
+
+            {!stacked && <SimulationTimeline className="pointer-events-auto absolute bottom-3 left-3 z-20 w-84" />}
+
+            <div className="pointer-events-none absolute inset-x-3 bottom-3 z-20 flex flex-col items-center gap-2">
+                {stacked && !chat && <SimulationTimeline className={cn('pointer-events-auto', column)} />}
+                <AgentDock open={chat} onOpenChange={showChat} compact={compact} className={column} />
             </div>
         </main>
     );

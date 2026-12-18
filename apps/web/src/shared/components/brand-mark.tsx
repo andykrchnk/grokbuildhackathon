@@ -1,6 +1,6 @@
 import { useId, type SVGProps } from 'react';
 
-// Axial's mark: a shaft section on its axis. A solid disc with the axis line
+// TendonAI's mark (kept from Axial): a shaft section on its axis. A solid disc with the axis line
 // running through it and past both edges, cut out where it crosses the disc.
 export function BrandMark({ size = 22, label, ...props }: SVGProps<SVGSVGElement> & { size?: number; label?: string }) {
 

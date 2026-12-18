@@ -1,34 +1,22 @@
-import { useState } from 'react';
-import { AnimatePresence } from 'motion/react';
 import { ArrowRight, Film, KeyRound, Package, RotateCw } from 'lucide-react';
 
-import { useAssembly } from '@/entities/assembly';
-import {
-    openDesignResult,
-    stopPrompt,
-    useAgentAuth,
-    useConversation,
-    useRestorePreview,
-    useSendPrompt,
-    type ChatTurn,
-    type DesignResult,
-    type ToolStep,
-} from '@/features/send-prompt';
+import { openDesignResult, useAgentAuth, type ChatTurn, type DesignResult, type ToolStep } from '@/features/send-prompt';
 import { fontWeights } from '@/shared/lib/font-weight';
 import type { IconName } from '@/shared/lib/icon-context';
 import { typeClass } from '@/shared/lib/size-context';
 import { cn } from '@/shared/lib/utils';
-import { Badge, type BadgeColor } from '@/shared/ui/badge';
+import { Badge } from '@/shared/ui/badge';
 import { Banner, BannerAction, BannerActions, BannerDescription, BannerTitle, type BannerStatus } from '@/shared/ui/banner';
 import { Card, CardAction, CardButton, CardContent, CardDescription, CardFooter, CardGroup, CardHeader, CardTitle } from '@/shared/ui/card';
 import { ChatMessage } from '@/shared/ui/chat-message';
 import { CodeBlock } from '@/shared/ui/code-block';
-import { InputMessage, type QueuedMessage } from '@/shared/ui/input-message';
-import { MessageScroller, MessageScrollerButton, MessageScrollerContent, MessageScrollerItem } from '@/shared/ui/message-scroller';
+import { Skeleton } from '@/shared/ui/skeleton';
 import { ThinkingStep, ThinkingStepDetails, ThinkingSteps, ThinkingStepsContent, ThinkingStepsHeader } from '@/shared/ui/thinking-steps';
 
 import { Markdown } from './Markdown';
 
+// The pieces of a conversation: tool steps, result cards, the Grok setup
+// banner, the empty state and the loading placeholder. The dock composes them.
 const toolCopy: Record<string, { label: string; icon: IconName }> = {
     read_file: { label: 'Read a file', icon: 'file' },
     Read: { label: 'Read a file', icon: 'file' },
@@ -39,17 +27,14 @@ const toolCopy: Record<string, { label: string; icon: IconName }> = {
     Search: { label: 'Search the workspace', icon: 'search' },
 };
 
-const suggestions = [
-    'Build a motorized vehicle that travels 5 metres in 3 seconds without tipping over',
-    'Design a pendulum with a fixed support, a hinged rod and a steel bob released from 30 degrees',
-    'Build a 100 mm cube with a 40 mm through hole',
+export const suggestions = [
+    'Lighten the driven gear further',
+    'Raise the reduction ratio to 3:1',
+    'Add an idler so the output turns the same way',
+    'Explain how this gear pair works',
 ];
 
-const changes = ['Explain how this design works', 'Reduce the weight while keeping the dimensions'];
-
-type Phase = ReturnType<typeof useConversation.getState>['phase'];
-
-function describeTool(name: string) {
+export function describeTool(name: string) {
 
     return toolCopy[name] ?? { label: name.replace(/[_-]+/g, ' '), icon: 'dot' as const };
 }
@@ -78,9 +63,7 @@ function ToolDetails({ step }: { step: ToolStep }) {
     );
 }
 
-function ResultCard({ result }: { result: DesignResult }) {
-
-    const current = useAssembly((state) => state.model?.revision === result.revision);
+export function ResultCard({ result }: { result: DesignResult }) {
 
     const open = () => openDesignResult(result);
 
@@ -90,7 +73,7 @@ function ResultCard({ result }: { result: DesignResult }) {
 
     return (
         <CardGroup border="outlined" className="w-full">
-            <Card onClick={current ? open : undefined} label={'Open ' + result.title + ', ' + result.name + ' in the viewport'}>
+            <Card onClick={open} label={'Open ' + result.title + ', ' + result.name + ' in the viewport'}>
                 <CardHeader>
                     <CardTitle>{result.name}</CardTitle>
                     <CardAction>
@@ -110,19 +93,17 @@ function ResultCard({ result }: { result: DesignResult }) {
                         ))}
                     </CardContent>
                 )}
-                {current && (
-                    <CardFooter>
-                        <CardButton variant="secondary" icon={ArrowRight} iconPosition="end" onClick={open}>
-                            Open in viewport
-                        </CardButton>
-                    </CardFooter>
-                )}
+                <CardFooter>
+                    <CardButton variant="secondary" icon={ArrowRight} iconPosition="end" onClick={open}>
+                        Open in viewport
+                    </CardButton>
+                </CardFooter>
             </Card>
         </CardGroup>
     );
 }
 
-function AgentSetup({ auth }: { auth: ReturnType<typeof useAgentAuth> }) {
+export function AgentSetup({ auth }: { auth: ReturnType<typeof useAgentAuth> }) {
 
     const blocker = auth.blocker;
 
@@ -169,53 +150,31 @@ function AgentSetup({ auth }: { auth: ReturnType<typeof useAgentAuth> }) {
     );
 }
 
-function EmptyState({ auth }: { auth: ReturnType<typeof useAgentAuth> }) {
-
-    const model = useAssembly((state) => state.model);
+export function EmptyState({ auth }: { auth: ReturnType<typeof useAgentAuth> }) {
 
     return (
         <div className="flex min-w-0 flex-col gap-6 pt-1">
             <AgentSetup auth={auth} />
             <div className="flex flex-col gap-1.5">
                 <p className={typeClass('subtitle')} style={{ fontVariationSettings: fontWeights.semibold }}>
-                    {model?.assembly.name ?? 'No runs yet'}
+                    No runs yet
                 </p>
                 <p className="text-pretty text-muted-foreground">
-                    {model ? model.parts.map((part) => part.name).join(' · ') : 'Describe what you want to build. Your design will appear in the viewport.'}
+                    Describe a change to the assembly{auth.blocked ? '' : ', or pick a suggestion under the composer'}. Each run edits the design, simulates it and adds an
+                    iteration you can open.
                 </p>
             </div>
         </div>
     );
 }
 
-const statusCopy: Record<'live' | 'error', { label: string; color: BadgeColor }> = {
-    live: { label: 'Running', color: 'blue' },
-    error: { label: 'Failed', color: 'red' },
-};
-
-function AgentStatus({ phase }: { phase: Phase }) {
-
-    // Idle is the resting state and needs no label: only a running or failed run is shown.
-    const key = phase === 'submitted' || phase === 'streaming' ? 'live' : phase === 'error' ? 'error' : null;
-
-    if (!key) return null;
-
-    const status = statusCopy[key];
-
-    return (
-        <span role="status" className="ml-auto font-sans">
-            <Badge variant="ghost" color={status.color} size="compact" className="text-muted-foreground">
-                {status.label}
-            </Badge>
-        </span>
-    );
-}
-
-function AssistantTurn({ turn, live }: { turn: ChatTurn; live: boolean }) {
+export function AssistantTurn({ turn, live }: { turn: ChatTurn; live: boolean }) {
 
     const waiting = live && !turn.text && turn.tools.length === 0;
 
     const showResult = turn.result && (turn.text || turn.tools.length > 0 || !live);
+
+    const ended = live ? undefined : turn.status === 'failed' ? 'Run failed.' : turn.status === 'cancelled' ? 'Stopped.' : undefined;
 
     const steps = turn.tools.length === 1 ? '1 step' : turn.tools.length + ' steps';
 
@@ -253,105 +212,22 @@ function AssistantTurn({ turn, live }: { turn: ChatTurn; live: boolean }) {
                 )}
                 {turn.text && <Markdown text={turn.text} />}
                 {showResult && turn.result && <ResultCard result={turn.result} />}
+                {ended && <p className={cn('text-muted-foreground', typeClass('caption'))}>{ended}</p>}
             </div>
         </ChatMessage>
     );
 }
 
-export function AgentPanel() {
-
-    const [value, setValue] = useState('');
-
-    const [queue, setQueue] = useState<QueuedMessage[]>([]);
-
-    useRestorePreview();
-
-    const hasDesign = useAssembly((state) => !!state.model);
-
-    const sendPrompt = useSendPrompt();
-
-    const auth = useAgentAuth();
-
-    const { turns, phase, notice } = useConversation();
-
-    const live = phase === 'submitted' || phase === 'streaming';
-
-    const history = turns.filter((turn) => turn.role === 'user').map((turn) => turn.text);
-
-    const blocked = auth.blocked;
-
-    const placeholder =
-        auth.blocker?.code === 'cli_missing'
-            ? 'Install Grok CLI to start…'
-            : auth.blocker?.code === 'provider_disabled'
-              ? 'Enable the Grok provider to start…'
-              : auth.needsLogin
-                ? 'Authorize Grok CLI to start…'
-                : hasDesign
-                  ? 'Describe a design change…'
-                  : 'Describe what you want to build…';
+export function HistoryLoading() {
 
     return (
-        <aside className="flex h-full min-h-0 flex-col border-l bg-panel [--lh-body:22px] [--lh-caption:18px] [--lh-subtitle:22px]">
-            <h2 className="flex h-11 shrink-0 items-center border-b px-4">
-                Agent
-                <AgentStatus phase={phase} />
-            </h2>
-            <MessageScroller className="min-h-0 flex-1" viewportClassName="px-4 pb-4" label="Agent runs">
-                <MessageScrollerContent aria-busy={live} className="gap-8 py-5">
-                    {turns.length === 0 && <EmptyState auth={auth} />}
-                    {turns.length > 0 && blocked && <AgentSetup auth={auth} />}
-                    <AnimatePresence initial={false}>
-                        {turns.map((turn) => (
-                            <MessageScrollerItem key={turn.id} anchor={turn.role === 'user'}>
-                                {turn.role === 'user' ? (
-                                    <ChatMessage from="user">{turn.text}</ChatMessage>
-                                ) : (
-                                    <AssistantTurn turn={turn} live={live && turn.id === turns.at(-1)?.id} />
-                                )}
-                            </MessageScrollerItem>
-                        ))}
-                    </AnimatePresence>
-                    {notice &&
-                        (phase === 'error' ? (
-                            <Banner status="error" size="compact" role="alert">
-                                <BannerTitle>Run failed</BannerTitle>
-                                <BannerDescription>{notice}</BannerDescription>
-                            </Banner>
-                        ) : (
-                            <p className={cn('text-muted-foreground', typeClass('caption'))}>{notice}</p>
-                        ))}
-                </MessageScrollerContent>
-                <MessageScrollerButton />
-            </MessageScroller>
-            <div className="shrink-0 px-3 pb-3">
-                <InputMessage
-                    value={value}
-                    onValueChange={setValue}
-                    history={history}
-                    queue={queue}
-                    onQueueChange={setQueue}
-                    suggestions={turns.length === 0 && !blocked ? (hasDesign ? changes : suggestions) : undefined}
-                    status={live ? phase : phase === 'error' ? 'error' : 'idle'}
-                    placeholder={placeholder}
-                    sendLabel="Start run"
-                    onStop={() => void stopPrompt()}
-                    onSend={(text) => {
-
-                        if (auth.needsLogin) {
-
-                            auth.connect();
-
-                            return;
-                        }
-
-                        if (blocked) return;
-
-                        setValue('');
-                        sendPrompt({ text });
-                    }}
-                />
+        <div aria-hidden className="flex flex-col gap-8">
+            <Skeleton className="ml-auto h-9 w-3/5 bg-hover" />
+            <div className="flex flex-col gap-2">
+                <Skeleton className="h-4 w-full bg-hover" />
+                <Skeleton className="h-4 w-4/5 bg-hover" />
+                <Skeleton className="h-4 w-2/5 bg-hover" />
             </div>
-        </aside>
+        </div>
     );
 }
