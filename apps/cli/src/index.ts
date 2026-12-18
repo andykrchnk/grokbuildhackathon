@@ -80,13 +80,13 @@ async function execute(args: string[], dependencies: Dependencies) {
         case 'build':
             return $$harness.build(context, dependencies.sandbox);
         case 'inspect':
-            return $$harness.inspect(context);
+            return $$harness.inspect(context, dependencies.sandbox);
         case 'simulate':
             return $$harness.simulate(context, SimulationConfigZod.parse(await load(values.input)), { sandbox: dependencies.sandbox });
         case 'evaluate':
             return $$harness.evaluate(context, IdentifierZod.parse(required(values.iteration, '--iteration')));
         case 'iterate':
-            return $$harness.runIteration(context, SimulationConfigZod.parse(await load(values.input)));
+            return $$harness.runIteration(context, SimulationConfigZod.parse(await load(values.input)), dependencies.sandbox);
         case 'export':
             if (values.format !== 'step' && values.format !== 'stl') throw new UsageError('Expected --format step or stl');
 

@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-import { SimulationResultZod } from '@repo/types';
+import { ExperimentZod, IterationZod, DesignPreviewZod, SimulationResultZod } from '@repo/types';
 import type { AppRouter } from '@/shared/api/router';
 
 type Api = ReturnType<AppRouter['createCaller']>;
@@ -16,4 +16,32 @@ export async function simulate(input: Parameters<Api['experiment']['simulate']>[
     if (!response.ok) throw new Error('Simulation unavailable');
 
     return z.object({ result: z.object({ data: SimulationResultZod }) }).parse(await response.json()).result.data;
+}
+
+async function read(path: 'get' | 'replay' | 'getIterations' | 'preview', input: { experimentId: string; iterationId?: string }, signal?: AbortSignal) {
+
+    const response = await fetch('/trpc/experiment.' + path + '?input=' + encodeURIComponent(JSON.stringify(input)), { signal, cache: 'no-store' });
+
+    if (!response.ok) throw new Error('Could not load iteration');
+
+    return z.object({ result: z.object({ data: z.unknown() }) }).parse(await response.json()).result.data;
+}
+
+export async function replay(experimentId: string, iterationId: string, signal: AbortSignal) {
+
+    return SimulationResultZod.parse(await read('replay', { experimentId, iterationId }, signal));
+}
+
+export async function history(experimentId: string, signal: AbortSignal) {
+
+    const [iterations, experiment] = await Promise.all([read('getIterations', { experimentId }, signal), read('get', { experimentId }, signal)]);
+
+    const { objectives, tests } = ExperimentZod.pick({ objectives: true, tests: true }).parse(experiment);
+
+    return { items: z.array(IterationZod).parse(iterations), objectives, partial: Boolean(tests?.unsupported.length) };
+}
+
+export async function revisionPreview(experimentId: string, iterationId: string) {
+
+    return DesignPreviewZod.parse(await read('preview', { experimentId, iterationId }));
 }

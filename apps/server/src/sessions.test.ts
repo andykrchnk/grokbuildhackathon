@@ -6,7 +6,7 @@ import { expect, test } from 'bun:test';
 
 import { $$grok } from '@repo/agent';
 import { $$experiment } from '@repo/harness';
-import type { ExperimentEvent } from '@repo/types';
+import type { ExperimentEvent, MeshData, TestPlan } from '@repo/types';
 
 import { createAgentProvider } from './agent-provider.ts';
 import { appRouter, createContext } from './index.ts';
@@ -148,6 +148,8 @@ for (const [name, script] of Object.entries({
             await session.start();
             await session.done;
             expect(session.events.at(-1)?.type).toBe('agent.failed');
+
+            if (name === 'timeout') expect(session.events.at(-1)).toMatchObject({ reason: expect.stringContaining('timed out') });
             expect(JSON.stringify(session.events)).not.toContain('private');
             expect(await session.design()).toBe('');
         } finally {
@@ -236,5 +238,269 @@ echo '{"type":"end","stopReason":"end_turn"}'`,
     } finally {
 
         await session.cleanup();
+    }
+});
+
+for (const outcome of ['revised', 'unavailable', 'invalid', 'cancelled'] as const) {
+
+    test('visual review is scoped to the saved revision: ' + outcome, async () => {
+
+        const root = await mkdtemp(join(tmpdir(), 'visual-'));
+
+        const experimentId = 'preview';
+
+        const target = { root, experimentId };
+
+        const done = Promise.withResolvers<ExperimentEvent>();
+
+        const request = Promise.withResolvers<{ requestId: string; sessionId: string; revision: number }>();
+
+        const views: Buffer[] = [];
+
+        const ctx = createContext(
+            root,
+            {
+                async *run(input) {
+
+                    if (input.visualReview) {
+
+                        views.push(await readFile(join(input.workspace, 'preview.png')));
+
+                        if (outcome === 'invalid') throw new Error('Review failed');
+                    }
+
+                    await writeFile(join(input.workspace, 'design.ts'), design + (input.visualReview ? '\n// revised' : ''));
+                    await writeFile(join(input.workspace, 'assembly.json'), assembly);
+                    yield { type: 'agent.started', eventId: crypto.randomUUID(), sessionId: input.sessionId, timestamp: new Date().toISOString(), experimentId };
+                },
+                async cancel() {},
+            },
+            {
+                async compile(source) {
+
+                    const part = source.assembly.parts[0];
+
+                    const mesh: MeshData = {
+                        vertices: [
+                            { x: 0, y: 0, z: 0 },
+                            { x: 1, y: 0, z: 0 },
+                            { x: 0, y: 1, z: 0 },
+                        ],
+                        triangles: [[0, 1, 2]],
+                    };
+
+                    return {
+                        assembly: { name: source.assembly.name, groups: [{ name: 'Parts', components: [{ id: part.id, name: part.name, material: part.material.name }] }] },
+                        joints: [],
+                        parts: [{ ...part, mesh, colliders: [{ type: 'mesh', mesh }] }],
+                    };
+                },
+            },
+        );
+
+        ctx.store.emit = (event) => {
+
+            if (event.type === 'agent.preview' && event.requestId) request.resolve({ requestId: event.requestId, sessionId: event.sessionId, revision: event.revision });
+
+            if (['agent.completed', 'agent.failed', 'agent.cancelled'].includes(event.type)) done.resolve(event);
+        };
+
+        const caller = appRouter.createCaller(ctx);
+
+        try {
+
+            await $$experiment.create(target, { task: { requirements: 'Build an axle' }, environment: { gravity: { x: 0, y: -9.81, z: 0 }, objects: [] }, objectives: [] });
+
+            const { sessionId } = await caller.agent.sendMessage({ experimentId, message: 'Build an axle', visualReview: true });
+
+            const capture = await request.promise;
+
+            expect(capture.sessionId).toBe(sessionId);
+            expect((await $$experiment.readSource(target)).design).toBe(design);
+
+            const submit = caller.viewport.submitScreenshot;
+
+            const input = { experimentId, ...capture, png: null };
+
+            await expect(submit({ ...input, revision: capture.revision + 1 })).rejects.toMatchObject({ code: 'CONFLICT' });
+            await expect(submit({ ...input, sessionId: 'wrong' })).rejects.toMatchObject({ code: 'CONFLICT' });
+            await expect(submit({ ...input, png: 'bm90YW5pbWFnZQ==' })).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+            // A 1024 × 512 monochrome PNG.
+            const bytes = Buffer.from(
+                'iVBORw0KGgoAAAANSUhEUgAABAAAAAIAAQAAAAA0tiMUAAAAVklEQVR4nO3BAQEAAACCIP+vbkhAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAO8GAg8AAQRJ74kAAAAASUVORK5CYII=',
+                'base64',
+            );
+
+            if (outcome === 'cancelled') await caller.agent.cancel({ experimentId, sessionId });
+            else await submit({ ...input, png: outcome === 'unavailable' ? null : bytes.toString('base64') });
+            expect((await done.promise).type).toBe(outcome === 'cancelled' ? 'agent.cancelled' : 'agent.completed');
+            await expect(submit(input)).rejects.toMatchObject({ code: 'CONFLICT' });
+            expect(views).toEqual(outcome === 'revised' || outcome === 'invalid' ? [bytes] : []);
+            expect((await $$experiment.readSource(target)).design).toBe(design + (outcome === 'revised' ? '\n// revised' : ''));
+            await expect(readFile(join(root, experimentId, 'workspace/preview.png'))).rejects.toMatchObject({ code: 'ENOENT' });
+        } finally {
+
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+}
+
+test('independent planning freezes dimensions, feeds a failed replay to the designer and reviews the passing revision', async () => {
+
+    const root = await mkdtemp(join(tmpdir(), 'generated-tests-'));
+
+    const experimentId = 'dimension';
+
+    const target = { root, experimentId };
+
+    const done = Promise.withResolvers<ExperimentEvent>();
+
+    const roles: string[] = [];
+
+    const plan: TestPlan = { seconds: 1, axis: 'x', part: 'axle', driver: null, checks: [{ metric: 'width', operator: 'atLeast', target: 100 }], unsupported: [] };
+
+    const png = Buffer.from('fixture');
+
+    const ctx = createContext(
+        root,
+        {
+            async *run(input) {
+
+                roles.push(input.role ?? 'design');
+
+                const base = { eventId: crypto.randomUUID(), sessionId: input.sessionId, experimentId, timestamp: new Date().toISOString() };
+
+                if (input.role === 'planner') {
+
+                    yield { ...base, type: 'agent.message', message: JSON.stringify(plan) };
+
+                    return;
+                }
+
+                if (input.previousIterations.length) {
+
+                    expect(await readFile(join(input.workspace, 'preview.png'))).toEqual(png);
+                    expect(input.previousIterations.at(-1)?.evaluation.passed).toBe(input.role === 'observer');
+                }
+
+                if (input.role === 'observer') return;
+
+                if (input.previousIterations.length) expect(input.instructions).toContain('width measured 50.000');
+                await writeFile(join(input.workspace, 'design.ts'), design + (input.previousIterations.length ? '\n// wider' : ''));
+                await writeFile(join(input.workspace, 'assembly.json'), assembly);
+            },
+            async cancel() {},
+        },
+        {
+            async compile(source) {
+
+                const part = source.assembly.parts[0];
+
+                const mesh: MeshData = {
+                    vertices: [
+                        { x: 0, y: 0, z: 0 },
+                        { x: source.design.includes('wider') ? 0.12 : 0.05, y: 0, z: 0 },
+                        { x: 0, y: 0.02, z: 0 },
+                    ],
+                    triangles: [[0, 1, 2]],
+                };
+
+                return {
+                    parts: [{ ...part, mesh, colliders: [{ type: 'mesh', mesh }] }],
+                    joints: [],
+                    assembly: { name: 'Axle', groups: [{ name: 'Parts', components: [{ id: part.id, name: part.name, material: part.material.name }] }] },
+                };
+            },
+        },
+    );
+
+    ctx.store.emit = (event) => {
+
+        if (event.type === 'agent.preview' && event.requestId) {
+
+            expect(ctx.sessions?.preview(experimentId, event.sessionId, event.revision)?.samples).toHaveLength(8);
+            ctx.sessions?.submitScreenshot({ ...event, requestId: event.requestId }, png);
+        }
+
+        if (event.type === 'agent.completed' || event.type === 'agent.failed') done.resolve(event);
+    };
+
+    try {
+
+        await $$experiment.create(target, {
+            task: { requirements: 'An axle at least 100 mm wide' },
+            environment: { gravity: { x: 0, y: -9.81, z: 0 }, objects: [] },
+            objectives: [],
+        });
+        await ctx.sessions?.sendMessage(experimentId, 'An axle at least 100 mm wide', true, true);
+        expect((await done.promise).type).toBe('agent.completed');
+        expect(roles).toEqual(['planner', 'design', 'design', 'observer']);
+        expect((await $$experiment.getIterations(target)).map((i) => i.evaluation.passed)).toEqual([false, true]);
+
+        const tests = (await $$experiment.get(target)).tests;
+
+        expect(tests).toEqual(plan);
+
+        if (tests) await expect($$experiment.freeze(target, { ...tests, checks: [] })).rejects.toMatchObject({ code: 'EEXIST' });
+    } finally {
+
+        await rm(root, { recursive: true, force: true });
+    }
+});
+
+test('invalid planner output cannot write criteria or start the designer', async () => {
+
+    const root = await mkdtemp(join(tmpdir(), 'invalid-plan-'));
+
+    const experimentId = 'invalid';
+
+    const done = Promise.withResolvers<ExperimentEvent>();
+
+    const roles: string[] = [];
+
+    const ctx = createContext(
+        root,
+        {
+            async *run(input) {
+
+                roles.push(input.role ?? 'design');
+                yield {
+                    type: 'agent.message',
+                    eventId: crypto.randomUUID(),
+                    sessionId: input.sessionId,
+                    experimentId,
+                    timestamp: new Date().toISOString(),
+                    message: '{"script":"return true"}',
+                };
+            },
+            async cancel() {},
+        },
+        {
+            async compile() {
+
+                throw new Error('unexpected compile');
+            },
+        },
+    );
+
+    ctx.store.emit = (event) => {
+
+        if (event.type === 'agent.completed' || event.type === 'agent.failed') done.resolve(event);
+    };
+
+    try {
+
+        await $$experiment.create(
+            { root, experimentId },
+            { task: { requirements: 'Build a bracket' }, environment: { gravity: { x: 0, y: -9.81, z: 0 }, objects: [] }, objectives: [] },
+        );
+        await ctx.sessions?.sendMessage(experimentId, 'Build a bracket', true, true);
+        expect((await done.promise).type).toBe('agent.failed');
+        expect(roles).toEqual(['planner', 'planner']);
+        expect((await $$experiment.get({ root, experimentId })).tests).toBeUndefined();
+    } finally {
+
+        await rm(root, { recursive: true, force: true });
     }
 });

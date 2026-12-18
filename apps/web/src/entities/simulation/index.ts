@@ -1,2 +1,2 @@
 export * from './model/playback';
-export { simulate, StalePreviewError } from './api/simulate';
+export { simulate, history, replay, revisionPreview, StalePreviewError } from './api/simulate';

@@ -39,7 +39,11 @@ const toolCopy: Record<string, { label: string; icon: IconName }> = {
     Search: { label: 'Search the workspace', icon: 'search' },
 };
 
-const suggestions = ['Design a pendulum with a fixed support, a hinged rod and a steel bob released from 30 degrees', 'Build a 100 mm cube with a 40 mm through hole'];
+const suggestions = [
+    'Build a motorized vehicle that travels 5 metres in 3 seconds without tipping over',
+    'Design a pendulum with a fixed support, a hinged rod and a steel bob released from 30 degrees',
+    'Build a 100 mm cube with a 40 mm through hole',
+];
 
 const changes = ['Explain how this design works', 'Reduce the weight while keeping the dimensions'];
 
