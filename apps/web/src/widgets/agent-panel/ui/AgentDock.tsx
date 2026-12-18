@@ -189,7 +189,18 @@ function ConversationLog({ auth, live }: { auth: Auth; live: boolean }) {
 
     const blocked = auth.blocked;
 
-    const notices = notice && (
+    const last = turns.at(-1);
+
+    // The pending reply has no content or expandable steps yet.
+    const pending = live && last?.role === 'assistant' && !last.text && !last.tools.length;
+
+    const terminalNotice = (phase === 'error' && !!notice && last?.status === 'failed') || (notice === 'Stopped.' && last?.status === 'cancelled');
+
+    const visibleTurns = pending || (terminalNotice && !last.text && !last.tools.length && !last.result) ? turns.slice(0, -1) : turns;
+
+    const message = notice || (pending ? 'Reading request…' : '');
+
+    const notices = message && (
         <>
             {phase === 'error' ? (
                 <Banner status="error" size="compact" role="alert">
@@ -204,7 +215,10 @@ function ConversationLog({ auth, live }: { auth: Auth; live: boolean }) {
                     )}
                 </Banner>
             ) : (
-                <p className={cn('text-muted-foreground', typeClass('caption'))}>{notice}</p>
+                <p role="status" className={cn('flex items-center gap-1 text-muted-foreground', typeClass('subtitle'))}>
+                    {live && <StatusDot color="accent" live />}
+                    {message}
+                </p>
             )}
         </>
     );
@@ -239,13 +253,19 @@ function ConversationLog({ auth, live }: { auth: Auth; live: boolean }) {
         );
 
     return (
-        <MessageScroller className="h-[min(24rem,calc(100dvh-16rem))]" viewportClassName="px-4 pb-4" label="Agent runs">
-            <MessageScrollerContent aria-busy={live} className="gap-8 py-5">
+        <MessageScroller className="max-h-[min(24rem,calc(100dvh-16rem))]" viewportClassName="flex-auto px-4" label="Agent runs">
+            <MessageScrollerContent aria-busy={live} className="gap-4 py-4">
                 {blocked && <AgentSetup auth={auth} />}
                 <AnimatePresence initial={false}>
-                    {turns.map((turn) => (
+                    {visibleTurns.map((turn) => (
                         <MessageScrollerItem key={turn.id} anchor={turn.role === 'user'}>
-                            {turn.role === 'user' ? <ChatMessage from="user">{turn.text}</ChatMessage> : <AssistantTurn turn={turn} live={live && turn.id === turns.at(-1)?.id} />}
+                            {turn.role === 'user' ? (
+                                <ChatMessage from="user" className="max-w-[92%] [&>div]:bg-hover">
+                                    {turn.text}
+                                </ChatMessage>
+                            ) : (
+                                <AssistantTurn turn={turn} live={live && turn === last} showEnding={!terminalNotice || turn !== last} />
+                            )}
                         </MessageScrollerItem>
                     ))}
                 </AnimatePresence>
