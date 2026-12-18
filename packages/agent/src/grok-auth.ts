@@ -1,4 +1,4 @@
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -82,7 +82,7 @@ function parseLoginUrl(line: string) {
     return match?.[0];
 }
 
-let active: { child: ChildProcessWithoutNullStreams; url?: string; cancel: () => void; done: Promise<boolean> } | undefined;
+let active: { child: ChildProcess; url?: string; cancel: () => void; done: Promise<boolean> } | undefined;
 
 async function login({ executable, loginHome }: GrokAuthOptions): Promise<GrokLoginSession> {
 
