@@ -372,6 +372,8 @@ test('independent planning freezes dimensions, feeds a failed replay to the desi
 
     const roles: string[] = [];
 
+    const firstMotion = Promise.withResolvers<void>();
+
     const sketches: string[] = [];
 
     const streams = new Map<number, number[]>();
@@ -422,6 +424,13 @@ test('independent planning freezes dimensions, feeds a failed replay to the desi
                 if (input.previousIterations.length) expect(input.instructions).toContain('width measured 50.000');
                 await writeFile(join(input.workspace, 'design.ts'), design + (input.previousIterations.length ? '\n// wider' : ''));
                 await writeFile(join(input.workspace, 'assembly.json'), assembly);
+
+                if (!input.previousIterations.length) {
+
+                    // Simulate while the designer is still finishing its response, without committing the draft.
+                    await firstMotion.promise;
+                    expect(await $$experiment.getIterations(target)).toEqual([]);
+                }
             },
             async cancel() {},
         },
@@ -457,6 +466,8 @@ test('independent planning freezes dimensions, feeds a failed replay to the desi
         if (event.type === 'agent.sketch') sketches.push(event.part.id);
 
         if (event.type === 'agent.motion') {
+
+            firstMotion.resolve();
 
             const times = streams.get(event.revision) ?? [];
 
@@ -625,6 +636,8 @@ for (const first of ['quick', 'files'] as const) {
                     if (request.role) throw new Error('Unexpected extra provider run');
                     await started.promise;
 
+                    expect(request.instructions).not.toContain('preview-1.json');
+
                     if (first === 'quick') await drawn.promise;
                     await writeFile(join(request.workspace, 'preview-1.json'), part('files'));
                     yield { ...base(), type: 'agent.tool.completed', tool: 'Write', success: true, callId: 'write' };
@@ -701,3 +714,77 @@ for (const first of ['quick', 'files'] as const) {
         }
     });
 }
+
+test('first four-bar draft overlaps planning and is discarded if tests are invalid', async () => {
+
+    const root = await mkdtemp(join(tmpdir(), 'parallel-test-'));
+
+    const target = { root, experimentId: 'wiper' };
+
+    const started = Promise.withResolvers<string>();
+
+    const finished = Promise.withResolvers<ExperimentEvent>();
+
+    const ids = new Set<string>();
+
+    let drafts = 0;
+
+    const ctx = createContext(
+        root,
+        {
+            async *run(request) {
+
+                if (request.role === 'sketch') return;
+
+                if (request.role === 'planner') {
+
+                    ids.add(request.sessionId);
+                    await started.promise;
+                    yield {
+                        type: 'agent.message',
+                        sessionId: request.sessionId,
+                        experimentId: target.experimentId,
+                        eventId: crypto.randomUUID(),
+                        timestamp: new Date().toISOString(),
+                        message: 'invalid',
+                    };
+
+                    return;
+                }
+
+                drafts++;
+                expect(request.instructions).not.toContain('preview-1.json');
+                await writeFile(join(request.workspace, 'design.ts'), design);
+                started.resolve(request.sessionId);
+            },
+            async cancel() {},
+        },
+        {
+            async compile() {
+
+                throw new Error('Unplanned draft was compiled');
+            },
+        },
+    );
+
+    ctx.store.emit = (event) => {
+
+        if (event.type === 'agent.failed' || event.type === 'agent.completed') finished.resolve(event);
+    };
+
+    try {
+
+        const requirements = 'Design a four-bar windshield wiper';
+
+        await $$experiment.create(target, { task: { requirements }, environment: { gravity: { x: 0, y: -9.81, z: 0 }, objects: [] }, objectives: [] });
+        await ctx.sessions?.sendMessage(target.experimentId, requirements, { live: true, quickSketch: true, autoEvaluate: true });
+        expect((await finished.promise).type).toBe('agent.failed');
+        expect(ids.has(await started.promise)).toBe(false);
+        expect(drafts).toBe(1);
+        expect(await readFile(join(root, 'wiper/workspace/design.ts'), 'utf8')).toBe('');
+        expect(await $$experiment.getIterations(target)).toEqual([]);
+    } finally {
+
+        await rm(root, { recursive: true, force: true });
+    }
+});

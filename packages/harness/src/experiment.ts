@@ -377,7 +377,14 @@ function same(a: SourcePair, b: SourcePair) {
 
 // One build at a time. Sample both files together so atomic renames and rapid edits
 // coalesce, and a half-written pair never replaces the most recent good preview.
-async function monitor(dir: string, original: SourcePair, compile: Compile, onPreview: (model: DesignPreview) => void, signal: AbortSignal) {
+async function monitor(
+    dir: string,
+    original: SourcePair,
+    compile: Compile,
+    onPreview: (model: DesignPreview) => void,
+    signal: AbortSignal,
+    onCandidate?: (design: CompiledDesign) => void,
+) {
 
     let previous = original;
 
@@ -411,7 +418,11 @@ async function monitor(dir: string, original: SourcePair, compile: Compile, onPr
             if (!same(pair, await readPair(dir))) continue;
             valid = { pair, design };
 
-            if (!signal.aborted) onPreview(model);
+            if (!signal.aborted) {
+
+                if (onCandidate) onCandidate(design);
+                else onPreview(model);
+            }
         } catch (error) {
 
             if (signal.aborted) break;
@@ -425,6 +436,42 @@ async function monitor(dir: string, original: SourcePair, compile: Compile, onPr
     return valid;
 }
 
+// Start a blank first draft while independent criteria are being planned.
+// Only this handle owns the disposable directory. Failed planning never publishes it.
+async function startDraft(workspace: Workspace, run: (path: string) => Promise<void>) {
+
+    await ensureDirectory(directory(workspace));
+
+    const original = await readPair(join(directory(workspace), 'workspace'));
+
+    if (original.design.trim() || original.json.trim() !== 'null') return;
+
+    const path = await mkdtemp(join(tmpdir(), 'engineering-'));
+
+    const done = (async () => {
+
+        await writeFile(join(path, 'design.ts'), original.design, { flag: 'wx' });
+        await writeFile(join(path, 'assembly.json'), original.json, { flag: 'wx' });
+        await run(path);
+    })().then(
+        () => ({ ok: true as const }),
+        (error: unknown) => ({ ok: false as const, error }),
+    );
+
+    return {
+        path,
+        original,
+        done,
+        async dispose() {
+
+            await done;
+            await rm(path, { recursive: true, force: true });
+        },
+    };
+}
+
+export type InitialDraft = NonNullable<Awaited<ReturnType<typeof startDraft>>>;
+
 // Providers work on a disposable copy. Only the two source files can come back.
 async function edit(
     workspace: Workspace,
@@ -434,6 +481,7 @@ async function edit(
     onPreview?: (model: DesignPreview) => void,
     review?: (source: DesignSource, design: CompiledDesign) => Promise<{ id: string; publish: boolean }>,
     repair?: (path: string, reason: string) => Promise<void>,
+    early?: { draft?: InitialDraft; simulate?: (design: CompiledDesign) => void },
 ) {
 
     const dir = directory(workspace);
@@ -452,26 +500,39 @@ async function edit(
         await writeFile(join(source, 'assembly.json'), 'null\n', { flag: 'wx' });
     }
 
-    const scratch = await mkdtemp(join(tmpdir(), 'engineering-'));
+    const draft = early?.draft;
+
+    const scratch = draft?.path ?? (await mkdtemp(join(tmpdir(), 'engineering-')));
 
     try {
 
         const original = await readPair(source);
 
-        await writeFile(join(scratch, 'design.ts'), original.design, { flag: 'wx' });
-        await writeFile(join(scratch, 'assembly.json'), original.json, { flag: 'wx' });
+        if (draft && !same(original, draft.original)) throw new Error('Source changed during planning');
+
+        if (!draft) {
+
+            await writeFile(join(scratch, 'design.ts'), original.design, { flag: 'wx' });
+            await writeFile(join(scratch, 'assembly.json'), original.json, { flag: 'wx' });
+        }
+
         signal.throwIfAborted();
 
         const stop = new AbortController();
 
-        const watching = compile && onPreview ? monitor(scratch, original, compile, onPreview, AbortSignal.any([signal, stop.signal])) : undefined;
+        const watching = compile && onPreview ? monitor(scratch, original, compile, onPreview, AbortSignal.any([signal, stop.signal]), early?.simulate) : undefined;
 
         // Observe errors immediately, even when the provider stays active for minutes.
         const watched = watching?.catch((error: unknown) => ({ error }));
 
         try {
 
-            await run(scratch);
+            if (draft) {
+
+                const result = await draft.done;
+
+                if (!result.ok) throw result.error;
+            } else await run(scratch);
         } finally {
 
             stop.abort();
@@ -547,8 +608,8 @@ async function edit(
         }
     } finally {
 
-        await rm(scratch, { recursive: true, force: true });
+        if (!draft) await rm(scratch, { recursive: true, force: true });
     }
 }
 
-export const $$experiment = { sketches, freezeTerrain, freeze, edit, create, get, list, preview, replay, readSource, getIterations, saveIteration } as const;
+export const $$experiment = { startDraft, sketches, freezeTerrain, freeze, edit, create, get, list, preview, replay, readSource, getIterations, saveIteration } as const;

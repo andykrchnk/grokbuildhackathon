@@ -1080,3 +1080,95 @@ test('draft sketches accept bounded geometry and ignore broken, linked or unrela
     await writeFile(join(dir, 'preview-99.json'), JSON.stringify(part));
     assert.deepEqual(await $$experiment.sketches(dir), [part]);
 });
+
+test('linkage shorthand expands millimetre hinges and optional motors into validated SI frames', async () => {
+
+    const design = await readFile(new URL('../../../examples/wheel/design.ts', import.meta.url), 'utf8');
+
+    const material = { name: 'Al', density: 2700, friction: 0.3 };
+
+    const links = [
+        ['axle', 'Axle', 'fixed', material],
+        ['wheel', 'Wheel', 'dynamic', material],
+    ];
+
+    const hinge = ['drive', 'axle', 'wheel', [10, 0, -5], 'z'];
+
+    const source = (joint: unknown[]) => $$cad.validateSource({ design, assembly: { version: 1, name: 'Wheel', links, hinges: [joint] } });
+
+    const joint = source([...hinge, [3, 0.2]]).assembly.joints[0];
+
+    assert.equal(joint.type, 'revolute');
+    assert.deepEqual(joint.frameA.position, { x: 0.01, y: 0, z: -0.005 });
+    assert.deepEqual(joint.frameA, joint.frameB);
+    assert.deepEqual(joint.axis, { x: 0, y: 0, z: 1 });
+    assert.deepEqual(joint.motor, { targetVelocity: 3, maxTorque: 0.2 });
+    assert.equal('motor' in source(hinge).assembly.joints[0], false);
+    assert.throws(() => source([...hinge, [1, -1]]), DesignFormatError);
+    assert.throws(() => source(['bad', 'axle', 'missing', [0, 0, 0], 'z']), DesignFormatError);
+});
+
+test('only the final edit is scored if a live simulation starts on an earlier draft', { timeout: 8000 }, async (t) => {
+
+    const root = await mkdtemp(join(tmpdir(), 'draft-physics-'));
+
+    t.after(() => rm(root, { recursive: true, force: true }));
+
+    const target = { root, experimentId: 'changes', runtime: null };
+
+    await $$experiment.create(target, { ...input, objectives: [] });
+    await $$experiment.freeze(target, { part: 'axle', axis: 'x', driver: null, seconds: 0.1, checks: [{ metric: 'width', operator: 'atLeast', target: 100 }], unsupported: [] });
+
+    const design = await readFile(new URL('../../../examples/wheel/design.ts', import.meta.url), 'utf8');
+
+    const json = await readFile(new URL('../../../examples/wheel/assembly.json', import.meta.url), 'utf8');
+
+    const started = Promise.withResolvers<void>();
+
+    let simulations = 0;
+
+    await $$harness.optimize(target, {
+        signal: new AbortController().signal,
+        preview: () => {},
+        progress: () => {},
+        live: () => {
+
+            simulations++;
+
+            return async () => {
+
+                started.resolve();
+            };
+        },
+        async edit(dir) {
+
+            await writeFile(join(dir, 'design.ts'), design);
+            await writeFile(join(dir, 'assembly.json'), json);
+            await started.promise;
+            await writeFile(join(dir, 'design.ts'), design + '\n// wider');
+        },
+        async compile(source) {
+
+            const width = source.design.includes('wider') ? 120 : 50;
+
+            const raw = { vertices: [0, 0, 0, width, 0, 0, 0, 12, 0], triangles: [0, 1, 2] };
+
+            const compiled = await $$cad.compileDesign({ run: async () => [raw, raw] }, source);
+
+            return {
+                ...compiled,
+                joints: [],
+                parts: compiled.parts.slice(0, 1),
+                assembly: { name: 'Axle', groups: [{ name: 'Parts', components: [{ id: 'axle', name: 'Axle', material: 'Steel' }] }] },
+            };
+        },
+    });
+
+    const iterations = await $$experiment.getIterations(target);
+
+    assert.equal(simulations, 2);
+    assert.deepEqual(
+        iterations.map((item) => item.evaluation.passed),
+        [true],
+    );
+});
