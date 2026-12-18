@@ -3,6 +3,7 @@ import { Canvas, useThree } from '@react-three/fiber';
 import { ContactShadows, Environment, GizmoHelper, GizmoViewport, Grid, Lightformer, OrbitControls } from '@react-three/drei';
 import { Vector3 } from 'three';
 
+import { useSimulation } from '@/entities/simulation';
 import { useAssembly } from '@/entities/assembly';
 import { useCameraCommand } from '@/features/control-camera';
 import { useTheme } from '@/shared/components/theme';
@@ -46,7 +47,7 @@ function Controls({ prepared }: { prepared: ReturnType<typeof usePreparedModel> 
 
             if (!controls) return;
 
-            const sphere = prepared?.parts.find((part) => part.id === target)?.geometry.boundingSphere;
+            const sphere = prepared?.parts.find((part) => part.id === target)?.sphere;
 
             controls.target.copy(sphere?.center ?? prepared?.center ?? new Vector3());
 
@@ -88,6 +89,8 @@ export default function Scene({ grid }: { grid: boolean }) {
 
     const { dark } = useTheme();
 
+    const replay = useSimulation((state) => state.result);
+
     const hidden = useAssembly((state) => state.hidden);
 
     return (
@@ -112,7 +115,9 @@ export default function Scene({ grid }: { grid: boolean }) {
             {prepared && (
                 <>
                     <Model prepared={prepared} />
-                    <ContactShadows key={prepared.parts[0].geometry.uuid + hidden.join(',')} position-y={-0.01} opacity={0.75} scale={14} blur={2} far={3} frames={1} />
+                    {!replay && (
+                        <ContactShadows key={prepared.parts[0].geometry.uuid + hidden.join(',')} position-y={-0.01} opacity={0.75} scale={14} blur={2} far={3} frames={1} />
+                    )}
                 </>
             )}
             {grid && (

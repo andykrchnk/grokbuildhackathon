@@ -1,6 +1,10 @@
+import { useLayoutEffect } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { useSearch } from '@tanstack/react-router';
 import { Play, Pause, RotateCcw } from 'lucide-react';
 
-import { useSimulation, playback, duration, iterations, speeds } from '@/entities/simulation';
+import { useAssembly } from '@/entities/assembly';
+import { useSimulation, playback, simulate, StalePreviewError, speeds } from '@/entities/simulation';
 import { Tool } from '@/shared/components/tool';
 import { TooltipGroup } from '@/shared/ui/tooltip';
 import { Select, SelectTrigger, SelectItem, SelectContent } from '@/shared/ui/select';
@@ -8,7 +12,58 @@ import { Slider } from '@/shared/ui/slider';
 
 export function SimulationTimeline() {
 
-    const { playing, time, speed, iteration } = useSimulation();
+    const model = useAssembly((state) => state.model);
+
+    const { experiment } = useSearch({ from: '/' });
+
+    const revision = model?.revision;
+
+    const loaded = useSimulation((state) => state.result);
+
+    const ready = !!(experiment && revision && model?.joints?.length && model.parts.some((part) => part.motion === 'dynamic'));
+
+    const query = useQuery({
+        queryKey: ['simulation', experiment, revision],
+        enabled: ready,
+        queryFn: ({ signal }) => {
+
+            if (!experiment || !revision) throw new Error('Missing design revision');
+
+            return simulate({ experimentId: experiment, revision }, signal);
+        },
+        staleTime: Infinity,
+        retry: false,
+    });
+
+    useLayoutEffect(() => {
+
+        playback.load(query.data ?? null);
+
+        return () => playback.load(null);
+    }, [query.data]);
+
+    if (!model) return null;
+
+    if (!query.data || loaded !== query.data)
+        return (
+            <section aria-label="CAD preview" className="shrink-0 flex items-center justify-between border-t bg-panel h-14 px-4 text-caption text-muted-foreground">
+                <span>CAD preview</span>
+                {query.error instanceof StalePreviewError ? (
+                    <button onClick={() => window.location.reload()}>Design changed · Reload</button>
+                ) : query.isError ? (
+                    <button onClick={() => void query.refetch()}>Simulation unavailable · Retry</button>
+                ) : (
+                    <span>{ready ? 'Simulating…' : 'Static model'}</span>
+                )}
+            </section>
+        );
+
+    return <PlaybackControls />;
+}
+
+function PlaybackControls() {
+
+    const { playing, time, speed, duration } = useSimulation();
 
     return (
         <section aria-label="Simulation" className="@container shrink-0 border-t bg-panel select-none tabular-nums">
@@ -42,7 +97,7 @@ export function SimulationTimeline() {
                 </div>
                 <div className="flex gap-1 items-baseline text-caption whitespace-nowrap">
                     <span className="w-14 text-right font-mono">{time.toFixed(2).padStart(5, '0')} s</span>
-                    <span className="hidden @[390px]:inline font-mono text-muted-foreground">/ {duration}.00 s</span>
+                    <span className="hidden @[390px]:inline font-mono text-muted-foreground">/ {duration.toFixed(2)} s</span>
                 </div>
                 <div className="ml-auto @[448px]:ml-1">
                     <Select size="compact" value={String(speed)} onValueChange={(value) => playback.changeSpeed(Number(value))}>
@@ -56,26 +111,6 @@ export function SimulationTimeline() {
                         </SelectContent>
                     </Select>
                 </div>
-                <Select
-                    size="compact"
-                    value={iterations[iteration].label}
-                    onValueChange={(value) => {
-
-                        const index = iterations.findIndex((item) => item.label === value);
-
-                        if (index >= 0) playback.load(index);
-                    }}
-                >
-                    <SelectTrigger aria-label="Design iteration" variant="borderless" className="min-w-0 w-26 px-2" />
-                    <SelectContent className="min-w-56">
-                        {iterations.map(({ label, name }, index) => (
-                            <SelectItem index={index} key={label} value={label}>
-                                <span className="mr-2 font-mono text-muted-foreground">{label.slice(-2)}</span>
-                                {name}
-                            </SelectItem>
-                        ))}
-                    </SelectContent>
-                </Select>
             </div>
         </section>
     );

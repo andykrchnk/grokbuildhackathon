@@ -82,7 +82,7 @@ async function execute(args: string[], dependencies: Dependencies) {
         case 'inspect':
             return $$harness.inspect(context);
         case 'simulate':
-            return $$harness.simulate(context, SimulationConfigZod.parse(await load(values.input)));
+            return $$harness.simulate(context, SimulationConfigZod.parse(await load(values.input)), { sandbox: dependencies.sandbox });
         case 'evaluate':
             return $$harness.evaluate(context, IdentifierZod.parse(required(values.iteration, '--iteration')));
         case 'iterate':

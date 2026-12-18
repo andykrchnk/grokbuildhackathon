@@ -1,7 +1,7 @@
 import { initTRPC, TRPCError } from '@trpc/server';
 import { z } from 'zod';
 
-import { $$experiment, $$artifact, type ExperimentStore } from '@repo/harness';
+import { StalePreviewError, $$harness, $$experiment, $$artifact, type ExperimentStore } from '@repo/harness';
 import { IdentifierZod, ExperimentInputZod, ExperimentEventZod, NotImplementedError, type ExperimentEvent, type Artifact } from '@repo/types';
 
 import type { AgentAuth } from './agent-auth.ts';
@@ -28,6 +28,8 @@ const procedure = t.procedure.use(async ({ next }) => {
 
     const result = await next();
 
+    if (!result.ok && result.error.cause instanceof StalePreviewError) throw new TRPCError({ code: 'CONFLICT', message: result.error.cause.message });
+
     if (!result.ok && result.error.cause instanceof NotImplementedError) throw new TRPCError({ code: 'NOT_IMPLEMENTED', message: result.error.cause.message });
 
     if (!result.ok && result.error.cause && 'code' in result.error.cause && result.error.cause.code === 'ENOENT')
@@ -48,6 +50,11 @@ export const appRouter = t.router({
         get: procedure.input(experiment).query(({ ctx, input }) => $$experiment.get({ ...ctx.store, ...input })),
         list: procedure.query(({ ctx }) => $$experiment.list(ctx.store)),
         preview: procedure.input(experiment).query(({ ctx, input }) => $$experiment.preview({ ...ctx.store, ...input })),
+        simulate: procedure
+            .input(experiment.extend({ revision: z.uuid() }))
+            .mutation(({ ctx, input }) =>
+                $$harness.simulate({ ...ctx.store, experimentId: input.experimentId, runtime: null }, { timeStep: 1 / 120, steps: 1200 }, { revision: input.revision }),
+            ),
         getIterations: procedure.input(experiment).query(({ ctx, input }) => $$experiment.getIterations({ ...ctx.store, ...input })),
     },
     agent: {
@@ -57,6 +64,7 @@ export const appRouter = t.router({
         authStatus: procedure.query(async ({ ctx }) => {
 
             if (!ctx.auth) {
+
                 return {
                     mode: 'disabled' as const,
                     signedIn: false,

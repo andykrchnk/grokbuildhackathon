@@ -7,7 +7,7 @@ import { useAssembly } from '@/entities/assembly';
 
 import { ChatError, loadDraft, loadPreview, cancel, createExperiment, stream } from '../api/agent.ts';
 
-import { mockDesignResult, noteEngineering, type DesignResult } from './results.ts';
+import { noteEngineering, type DesignResult } from './results.ts';
 
 export type { DesignResult } from './results.ts';
 export { openDesignResult } from './results.ts';
@@ -34,10 +34,9 @@ interface Conversation {
     phase: Phase;
     notice: string;
     session?: Session;
-    seenIterations: number;
 }
 
-export const useConversation = create<Conversation>(() => ({ turns: [], phase: 'idle', notice: '', seenIterations: 0 }));
+export const useConversation = create<Conversation>(() => ({ turns: [], phase: 'idle', notice: '' }));
 
 const update = useConversation.setState;
 
@@ -69,11 +68,7 @@ async function sendPrompt({ text }: { text: string }) {
 
     if (!text || busy(state.phase)) return;
 
-    const turns: ChatTurn[] = [
-        ...state.turns,
-        { id: crypto.randomUUID(), role: 'user', text, tools: [] },
-        { id: crypto.randomUUID(), role: 'assistant', text: '', tools: [], result: mockDesignResult },
-    ];
+    const turns: ChatTurn[] = [...state.turns, { id: crypto.randomUUID(), role: 'user', text, tools: [] }, { id: crypto.randomUUID(), role: 'assistant', text: '', tools: [] }];
 
     update({ turns, phase: 'submitted', notice: '' });
 
@@ -110,15 +105,9 @@ async function sendPrompt({ text }: { text: string }) {
             (session) => update({ session, notice: saved ? 'Reviewing assembly…' : 'Reading request…' }),
             (event) => {
 
-                const engineering = noteEngineering(event, useConversation.getState().turns.at(-1)?.result ?? mockDesignResult, useConversation.getState().seenIterations);
+                const result = noteEngineering(event, useConversation.getState().turns.at(-1)?.result);
 
-                if (engineering) {
-
-                    update({
-                        seenIterations: engineering.seenIterations,
-                        turns: withAssistant(useConversation.getState().turns, (turn) => ({ ...turn, result: engineering.result })),
-                    });
-                }
+                if (result) update({ turns: withAssistant(useConversation.getState().turns, (turn) => ({ ...turn, result })) });
 
                 switch (event.type) {
                     case 'agent.message':
@@ -212,7 +201,21 @@ async function sendPrompt({ text }: { text: string }) {
 
             useAssembly.getState().display(preview);
             showingDraft = false;
-            update({ phase: 'idle', notice: reply.trim() ? '' : 'Model ready.' });
+            update({
+                phase: 'idle',
+                notice: '',
+                turns: withAssistant(useConversation.getState().turns, (turn) => ({
+                    ...turn,
+                    result: {
+                        command: { type: 'viewport.focus', partId: null },
+                        ...turn.result,
+                        revision: preview.revision,
+                        title: turn.result?.title ?? 'CAD',
+                        name: preview.assembly.name,
+                        summary: preview.parts.map((part) => part.name).join(' · '),
+                    },
+                })),
+            });
 
             return experimentId;
         }

@@ -177,6 +177,9 @@ importers:
         specifier: workspace:*
         version: link:../types
     devDependencies:
+      '@types/bun':
+        specifier: ^1.2.20
+        version: 1.4.5
       '@types/node':
         specifier: ^24
         version: 24.19.5
@@ -227,6 +230,9 @@ importers:
 
   packages/physics:
     dependencies:
+      '@dimforge/rapier3d-compat':
+        specifier: 0.12.0
+        version: 0.12.0
       '@repo/types':
         specifier: workspace:*
         version: link:../types

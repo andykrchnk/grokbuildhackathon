@@ -35,13 +35,21 @@ Use right-handed coordinates, +Y up, and unit quaternions in x, y, z, w order. P
 
 Time is in seconds, mass in kilograms, density in kg/m³, angles in radians, angular speed in rad/s, gravity in m/s² and torque in N·m. Replay time is step × timeStep. Measurements and objectives use matching SI unit strings. The grouped assembly is the existing part index. Compiled designs add reusable part definitions and joints. Frames hold changing transforms keyed by part ID.
 
+## Rapier playback
+
+Run `pnpm cad:setup` once with Docker running. From the repository root, run `bun apps/server/src/seed-pendulum.ts` with the server’s `EXPERIMENTS_ROOT`. Open the printed path in the web app and press Play. The example uses a fixed stand, an 800 mm rod released at 30°, a revolute pivot and a steel bob fixed to the rod. It needs no agent login.
+
+The viewport requests 10 seconds at 120 Hz for saved designs with joints and dynamic parts. The server checks the revision before simulating. Frames include the initial pose. Playback interpolates position and quaternion rotation in the original CAD coordinate system. Drafts and older previews without revision IDs stay static until rebuilt. The CLI `simulate` command rebuilds the workspace from source and accepts its own step count and timestep.
+
+Each run uses a separate Rapier world. Fixed meshes retain their triangles. Moving meshes use convex hulls, so holes and cavities are approximated for collisions and mass. Connected parts ignore mutual contacts. Moving joints require identity frame rotations and the same local axis on both bodies. Torque-limited motors are unsupported. The visible grid is not a collider.
+
 ## Replicad previews
 
 Start Docker and run `pnpm cad:setup` from the repository root before the first build. Repeat after changing runner code or CAD dependencies. The build uses the pinned Node image, Replicad and OpenCascade from the workspace lockfile. No credentials are needed to compile a local design.
 
 To check the runner without Grok, run `CAD_INTEGRATION=1 pnpm --filter @repo/harness test`. For an initialized experiment, `bun apps/cli/src/main.ts build --workspace "$PWD/experiments/lift" --json` returns the compiled model after you place a valid source pair in its workspace. The CLI does not publish an iteration.
 
-The server builds changed files before publishing them. The runner receives TypeScript and geometry keys on stdin in a disposable, unprivileged container with no project mounts, no external network, a read-only root and a temporary work directory. Each build has one CPU, 768 MiB of memory, 48 processes, a 25-second deadline and a 12 MiB output limit. The host checks returned coordinates and triangle indices, converts millimetres to metres, and applies the assembly description. Previews support up to 256 parts and 300,000 combined vertices and triangles. A triangle mesh is the initial collision representation. Physics and moving previews remain separate work.
+The server builds changed files before publishing them. The runner receives TypeScript and geometry keys on stdin in a disposable, unprivileged container with no project mounts, no external network, a read-only root and a temporary work directory. Each build has one CPU, 768 MiB of memory, 48 processes, a 25-second deadline and a 12 MiB output limit. The host checks returned coordinates and triangle indices, converts millimetres to metres, and applies the assembly description. Previews support up to 256 parts and 300,000 combined vertices and triangles. A triangle mesh is the initial collision representation. The saved preview includes joint definitions and a revision ID for playback.
 
 On a write or edit, the server starts a fresh container to load OpenCascade while the agent writes. An unused runner expires after two seconds. Each container receives at most one design.
 
@@ -91,7 +99,7 @@ File permissions and frozen objects alone cannot isolate untrusted processes. Be
 
 `agent.events` is a tRPC SSE subscription scoped by experiment ID. The server relay is per process and live only. Preserve event IDs and UTC timestamps for future replay. Inject viewport delivery through `send` and optional screenshot capture through `capture`. A missing renderer returns `unavailable`. Screenshots travel as artifact references.
 
-CLI-to-server transport, STEP/STL export, physics, scoring and artifact delivery remain unimplemented. Use the contracts in the package entry points. Do not pass evaluation criteria to generated code or import engine runtimes into the SPA.
+CLI-to-server transport, STEP/STL export, motor control, scoring and artifact delivery remain unimplemented. Use the contracts in the package entry points. Do not pass evaluation criteria to generated code or import engine runtimes into the SPA.
 
 ## Local Grok Build
 

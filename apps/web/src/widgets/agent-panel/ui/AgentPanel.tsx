@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { AnimatePresence } from 'motion/react';
 import { ArrowRight, Film, KeyRound, Package, RotateCw } from 'lucide-react';
 
+import { useAssembly } from '@/entities/assembly';
 import {
     openDesignResult,
     stopPrompt,
@@ -38,7 +39,9 @@ const toolCopy: Record<string, { label: string; icon: IconName }> = {
     Search: { label: 'Search the workspace', icon: 'search' },
 };
 
-const suggestions = ['Lighten the driven gear further', 'Raise the reduction ratio to 3:1', 'Add an idler so the output turns the same way', 'Explain how this gear pair works'];
+const suggestions = ['Design a pendulum with a fixed support, a hinged rod and a steel bob released from 30 degrees', 'Build a 100 mm cube with a 40 mm through hole'];
+
+const changes = ['Explain how this design works', 'Reduce the weight while keeping the dimensions'];
 
 type Phase = ReturnType<typeof useConversation.getState>['phase'];
 
@@ -73,6 +76,8 @@ function ToolDetails({ step }: { step: ToolStep }) {
 
 function ResultCard({ result }: { result: DesignResult }) {
 
+    const current = useAssembly((state) => state.model?.revision === result.revision);
+
     const open = () => openDesignResult(result);
 
     const meta = [result.artifact && { icon: Film, text: result.artifact }, result.recording && { icon: Package, text: result.recording }].filter(
@@ -81,7 +86,7 @@ function ResultCard({ result }: { result: DesignResult }) {
 
     return (
         <CardGroup border="outlined" className="w-full">
-            <Card onClick={open} label={'Open ' + result.title + ', ' + result.name + ' in the viewport'}>
+            <Card onClick={current ? open : undefined} label={'Open ' + result.title + ', ' + result.name + ' in the viewport'}>
                 <CardHeader>
                     <CardTitle>{result.name}</CardTitle>
                     <CardAction>
@@ -101,11 +106,13 @@ function ResultCard({ result }: { result: DesignResult }) {
                         ))}
                     </CardContent>
                 )}
-                <CardFooter>
-                    <CardButton variant="secondary" icon={ArrowRight} iconPosition="end" onClick={open}>
-                        Open in viewport
-                    </CardButton>
-                </CardFooter>
+                {current && (
+                    <CardFooter>
+                        <CardButton variant="secondary" icon={ArrowRight} iconPosition="end" onClick={open}>
+                            Open in viewport
+                        </CardButton>
+                    </CardFooter>
+                )}
             </Card>
         </CardGroup>
     );
@@ -160,16 +167,17 @@ function AgentSetup({ auth }: { auth: ReturnType<typeof useAgentAuth> }) {
 
 function EmptyState({ auth }: { auth: ReturnType<typeof useAgentAuth> }) {
 
+    const model = useAssembly((state) => state.model);
+
     return (
         <div className="flex min-w-0 flex-col gap-6 pt-1">
             <AgentSetup auth={auth} />
             <div className="flex flex-col gap-1.5">
                 <p className={typeClass('subtitle')} style={{ fontVariationSettings: fontWeights.semibold }}>
-                    No runs yet
+                    {model?.assembly.name ?? 'No runs yet'}
                 </p>
                 <p className="text-pretty text-muted-foreground">
-                    Describe a change to the assembly{auth.blocked ? '' : ', or pick a suggestion under the composer'}. Each run edits the design, simulates it and adds an
-                    iteration you can open.
+                    {model ? model.parts.map((part) => part.name).join(' · ') : 'Describe what you want to build. Your design will appear in the viewport.'}
                 </p>
             </div>
         </div>
@@ -254,6 +262,8 @@ export function AgentPanel() {
 
     useRestorePreview();
 
+    const hasDesign = useAssembly((state) => !!state.model);
+
     const sendPrompt = useSendPrompt();
 
     const auth = useAgentAuth();
@@ -273,7 +283,9 @@ export function AgentPanel() {
               ? 'Enable the Grok provider to start…'
               : auth.needsLogin
                 ? 'Authorize Grok CLI to start…'
-                : 'Describe a design change…';
+                : hasDesign
+                  ? 'Describe a design change…'
+                  : 'Describe what you want to build…';
 
     return (
         <aside className="flex h-full min-h-0 flex-col border-l bg-panel [--lh-body:22px] [--lh-caption:18px] [--lh-subtitle:22px]">
@@ -315,7 +327,7 @@ export function AgentPanel() {
                     history={history}
                     queue={queue}
                     onQueueChange={setQueue}
-                    suggestions={turns.length === 0 && !blocked ? suggestions : undefined}
+                    suggestions={turns.length === 0 && !blocked ? (hasDesign ? changes : suggestions) : undefined}
                     status={live ? phase : phase === 'error' ? 'error' : 'idle'}
                     placeholder={placeholder}
                     sendLabel="Start run"

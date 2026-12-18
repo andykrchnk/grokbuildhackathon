@@ -383,7 +383,7 @@ async function edit(workspace: Workspace, run: (path: string) => Promise<void>, 
 
                 const model = last && same(last.pair, pair) ? last.model : DesignPreviewZod.parse(await compile(input));
 
-                await writeFile(join(stage, 'preview.json'), JSON.stringify(model), { flag: 'wx' });
+                await writeFile(join(stage, 'preview.json'), JSON.stringify({ ...model, revision: crypto.randomUUID() }), { flag: 'wx' });
             }
 
             if (!same(original, await readPair(source))) throw new Error('Source changed during editing');

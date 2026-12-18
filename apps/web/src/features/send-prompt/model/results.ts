@@ -1,14 +1,13 @@
 import type { ExperimentEvent } from '@repo/types';
 import type { Part } from '@/entities/assembly';
-import { focusCamera } from '@/features/control-camera';
 
-import { iterations, playback } from '../../../entities/simulation/model/playback.ts';
+import { focusCamera } from '../../control-camera/model/camera.ts';
+import { playback } from '../../../entities/simulation/model/playback.ts';
 
 export type DesignCommand = { type: 'viewport.focus'; partId: Part | null };
 
 export type DesignResult = {
-    source: 'mock' | 'live';
-    iterationIndex: number;
+    revision?: string;
     title: string;
     name: string;
     summary: string;
@@ -17,60 +16,22 @@ export type DesignResult = {
     command: DesignCommand;
 };
 
-const mockIteration = iterations[1] ?? iterations[0];
-
-export const mockDesignResult: DesignResult = {
-    source: 'mock',
-    iterationIndex: 1,
-    title: mockIteration?.label ?? 'Iteration 02',
-    name: mockIteration?.name ?? 'Design revision',
-    summary: mockIteration?.summary ?? 'Mock design result.',
-    artifact: 'preview.mp4 · video/mp4 · mock artifact',
-    recording: '10 s mock recording',
-    command: { type: 'viewport.focus', partId: null },
-};
-
 export function openDesignResult(result: DesignResult) {
 
-    playback.load(Math.min(iterations.length - 1, Math.max(0, result.iterationIndex)));
+    playback.reset();
     focusCamera(result.command.partId);
 }
 
-export function noteEngineering(event: ExperimentEvent, current: DesignResult, seenIterations: number) {
+export function noteEngineering(
+    event: ExperimentEvent,
+    current: DesignResult = { title: 'Design', name: 'Current design', summary: '', command: { type: 'viewport.focus', partId: null } },
+): DesignResult | undefined {
 
-    if (event.type === 'iteration.created') {
+    if (event.type === 'iteration.created') return { ...current, title: 'Iteration', name: event.iterationId };
 
-        const iterationIndex = Math.min(iterations.length - 1, seenIterations);
+    if (event.type === 'artifact.created') return { ...current, artifact: event.artifact.id + ' · ' + event.artifact.mediaType };
 
-        const iteration = iterations[iterationIndex];
+    if (event.type === 'simulation.completed') return { ...current, recording: event.frameCount + ' frames' };
 
-        playback.load(iterationIndex);
-
-        return {
-            seenIterations: seenIterations + 1,
-            result: {
-                ...current,
-                source: 'live' as const,
-                iterationIndex,
-                title: iteration?.label ?? event.iterationId,
-                name: iteration?.name ?? event.iterationId,
-                summary: iteration?.summary ?? current.summary,
-            },
-        };
-    }
-
-    if (event.type === 'artifact.created') {
-
-        return { seenIterations, result: { ...current, source: 'live' as const, artifact: event.artifact.id + ' · ' + event.artifact.mediaType } };
-    }
-
-    if (event.type === 'simulation.completed') {
-
-        return { seenIterations, result: { ...current, source: 'live' as const, recording: event.frameCount + ' frames' } };
-    }
-
-    if (event.type === 'viewport.focus') {
-
-        return { seenIterations, result: { ...current, command: { type: 'viewport.focus' as const, partId: event.partId as Part } } };
-    }
+    if (event.type === 'viewport.focus') return { ...current, command: { type: 'viewport.focus', partId: event.partId } };
 }
