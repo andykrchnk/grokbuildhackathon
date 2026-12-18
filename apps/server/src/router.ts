@@ -73,6 +73,7 @@ const session = experiment.extend({ sessionId: IdentifierZod });
 export const appRouter = t.router({
     design: {
         create: procedure.input(DesignCreateInputZod).mutation(({ ctx, input }) => $$designs.create({ db: requireDb(ctx), name: input.name })),
+        delete: procedure.input(DesignIdInputZod).mutation(({ ctx, input }) => $$designs.delete({ db: requireDb(ctx), designId: input.designId })),
         list: procedure.query(({ ctx }) => $$designs.list({ db: requireDb(ctx) })),
         get: procedure.input(DesignIdInputZod).query(({ ctx, input }) => $$designs.get({ db: requireDb(ctx), designId: input.designId })),
     },

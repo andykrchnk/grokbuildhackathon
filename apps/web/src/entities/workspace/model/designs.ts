@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import type { DesignRecord } from '@repo/types';
 
-import { createDesign, DesignError, getDesign, listDesigns } from '../api/designs.ts';
+import { createDesign, deleteDesign, DesignError, getDesign, listDesigns } from '../api/designs.ts';
 
 export const designKeys = {
     all: ['designs'] as const,
@@ -59,4 +59,21 @@ export function useRefreshDesign() {
     const client = useQueryClient();
 
     return (designId: string) => void client.invalidateQueries({ queryKey: designKeys.all, predicate: (query) => query.queryKey[1] === 'list' || query.queryKey[2] === designId });
+}
+
+export function useDeleteDesign() {
+
+    const client = useQueryClient();
+
+    return useMutation({
+        mutationFn: deleteDesign,
+        retry: false,
+        async onSuccess({ designId }) {
+
+            await client.cancelQueries({ queryKey: designKeys.list() });
+            client.removeQueries({ queryKey: designKeys.one(designId) });
+            client.setQueryData<DesignRecord[]>(designKeys.list(), (list) => list?.filter((item) => item.id !== designId));
+            void client.invalidateQueries({ queryKey: designKeys.list() });
+        },
+    });
 }

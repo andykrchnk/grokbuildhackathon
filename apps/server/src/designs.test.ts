@@ -39,6 +39,23 @@ for (const backend of testBackends()) {
 
         const caller = () => appRouter.createCaller({ ...createContext(root), db: database.db });
 
+        test('deletion removes only the chosen project and blocks its old links', async () => {
+
+            const api = caller();
+
+            const keep = await api.design.create({ name: 'Rover' });
+
+            const remove = await api.design.create({ name: 'Rover' });
+
+            const input = { designId: remove.id };
+
+            await api.design.delete(input);
+            await api.design.delete(input);
+            expect(await api.design.list()).toEqual([keep]);
+            await expect(api.design.get(input)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+            await expect(api.chat.history(input)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+        });
+
         test('creates, lists newest first and gets designs', async () => {
 
             const first = await caller().design.create({ name: '  Lever  ' });

@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-import { DesignRecordZod, type DesignCreateInput } from '@repo/types';
+import { DesignIdInputZod, DesignRecordZod, type DesignCreateInput } from '@repo/types';
 import { apiFetch } from '@/shared/api/http';
 
 export type DesignErrorKind = 'invalid' | 'not-found' | 'unavailable';
@@ -61,4 +61,9 @@ export function createDesign(input: DesignCreateInput) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ name: input.name }),
     });
+}
+
+export function deleteDesign(designId: string) {
+
+    return request('design.delete', DesignIdInputZod, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ designId }) });
 }

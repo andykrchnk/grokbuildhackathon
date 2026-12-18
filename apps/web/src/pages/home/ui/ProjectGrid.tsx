@@ -16,6 +16,7 @@ import { renderThumbnail } from '../lib/thumbnail';
 import { formatEdited, formatExact, useNow } from '../lib/time';
 
 import { Blueprint } from './Blueprint';
+import { ProjectMenu } from './ProjectMenu';
 import { Stage } from './Stage';
 
 export interface ProjectGridHandle {
@@ -125,7 +126,7 @@ function ProjectCard({
     const label = shown.kind === 'model' ? (shown.parts === 1 ? '1 part' : `${shown.parts} parts`) : shown.kind === 'sketch' ? shown.label : 'Experiment linked';
 
     return (
-        <Elevated offset={2} shadowLevel={2} className="h-full rounded-xl">
+        <Elevated offset={2} shadowLevel={2} className="relative h-full rounded-xl">
             <button
                 ref={(element) => {
 
@@ -151,7 +152,7 @@ function ProjectCard({
                     )}
                 </Stage>
                 <span className="flex min-w-0 flex-col gap-1 px-2 pt-2.5 pb-1.5">
-                    <span className={cn('truncate text-foreground', typeClass('subtitle'))} style={{ fontVariationSettings: fontWeights.normal }}>
+                    <span className={cn('truncate pr-8 text-foreground', typeClass('subtitle'))} style={{ fontVariationSettings: fontWeights.normal }}>
                         {design.name}
                     </span>
                     <span className="flex min-w-0 items-center justify-between gap-3">
@@ -164,6 +165,7 @@ function ProjectCard({
                     </span>
                 </span>
             </button>
+            <ProjectMenu design={design} tabbable={tabbable} onFocus={onFocus} />
         </Elevated>
     );
 }
@@ -214,7 +216,7 @@ export const ProjectGrid = forwardRef<ProjectGridHandle, { designs: DesignRecord
 
         const move = MOVES[event.key];
 
-        if (!move || event.altKey || event.ctrlKey || event.metaKey || !isOwnEvent(event)) return;
+        if (event.defaultPrevented || !move || event.altKey || event.ctrlKey || event.metaKey || !isOwnEvent(event)) return;
 
         event.preventDefault();
 
