@@ -4,10 +4,12 @@ import { z } from 'zod';
 import { StalePreviewError, $$harness, $$experiment, $$artifact, type ExperimentStore } from '@repo/harness';
 import { IdentifierZod, ExperimentInputZod, ExperimentEventZod, NotImplementedError, type ExperimentEvent, type Artifact } from '@repo/types';
 
+import type { AgentAuth } from './agent-auth.ts';
 import type { createSessions } from './sessions.ts';
 
 export interface ServerContext {
     store: ExperimentStore;
+    auth?: AgentAuth;
     sessions?: ReturnType<typeof createSessions>;
     events?: (experimentId: string, signal: AbortSignal | undefined) => AsyncIterable<ExperimentEvent>;
 }
@@ -59,6 +61,40 @@ export const appRouter = t.router({
         preview: procedure
             .input(session.extend({ revision: z.int().positive() }))
             .query(({ ctx, input }) => ctx.sessions?.preview(input.experimentId, input.sessionId, input.revision) ?? null),
+        authStatus: procedure.query(async ({ ctx }) => {
+
+            if (!ctx.auth) {
+
+                return {
+                    mode: 'disabled' as const,
+                    signedIn: false,
+                    providerEnabled: false,
+                    cliInstalled: false,
+                    ready: false,
+                    blocker: {
+                        code: 'provider_disabled' as const,
+                        title: 'Design agent is disabled',
+                        detail: 'The server started without a Grok provider, so chat cannot run.',
+                        steps: [
+                            'Install the Grok Build CLI if needed: https://docs.grok.com/build/cli/headless-scripting',
+                            'export GROK_LOGIN_HOME="$HOME/.local/share/grokbuildhackathon"',
+                            'export GROK_BIN="$GROK_LOGIN_HOME/.local/bin/grok"',
+                            'export AGENT_PROVIDER=grok EXPERIMENTS_ROOT="$PWD/experiments"',
+                            'Restart with: TURBO_UI=stream pnpm dev',
+                        ],
+                        docsUrl: 'https://docs.grok.com/build/cli/headless-scripting',
+                    },
+                };
+            }
+
+            return ctx.auth.status();
+        }),
+        login: procedure.mutation(async ({ ctx }) => {
+
+            if (!ctx.auth?.login) throw new NotImplementedError('Grok OAuth login');
+
+            return ctx.auth.login();
+        }),
         sendMessage: procedure.input(experiment.extend({ message: z.string().trim().min(1) })).mutation(({ ctx, input }) => {
 
             if (!ctx.sessions) throw new NotImplementedError('Agent session creation');

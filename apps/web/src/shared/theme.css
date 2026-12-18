@@ -1,33 +1,86 @@
+@font-face {
+    font-family: 'Mona Sans';
+    font-style: normal;
+    font-weight: 200 900;
+    font-display: swap;
+    src: url('/fonts/mona-sans-latin.woff2') format('woff2');
+    unicode-range:
+        U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+    font-family: 'Mona Sans';
+    font-style: normal;
+    font-weight: 200 900;
+    font-display: swap;
+    src: url('/fonts/mona-sans-latin-ext.woff2') format('woff2');
+    unicode-range:
+        U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+    font-family: 'JetBrains Mono';
+    font-style: normal;
+    font-weight: 100 800;
+    font-display: swap;
+    src: url('/fonts/jetbrains-mono-latin.woff2') format('woff2');
+    unicode-range:
+        U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
 @theme inline {
-    --font-sans: 'Inter Variable', sans-serif;
-    --font-heading: 'Montserrat Variable';
+    --font-sans: 'Mona Sans', ui-sans-serif, system-ui, sans-serif;
+    --font-heading: 'Mona Sans', ui-sans-serif, system-ui, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
     --color-background: var(--background);
     --color-foreground: var(--foreground);
     --color-muted-foreground: var(--muted-foreground);
     --color-border: var(--border);
+    --color-panel: var(--panel);
     --color-primary: var(--foreground);
     --color-primary-foreground: var(--background);
     --color-muted: var(--hover);
     --color-popover: var(--surface-2);
     --color-popover-foreground: var(--foreground);
+    --color-destructive: var(--destructive);
+    --color-accent: var(--accent);
 }
+
+/* Light: cool paper neutrals. Dark: graphite, the demo default. One accent,
+   the same blue the viewport uses for the pinion and the selection glow. */
 :root {
-    --fluid-accent: #6b97ff;
-    --background: #fafafa;
-    --foreground: #16181b;
-    --muted-foreground: #626871;
-    --border: #dedfe2;
-    --stage: #eef0f3;
+    --fluid-accent: #2f6fed;
+    --focus-ring: #2f6fed;
+    --background: #f7f7f8;
+    --panel: #ffffff;
+    --foreground: #18191b;
+    --muted-foreground: #5f636b;
+    --border: #e4e5e8;
+    --stage: #eceef1;
+    --destructive: #d4343a;
+    --accent: #eceef1;
+    --success: #16a34a;
     color-scheme: light;
 }
 html.dark {
-    --background: #17181b;
-    --foreground: #eeeef1;
-    --muted-foreground: #a1a5af;
-    --border: #303236;
-    --stage: #101114;
+    --fluid-accent: #4d8dff;
+    --focus-ring: #4d8dff;
+    --background: #0f1012;
+    --panel: #131417;
+    --foreground: #ecedef;
+    --muted-foreground: #969aa3;
+    --border: #232429;
+    --stage: #0b0c0e;
+    --destructive: #f2555a;
+    --accent: #24262b;
+    --success: #4ade80;
+    --surface-1: #131417;
+    --surface-2: #17181b;
+    --surface-3: #1c1d21;
+    --surface-4: #202126;
+    --hover: rgb(255 255 255 / 0.05);
+    --active: rgb(255 255 255 / 0.08);
     color-scheme: dark;
 }
+
 @layer base {
     * {
         border-color: var(--border);
@@ -36,28 +89,41 @@ html.dark {
         background: var(--background);
         color: var(--foreground);
         font:
-            var(--fs-body)/var(--lh-body) 'Inter Variable',
+            var(--fs-body) / var(--lh-body) 'Mona Sans',
+            ui-sans-serif,
+            system-ui,
             sans-serif;
-        font-optical-sizing: auto;
+        -webkit-font-smoothing: antialiased;
+        -moz-osx-font-smoothing: grayscale;
     }
     h1,
     h2,
     h3 {
-        font-family: var(--font-heading), sans-serif;
+        font-family: var(--font-heading);
         font-variation-settings: normal !important;
         font-synthesis-weight: none;
-        font-weight: 550 !important;
-    }
-    h1 {
-        font-weight: 700 !important;
+        font-weight: 600 !important;
+        letter-spacing: -0.005em;
     }
     button {
         cursor: pointer;
     }
     :focus-visible {
-        outline: 1px solid var(--fluid-accent);
+        outline: 1.5px solid var(--focus-ring);
+        outline-offset: 1px;
     }
     svg.lucide {
         stroke-width: 1.6;
+    }
+    ::selection {
+        background: color-mix(in oklab, var(--fluid-accent) 32%, transparent);
+    }
+    input,
+    textarea {
+        caret-color: var(--fluid-accent);
+    }
+    * {
+        scrollbar-width: thin;
+        scrollbar-color: color-mix(in oklab, var(--muted-foreground) 30%, transparent) transparent;
     }
 }

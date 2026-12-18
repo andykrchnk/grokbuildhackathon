@@ -36,7 +36,7 @@ function WorkspacePanel({ side, open, compact, children }: { side: 'left' | 'rig
             className={cn(
                 'flex shrink-0 overflow-clip max-w-(--panel-width) w-[calc(var(--panel-width)*var(--reveal))]',
                 side === 'left' ? 'justify-end [--panel-width:clamp(212px,18vw,276px)]' : '[--panel-width:clamp(300px,25vw,400px)]',
-                compact && 'absolute inset-y-0 z-20 bg-background',
+                compact && 'absolute inset-y-0 z-20 bg-panel shadow-surface-6',
                 compact && (side === 'left' ? 'left-0' : 'right-0'),
             )}
         >
@@ -87,7 +87,7 @@ export function Workspace() {
                     initial={false}
                     animate={{ opacity: covered ? 1 : 0 }}
                     transition={reduced ? { duration: 0 } : covered ? spring.moderate : spring.moderate.exit}
-                    className="absolute inset-0 z-10 bg-black/30 inert:pointer-events-none"
+                    className="absolute inset-0 z-10 bg-black/40 inert:pointer-events-none"
                     onClick={() => setOverlay(null)}
                 />
                 <WorkspacePanel open={showLeft} compact={compact} side="left">

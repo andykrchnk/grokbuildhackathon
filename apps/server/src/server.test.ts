@@ -1,9 +1,12 @@
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 import { test, expect } from 'bun:test';
 
 import { $$agent } from '@repo/agent';
 
+import { createAgentAuth } from './agent-auth.ts';
 import { createAgentProvider } from './agent-provider.ts';
 import { createApp, createContext } from './index.ts';
 
@@ -112,4 +115,117 @@ test('provider configuration validates only the selected adapter', () => {
     expect(createAgentProvider(config)).toBeDefined();
     expect(createAgentProvider({ AGENT_PROVIDER: 'grok', GROK_BIN: '/bin/grok', GROK_LOGIN_HOME: '/local/grok' })).toBeDefined();
     expect(() => createAgentProvider({ ...config, GROK_LOGIN_HOME: 'relative' })).toThrow('GROK_LOGIN_HOME');
+});
+
+test('auth status reports disabled, missing CLI, api key and oauth modes', async () => {
+
+    const disabled = createAgentAuth({});
+
+    expect(await disabled.status()).toMatchObject({
+        mode: 'disabled',
+        signedIn: false,
+        providerEnabled: false,
+        cliInstalled: false,
+        ready: false,
+        blocker: { code: 'provider_disabled' },
+    });
+    expect(disabled.login).toBeUndefined();
+
+    const missing = createAgentAuth({ AGENT_PROVIDER: 'grok', GROK_BIN: '/tmp/missing-grok-bin', GROK_LOGIN_HOME: '/local/grok' });
+
+    expect(await missing.status()).toMatchObject({
+        mode: 'oauth',
+        signedIn: false,
+        providerEnabled: true,
+        cliInstalled: false,
+        ready: false,
+        blocker: { code: 'cli_missing' },
+    });
+
+    const keyBin = await mkdtemp(join(tmpdir(), 'auth-key-'));
+
+    const keyExecutable = join(keyBin, 'grok');
+
+    await writeFile(keyExecutable, '#!/bin/sh\nexit 0\n', { mode: 0o700 });
+
+    try {
+
+        const key = createAgentAuth({ AGENT_PROVIDER: 'grok', GROK_BIN: keyExecutable, XAI_API_KEY: 'fixture' });
+
+        expect(await key.status()).toMatchObject({ mode: 'apiKey', signedIn: true, providerEnabled: true, cliInstalled: true, ready: true });
+        expect(key.login).toBeUndefined();
+    } finally {
+
+        await rm(keyBin, { recursive: true, force: true });
+    }
+
+    const oauthBin = await mkdtemp(join(tmpdir(), 'auth-oauth-'));
+
+    const oauthExecutable = join(oauthBin, 'grok');
+
+    await writeFile(oauthExecutable, '#!/bin/sh\nexit 0\n', { mode: 0o700 });
+
+    try {
+
+        const oauth = createAgentAuth({ AGENT_PROVIDER: 'grok', GROK_BIN: oauthExecutable, GROK_LOGIN_HOME: oauthBin });
+
+        expect(await oauth.status()).toMatchObject({
+            mode: 'oauth',
+            signedIn: false,
+            providerEnabled: true,
+            cliInstalled: true,
+            ready: false,
+            blocker: { code: 'not_signed_in' },
+        });
+        expect(oauth.login).toBeDefined();
+    } finally {
+
+        await rm(oauthBin, { recursive: true, force: true });
+    }
+});
+
+test('authStatus and login are exposed over tRPC', async () => {
+
+    const loginHome = await mkdtemp(join(tmpdir(), 'auth-login-'));
+
+    await mkdir(join(loginHome, '.grok'), { recursive: true });
+
+    const executable = join(loginHome, 'fake-grok');
+
+    await writeFile(
+        executable,
+        `#!/usr/bin/env python3
+print('  https://example.test/login', flush=True)
+import time
+time.sleep(2)
+`,
+        { mode: 0o700 },
+    );
+
+    const auth = createAgentAuth({ AGENT_PROVIDER: 'grok', GROK_BIN: executable, GROK_LOGIN_HOME: loginHome });
+
+    const app = createApp(createContext(loginHome, undefined, undefined, auth));
+
+    try {
+
+        expect(await (await app.request('/trpc/agent.authStatus')).json()).toMatchObject({
+            result: {
+                data: {
+                    mode: 'oauth',
+                    signedIn: false,
+                    providerEnabled: true,
+                    cliInstalled: true,
+                    ready: false,
+                    blocker: { code: 'not_signed_in' },
+                },
+            },
+        });
+
+        const login = await (await app.request('/trpc/agent.login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({}) })).json();
+
+        expect(login).toMatchObject({ result: { data: { url: 'https://example.test/login' } } });
+    } finally {
+
+        await rm(loginHome, { recursive: true, force: true });
+    }
 });

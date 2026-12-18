@@ -7,29 +7,70 @@ import { useAssembly } from '@/entities/assembly';
 
 import { ChatError, loadDraft, loadPreview, cancel, createExperiment, stream } from '../api/agent.ts';
 
-type Message = { role: 'user' | 'agent'; text: string };
+import { noteEngineering, type DesignResult } from './results.ts';
+
+export type { DesignResult } from './results.ts';
+export { openDesignResult } from './results.ts';
+
+export type ToolStep = {
+    callId: string;
+    tool: string;
+    status: 'active' | 'complete' | 'error';
+    arguments?: string;
+    result?: string;
+    files?: string[];
+    command?: string;
+};
+
+export type ChatTurn = { id: string; role: 'user' | 'assistant'; text: string; tools: ToolStep[]; result?: DesignResult };
+
 type Session = Parameters<typeof cancel>[0];
+
+type Phase = 'idle' | 'submitted' | 'streaming' | 'error';
+
 interface Conversation {
-    messages: Message[];
+    turns: ChatTurn[];
     experimentId?: string;
-    busy: boolean;
-    status: string;
+    phase: Phase;
+    notice: string;
     session?: Session;
 }
 
-export const useConversation = create<Conversation>(() => ({ messages: [], busy: false, status: '' }));
+export const useConversation = create<Conversation>(() => ({ turns: [], phase: 'idle', notice: '' }));
 
 const update = useConversation.setState;
 
-async function sendPrompt(text: string) {
+function busy(phase: Phase) {
+
+    return phase === 'submitted' || phase === 'streaming';
+}
+
+function withAssistant(turns: ChatTurn[], patch: (turn: ChatTurn) => ChatTurn) {
+
+    const next = [...turns];
+
+    for (let index = next.length - 1; index >= 0; index -= 1) {
+
+        const turn = next[index];
+
+        if (turn?.role !== 'assistant') continue;
+        next[index] = patch(turn);
+
+        return next;
+    }
+
+    return next;
+}
+
+async function sendPrompt({ text }: { text: string }) {
 
     const state = useConversation.getState();
 
-    if (!text || state.busy) return;
+    if (!text || busy(state.phase)) return;
 
-    const messages: Message[] = [...state.messages, { role: 'user', text }];
+    const turns: ChatTurn[] = [...state.turns, { id: crypto.randomUUID(), role: 'user', text, tools: [] }, { id: crypto.randomUUID(), role: 'assistant', text: '', tools: [] }];
 
-    update({ messages, busy: true, status: 'Connecting…' });
+    update({ turns, phase: 'submitted', notice: '' });
 
     let reply = '';
 
@@ -49,9 +90,9 @@ async function sendPrompt(text: string) {
 
         update({ experimentId });
 
-        const history = state.messages
+        const history = state.turns
             .slice(-10)
-            .map(({ role, text }) => role + ': ' + text)
+            .map((turn) => turn.role + ': ' + turn.text)
             .join('\n')
             .slice(-12000);
 
@@ -61,8 +102,12 @@ async function sendPrompt(text: string) {
 
         await stream(
             { experimentId, message },
-            (session) => update({ session, status: saved ? 'Reviewing assembly…' : 'Reading request…' }),
+            (session) => update({ session, notice: saved ? 'Reviewing assembly…' : 'Reading request…' }),
             (event) => {
+
+                const result = noteEngineering(event, useConversation.getState().turns.at(-1)?.result);
+
+                if (result) update({ turns: withAssistant(useConversation.getState().turns, (turn) => ({ ...turn, result })) });
 
                 switch (event.type) {
                     case 'agent.message':
@@ -71,14 +116,36 @@ async function sendPrompt(text: string) {
                         if (afterTool && reply.trim()) reply = reply.trimEnd() + '\n\n';
                         afterTool = false;
                         reply += event.message;
-                        update({ messages: [...messages, { role: 'agent', text: reply }], status: '' });
+                        update({
+                            phase: 'streaming',
+                            notice: '',
+                            turns: withAssistant(useConversation.getState().turns, (turn) => ({ ...turn, text: reply })),
+                        });
                         break;
                     case 'agent.tool.started':
                         afterTool = true;
-                        update({ status: event.tool === 'read_file' ? 'Reading design…' : 'Working on design…' });
+                        update({
+                            phase: 'streaming',
+                            notice: event.tool === 'read_file' || event.tool === 'Read' ? 'Reading design…' : 'Working on design…',
+                            turns: withAssistant(useConversation.getState().turns, (turn) => ({
+                                ...turn,
+                                tools: [...turn.tools, { callId: event.callId, tool: event.tool, status: 'active' }],
+                            })),
+                        });
+                        break;
+                    case 'agent.tool.completed':
+                        update({
+                            phase: 'streaming',
+                            turns: withAssistant(useConversation.getState().turns, (turn) => ({
+                                ...turn,
+                                tools: turn.tools.some((step) => step.callId === event.callId)
+                                    ? turn.tools.map((step) => (step.callId === event.callId ? { ...step, status: event.success ? 'complete' : 'error' } : step))
+                                    : [...turn.tools, { callId: event.callId, tool: event.tool, status: event.success ? 'complete' : 'error' }],
+                            })),
+                        });
                         break;
                     case 'agent.building':
-                        update({ status: 'Building 3D model…' });
+                        update({ notice: 'Building 3D model…' });
                         break;
                     case 'agent.preview': {
 
@@ -95,14 +162,13 @@ async function sendPrompt(text: string) {
 
                                 if (!draft || request.signal.aborted) return;
                                 showingDraft = true;
-
                                 useAssembly.getState().display(draft);
 
-                                if (useConversation.getState().status === 'Building 3D model…') update({ status: 'Preview updated. Still designing…' });
+                                if (useConversation.getState().notice === 'Building 3D model…') update({ notice: 'Preview updated. Still designing…' });
                             })
                             .catch(() => {
 
-                                if (!request.signal.aborted) update({ status: 'Waiting for the next preview…' });
+                                if (!request.signal.aborted) update({ notice: 'Waiting for the next preview…' });
                             });
                         break;
                     }
@@ -111,17 +177,17 @@ async function sendPrompt(text: string) {
                         if (event.preview) {
 
                             built = true;
-                            update({ session: undefined, status: 'Loading model…' });
+                            update({ session: undefined, notice: 'Loading model…' });
                             break;
                         }
 
-                        update({ status: reply.trim() ? '' : 'Request complete.' });
+                        update({ phase: 'idle', notice: reply.trim() ? '' : 'Request complete.' });
                         break;
                     case 'agent.failed':
-                        update({ status: event.reason });
+                        update({ phase: 'error', notice: event.reason });
                         break;
                     case 'agent.cancelled':
-                        update({ status: 'Stopped.' });
+                        update({ phase: 'idle', notice: 'Stopped.' });
                         break;
                 }
             },
@@ -135,20 +201,36 @@ async function sendPrompt(text: string) {
 
             useAssembly.getState().display(preview);
             showingDraft = false;
-            update({ status: reply.trim() ? '' : 'Model ready.' });
+            update({
+                phase: 'idle',
+                notice: '',
+                turns: withAssistant(useConversation.getState().turns, (turn) => ({
+                    ...turn,
+                    result: {
+                        command: { type: 'viewport.focus', partId: null },
+                        ...turn.result,
+                        revision: preview.revision,
+                        title: turn.result?.title ?? 'CAD',
+                        name: preview.assembly.name,
+                        summary: preview.parts.map((part) => part.name).join(' · '),
+                    },
+                })),
+            });
 
             return experimentId;
         }
     } catch (error) {
 
-        update({ status: error instanceof ChatError ? error.message : 'Could not connect to the design agent. Check the server and try again.' });
+        update({ phase: 'error', notice: error instanceof ChatError ? error.message : 'Could not connect to the design agent. Check the server and try again.' });
     } finally {
 
         pending?.abort();
 
-        // Drafts belong only to this turn. Cancellation or failure leaves the saved design intact.
         if (showingDraft && !built) useAssembly.getState().display(saved);
-        update({ busy: false, session: undefined });
+
+        const phase = useConversation.getState().phase;
+
+        update({ phase: phase === 'error' ? 'error' : 'idle', session: undefined });
     }
 }
 
@@ -169,21 +251,21 @@ export function useSendPrompt() {
 
 export async function stopPrompt() {
 
-    const { session } = useConversation.getState();
+    const { session, phase } = useConversation.getState();
 
-    if (!session) return;
+    if (!session || !busy(phase)) return;
 
     const experimentId = session.experimentId;
 
-    update({ session: undefined, status: 'Stopping…' });
+    update({ notice: 'Stopping…' });
 
     try {
 
         await cancel(session);
     } catch {
 
-        if (useConversation.getState().experimentId === experimentId && useConversation.getState().status === 'Stopping…')
-            update({ session, status: 'Could not stop the request. Try again.' });
+        if (useConversation.getState().experimentId === experimentId && useConversation.getState().notice === 'Stopping…')
+            update({ notice: 'Could not stop the request. Try again.' });
     }
 }
 
@@ -209,10 +291,10 @@ export function useRestorePreview() {
         if (data) {
 
             useAssembly.getState().display(data);
-            update({ experimentId: experiment, status: '', messages: [], busy: false });
+            update({ experimentId: experiment, notice: '', turns: [], phase: 'idle' });
         } else if (isError) {
 
-            update({ status: 'This model is unavailable. Check the server and reload.', busy: false });
-        } else update({ status: 'Loading model…', busy: true });
+            update({ notice: 'This model is unavailable. Check the server and reload.', phase: 'error' });
+        } else update({ notice: 'Loading model…', phase: 'submitted' });
     }, [data, isError, experiment, restore]);
 }

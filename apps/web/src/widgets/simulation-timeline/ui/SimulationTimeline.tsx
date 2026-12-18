@@ -46,7 +46,7 @@ export function SimulationTimeline() {
 
     if (!query.data || loaded !== query.data)
         return (
-            <section aria-label="CAD preview" className="shrink-0 flex items-center justify-between border-t h-14 px-4 text-caption text-muted-foreground">
+            <section aria-label="CAD preview" className="shrink-0 flex items-center justify-between border-t bg-panel h-14 px-4 text-caption text-muted-foreground">
                 <span>CAD preview</span>
                 {query.error instanceof StalePreviewError ? (
                     <button onClick={() => window.location.reload()}>Design changed · Reload</button>
@@ -66,7 +66,7 @@ function PlaybackControls() {
     const { playing, time, speed, duration } = useSimulation();
 
     return (
-        <section aria-label="Simulation" className="@container shrink-0 border-t select-none tabular-nums">
+        <section aria-label="Simulation" className="@container shrink-0 border-t bg-panel select-none tabular-nums">
             <div className="flex flex-wrap items-center px-2 py-2 gap-y-1 @[448px]:px-3 @[448px]:gap-1">
                 <TooltipGroup>
                     <Tool label={playing ? 'Pause' : 'Play'} onClick={playback.toggle} className="text-foreground">
@@ -91,13 +91,13 @@ function PlaybackControls() {
 
                             if (typeof value === 'number') playback.seek(value);
                         }}
-                        fillClassName="bg-fluid-accent/25"
+                        fillClassName="bg-fluid-accent/35"
                         thumbColor="var(--fluid-accent)"
                     />
                 </div>
                 <div className="flex gap-1 items-baseline text-caption whitespace-nowrap">
-                    <span className="w-12 text-right">{time.toFixed(2).padStart(5, '0')} s</span>
-                    <span className="hidden @[390px]:inline text-muted-foreground">/ {duration} s</span>
+                    <span className="w-14 text-right font-mono">{time.toFixed(2).padStart(5, '0')} s</span>
+                    <span className="hidden @[390px]:inline font-mono text-muted-foreground">/ {duration.toFixed(2)} s</span>
                 </div>
                 <div className="ml-auto @[448px]:ml-1">
                     <Select size="compact" value={String(speed)} onValueChange={(value) => playback.changeSpeed(Number(value))}>
