@@ -1,6 +1,6 @@
 import { TRPCError } from '@trpc/server';
 
-import { $$experiment } from '@repo/harness';
+import { $$experiment, $$harness } from '@repo/harness';
 import {
     ExperimentEventZod,
     NotImplementedError,
@@ -53,11 +53,13 @@ async function createLinkedExperiment({ ctx, db, designId, input }: { ctx: Serve
     const experimentId = crypto.randomUUID();
 
     // Reserve the link first so no experiment is left without a design.
-    if (!(await $$designs.reserveExperiment({ db, designId, experimentId }))) return null;
+    const reservation = { db, designId, experimentId, requirements: input.task.requirements };
+
+    if (!(await $$designs.reserveExperiment(reservation))) return null;
 
     try {
 
-        return await $$experiment.create({ ...ctx.store, experimentId }, input);
+        return await $$experiment.create({ ...ctx.store, experimentId }, $$harness.plan(input));
     } catch (error) {
 
         await $$designs.releaseExperiment({ db, designId, experimentId }).catch(() => undefined);
@@ -117,7 +119,7 @@ function recordRun({ ctx, db, experimentId, messageId, intervalMs }: { ctx: Serv
 
     function apply(event: ExperimentEvent) {
 
-        if (!sessionId) return;
+        if (!sessionId || event.type === 'agent.motion' || event.type === 'agent.sketch') return;
 
         const next = reduceRunEvent({ state, event, sessionId });
 
@@ -256,14 +258,23 @@ async function send({ ctx, input, intervalMs = CHAT_WRITE_INTERVAL_MS }: { ctx: 
 
         try {
 
-            ({ sessionId } = await sessions.sendMessage(experimentId, composePrompt({ history, text: user.content, modelName })));
+            ({ sessionId } = await sessions.sendMessage(experimentId, composePrompt({ history, text: user.content, modelName }), {
+                visualReview: true,
+                autoEvaluate: true,
+                live: true,
+                quickSketch: user.seq === 1 && !modelName,
+            }));
         } catch (error) {
 
             recorder?.stop();
             throw error;
         }
 
-        const stored = await $$messages.update({ db, id: replyId, patch: { sessionId, status: 'streaming' } });
+        const stored = await $$messages.update({ db, id: replyId, patch: { sessionId, status: 'streaming' } }).catch((error: unknown) => {
+
+            recorder?.stop();
+            throw error;
+        });
 
         if (recorder) {
 

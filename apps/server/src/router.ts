@@ -25,7 +25,7 @@ export interface ServerContext {
     store: ExperimentStore;
     auth?: AgentAuth;
     sessions?: ReturnType<typeof createSessions>;
-    events?: (experimentId: string, signal: AbortSignal | undefined) => AsyncIterable<ExperimentEvent>;
+    events?: (experimentId: string, signal: AbortSignal | undefined, sessionId?: string) => AsyncIterable<ExperimentEvent>;
     /** Native database for designs and chat; absent when persistence is not configured. */
     db?: Db;
 }
@@ -133,11 +133,11 @@ export const appRouter = t.router({
 
             return ctx.sessions.cancel(input.experimentId, input.sessionId);
         }),
-        events: procedure.input(experiment).subscription(async function* ({ ctx, input, signal }): AsyncGenerator<ExperimentEvent> {
+        events: procedure.input(experiment.extend({ sessionId: IdentifierZod.optional() })).subscription(async function* ({ ctx, input, signal }): AsyncGenerator<ExperimentEvent> {
 
             if (!ctx.events) throw new TRPCError({ code: 'NOT_IMPLEMENTED', message: new NotImplementedError('Event transport').message });
 
-            for await (const raw of ctx.events(input.experimentId, signal)) {
+            for await (const raw of ctx.events(input.experimentId, signal, input.sessionId)) {
 
                 const event = ExperimentEventZod.parse(raw);
 

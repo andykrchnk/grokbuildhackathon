@@ -325,7 +325,7 @@ for (const outcome of ['revised', 'unavailable', 'invalid', 'cancelled'] as cons
 
             await $$experiment.create(target, { task: { requirements: 'Build an axle' }, environment: { gravity: { x: 0, y: -9.81, z: 0 }, objects: [] }, objectives: [] });
 
-            const { sessionId } = await ctx.sessions!.sendMessage(experimentId, 'Build an axle', true);
+            const { sessionId } = await ctx.sessions!.sendMessage(experimentId, 'Build an axle', { visualReview: true });
 
             const capture = await request.promise;
 
@@ -448,7 +448,11 @@ test('independent planning freezes dimensions, feeds a failed replay to the desi
         },
     );
 
+    const emit = ctx.store.emit;
+
     ctx.store.emit = (event) => {
+
+        emit?.(event);
 
         if (event.type === 'agent.sketch') sketches.push(event.part.id);
 
@@ -477,7 +481,15 @@ test('independent planning freezes dimensions, feeds a failed replay to the desi
             environment: { gravity: { x: 0, y: -9.81, z: 0 }, objects: [] },
             objectives: [],
         });
-        await ctx.sessions?.sendMessage(experimentId, 'An axle at least 100 mm wide', true, true, true);
+
+        const { db } = createFakeDb();
+
+        const caller = appRouter.createCaller({ ...ctx, db });
+
+        const { id: designId } = await caller.design.create({ name: 'Axle' });
+
+        await $$designs.reserveExperiment({ db, designId, experimentId });
+        await caller.agent.sendMessage({ designId, clientMessageId: crypto.randomUUID(), message: 'An axle at least 100 mm wide' });
         expect((await done.promise).type).toBe('agent.completed');
         expect(roles).toEqual(['planner', 'design', 'design', 'observer']);
         expect(streams.size).toBe(2);
@@ -491,6 +503,14 @@ test('independent planning freezes dimensions, feeds a failed replay to the desi
 
         await expect(readFile(join(root, experimentId, 'workspace/preview-1.json'))).rejects.toMatchObject({ code: 'ENOENT' });
         expect((await $$experiment.getIterations(target)).map((i) => i.evaluation.passed)).toEqual([false, true]);
+
+        for (let attempt = 0; attempt < 100; attempt++) {
+
+            if ((await caller.chat.history({ designId })).at(-1)?.status === 'complete') break;
+            await Bun.sleep(5);
+        }
+
+        expect((await caller.chat.history({ designId })).at(-1)).toMatchObject({ status: 'complete', iterationIndex: 1 });
 
         const tests = (await $$experiment.get(target)).tests;
 
@@ -549,7 +569,7 @@ test('invalid planner output cannot write criteria or start the designer', async
             { root, experimentId },
             { task: { requirements: 'Build a bracket' }, environment: { gravity: { x: 0, y: -9.81, z: 0 }, objects: [] }, objectives: [] },
         );
-        await ctx.sessions?.sendMessage(experimentId, 'Build a bracket', true, true);
+        await ctx.sessions?.sendMessage(experimentId, 'Build a bracket', { visualReview: true, autoEvaluate: true });
         expect((await done.promise).type).toBe('agent.failed');
         expect(roles).toEqual(['planner', 'planner']);
         expect((await $$experiment.get({ root, experimentId })).tests).toBeUndefined();
@@ -558,3 +578,126 @@ test('invalid planner output cannot write criteria or start the designer', async
         await rm(root, { recursive: true, force: true });
     }
 });
+
+for (const first of ['quick', 'files'] as const) {
+
+    test('first rover prompt freezes vehicle checks and uses only the winning sketch source: ' + first, async () => {
+
+        const root = await mkdtemp(join(tmpdir(), 'rover-stream-'));
+
+        const part = (id: string) => JSON.stringify({ id, name: id, shapes: [{ type: 'box', center: [0, 0, 0], size: [50, 10, 10] }] });
+
+        const started = Promise.withResolvers<string>();
+
+        const release = Promise.withResolvers<void>();
+
+        const drawn = Promise.withResolvers<void>();
+
+        const done = Promise.withResolvers<ExperimentEvent>();
+
+        const cancelled: string[] = [];
+
+        const ctx = createContext(
+            root,
+            {
+                async *run(request) {
+
+                    const base = () => ({ eventId: crypto.randomUUID(), sessionId: request.sessionId, experimentId: request.experimentId, timestamp: new Date().toISOString() });
+
+                    if (request.role === 'sketch') {
+
+                        started.resolve(request.sessionId);
+
+                        if (first === 'quick') {
+
+                            const line = part('quick');
+
+                            yield { ...base(), type: 'agent.message', message: 'junk\n' + line.slice(0, 12) };
+                            yield { ...base(), type: 'agent.message', message: line.slice(12) + '\n' };
+                        }
+
+                        await release.promise;
+                        yield { ...base(), type: 'agent.message', message: part('stale') };
+
+                        return;
+                    }
+
+                    if (request.role) throw new Error('Unexpected extra provider run');
+                    await started.promise;
+
+                    if (first === 'quick') await drawn.promise;
+                    await writeFile(join(request.workspace, 'preview-1.json'), part('files'));
+                    yield { ...base(), type: 'agent.tool.completed', tool: 'Write', success: true, callId: 'write' };
+                    yield { ...base(), type: 'agent.message', message: 'Designed' };
+                },
+                async cancel(id) {
+
+                    cancelled.push(id);
+                    release.resolve();
+                },
+            },
+            {
+                async compile() {
+
+                    throw new Error('Expected no CAD edits');
+                },
+            },
+        );
+
+        const emit = ctx.store.emit;
+
+        const sketches: string[] = [];
+
+        ctx.store.emit = (event) => {
+
+            emit?.(event);
+
+            if (event.type === 'agent.sketch') {
+
+                sketches.push(event.part.id);
+                drawn.resolve();
+            }
+
+            if (event.type === 'agent.completed' || event.type === 'agent.failed') done.resolve(event);
+        };
+
+        try {
+
+            const caller = appRouter.createCaller({ ...ctx, db: createFakeDb().db });
+
+            const { id: designId } = await caller.design.create({ name: 'Rover' });
+
+            const message = 'Design a rover that travels 5 metres within 10 seconds without tipping.';
+
+            const { experimentId, sessionId } = await caller.agent.sendMessage({ designId, clientMessageId: 'rover', message });
+
+            expect(await done.promise).toMatchObject({ type: 'agent.completed', sessionId });
+
+            const experiment = await caller.experiment.get({ experimentId });
+
+            expect(experiment.task.requirements).toBe(message);
+            expect(experiment.task.simulation?.trackPartId).toBe('chassis');
+            expect(experiment.objectives).toContainEqual({ id: 'distance', metric: 'forwardDistance', operator: 'atLeast', target: 5, unit: 'm' });
+            expect(await started.promise).not.toBe(sessionId);
+            expect(cancelled).toEqual([await started.promise]);
+            expect(sketches).toEqual([first]);
+
+            const events: ExperimentEvent[] = [];
+
+            for await (const event of await caller.agent.events({ experimentId, sessionId })) {
+
+                events.push(event);
+
+                if (event.type === 'agent.completed') break;
+            }
+
+            expect(events.filter((e) => e.type === 'agent.sketch')).toHaveLength(1);
+            expect(events.filter((e) => e.type === 'agent.message').map((e) => e.message)).toEqual(['Designed']);
+            expect(events.some((e) => e.type === 'agent.progress' && e.message.startsWith('Frozen checks'))).toBe(true);
+        } finally {
+
+            release.resolve();
+            await rm(root, { force: true, recursive: true });
+        }
+    });
+}

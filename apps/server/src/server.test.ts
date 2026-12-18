@@ -244,3 +244,34 @@ time.sleep(2)
         await rm(loginHome, { recursive: true, force: true });
     }
 });
+
+test('session subscriptions replay only current progress and latest preview, then deliver live events once', async () => {
+
+    const context = createContext(tmpdir());
+
+    const caller = appRouter.createCaller(context);
+
+    const base = { experimentId: 'demo', sessionId: 'current', timestamp: new Date().toISOString() };
+
+    context.store.emit?.({ ...base, sessionId: 'previous', type: 'agent.message', message: 'past', eventId: 'old' });
+    context.store.emit?.({ ...base, type: 'agent.progress', message: 'Planning', eventId: 'planning' });
+    context.store.emit?.({ ...base, type: 'agent.preview', revision: 1, eventId: 'draft' });
+    context.store.emit?.({ ...base, type: 'agent.preview', revision: 2, eventId: 'validated' });
+
+    const received: string[] = [];
+
+    for await (const event of await caller.agent.events({ experimentId: base.experimentId, sessionId: base.sessionId })) {
+
+        received.push(event.eventId);
+
+        if (event.eventId === 'planning') {
+
+            context.store.emit?.({ ...base, type: 'agent.message', eventId: 'reply', message: 'Ready' });
+            context.store.emit?.({ ...base, type: 'agent.completed', eventId: 'done', preview: true });
+        }
+
+        if (event.type === 'agent.completed') break;
+    }
+
+    expect(received).toEqual(['planning', 'validated', 'reply', 'done']);
+});

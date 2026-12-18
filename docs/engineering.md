@@ -77,9 +77,11 @@ The server builds changed files before publishing them. The runner receives Type
 
 On a write or edit, the server starts a fresh container to load OpenCascade while the agent writes. An unused runner expires after two seconds. Each container receives at most one design.
 
-Web chat opts in with `live: true`. For a new design Grok can write `preview-1.json`, `preview-2.json` and so on in the disposable workspace. Each file represents one part, for example `{"id":"arm","name":"Arm","shapes":[{"type":"rod","from":[0,0,0],"to":[40,20,0],"radius":4}]}`. Boxes take `center` and `size` triples. Sketch coordinates are absolute millimetres. Use matching part IDs in the final assembly. Each successful tool call can publish changed sketches via `agent.sketch`. Invalid or missing sketches are skipped. The browser labels them as approximate, and only the validated source pair can produce saved CAD or enter Rapier.
+The server enables live preview, test planning and visual review for persisted chat. A first design request can start one extra read-only sketch session in parallel with planning or CAD. It has a separate workspace and session ID, a 60-second deadline and an output limit of eight validated parts. It streams one JSON object per line. Only the first sketch source to produce a valid part is shown. CAD takes priority and cancels any remaining sketch work.
 
-During scored runs the server publishes the validated CAD revision before stepping Rapier. `agent.motion` carries a sample of world transforms (SI) for that revision at up to 30 Hz of simulated time. Rendering skips stale revisions. Playback and scoring use the full recorded frame sequence. Headless runs keep their normal simulation speed.
+For a new design Grok can write `preview-1.json`, `preview-2.json` and so on in the disposable workspace. Each file represents one part, for example `{"id":"arm","name":"Arm","shapes":[{"type":"rod","from":[0,0,0],"to":[40,20,0],"radius":4}]}`. Boxes take `center` and `size` triples. Sketch coordinates are absolute millimetres. Use matching part IDs in the final assembly. Each successful tool call can publish changed sketches via `agent.sketch`. Invalid or missing sketches are skipped. The browser labels them as approximate, and only the validated source pair can produce saved CAD or enter Rapier.
+
+During scored runs the server publishes the validated CAD revision before stepping Rapier. `agent.motion` carries a sample of world transforms (SI) for that revision at up to 30 Hz of simulated time. Live tests target 4× speed. Rendering skips stale revisions. Playback and scoring use the full recorded frame sequence. Headless runs keep their normal simulation speed.
 
 During editing, the harness samples both files every 200 ms and builds a changed pair after two matching reads. Builds run serially. Only a valid, still-current draft emits `agent.preview`. The client fetches the latest mesh by session and revision, keeping the previous model and camera while edits are incomplete. Drafts are temporary. Cancellation or a failed final build restores the saved model.
 
@@ -126,7 +128,7 @@ File permissions and frozen objects alone cannot isolate untrusted processes. Be
 
 ## Events
 
-`agent.events` is a tRPC SSE subscription scoped by experiment ID. The server relay is per process and live only. Preserve event IDs and UTC timestamps for future replay. Inject viewport delivery through `send` and optional screenshot capture through `capture`. A missing renderer returns `unavailable`. Screenshot pixels stay out of SSE. The web chat opts into one static review for ordinary CAD edits and motion review for scored experiments.
+`agent.events` is a tRPC SSE subscription scoped by experiment ID. When the browser learns the experiment ID after dispatch, include `sessionId` to receive up to 128 recent session events before continuing live. The server retains only the latest session for each experiment in memory, excludes motion samples, replaces obsolete previews and expires the buffer 30 seconds after completion. Without `sessionId`, the subscription remains live only. Preserve event IDs and UTC timestamps for future replay. Inject viewport delivery through `send` and optional screenshot capture through `capture`. A missing renderer returns `unavailable`. Screenshot pixels stay out of SSE. The web chat opts into one static review for ordinary CAD edits and motion review for scored experiments.
 
 After a successful build, `agent.preview` with a request ID asks the browser to render two 512 px views from the specified revision. Only the assembly goes into the image. Chat content, user camera settings, selection and screen pixels are excluded. The client calls `viewport.submitScreenshot` with a base64 PNG or null. The server checks the experiment, session, revision, request ID, size and PNG header. A request expires after 15 seconds or cancellation.
 
@@ -152,16 +154,16 @@ With the same provider environment, run `AGENT_PROVIDER=grok bun apps/server/src
 
 Set `GROK_BIN` to the absolute path of your installation if different. The CLI manages its own saved login. When `GROK_LOGIN_HOME` is set the server omits any API key from the CLI environment. For API access instead, unset `GROK_LOGIN_HOME` and provide `XAI_API_KEY`. xAI receives prompts, history and any source read by Grok. Requests can incur charges.
 
-Start the web app with `pnpm --filter @repo/web dev` and send a message in Design agent. The first message becomes the design brief for a new experiment and sets its test when the brief matches a supported task. Further messages reuse its source and include up to ten recent messages (12,000 characters). Reloading a model link restores the geometry and editable workspace without the chat transcript. The root URL opens an empty grid. The square button stops the active request.
+Start the web app with `pnpm --filter @repo/web dev` and send a message in Design agent. The first message becomes the design brief for a new experiment and sets its test when the brief matches a supported task. Further messages reuse its source and include up to ten recent messages (12,000 characters). Opening a saved project restores its geometry and chat history. The root URL opens the project list. The square button stops the active request.
 
-To test without the browser, initialize `lift` as above. Subscribe first in another terminal. In a third terminal send a message. The mutation returns a session ID.
+To test a saved project without the browser, replace `DESIGN_ID` with its ID. Use a fresh `clientMessageId` per prompt and reuse it for retries. Copy the two returned IDs into the subscription.
 
 ```sh
-curl -N -G --data-urlencode 'input={"experimentId":"lift"}' http://127.0.0.1:3001/trpc/agent.events
-curl -H 'Content-Type: application/json' -d '{"experimentId":"lift","message":"Draft a lever mechanism."}' http://127.0.0.1:3001/trpc/agent.sendMessage
+curl -H 'Content-Type: application/json' -d '{"designId":"DESIGN_ID","clientMessageId":"test-1","message":"Draft a lever mechanism."}' http://127.0.0.1:3001/trpc/agent.sendMessage
+curl -N -G --data-urlencode 'input={"experimentId":"EXPERIMENT_ID","sessionId":"SESSION_ID"}' http://127.0.0.1:3001/trpc/agent.events
 ```
 
-To stop a run, POST the experiment ID and session ID as JSON to `/trpc/agent.cancel`. Wait for `agent.completed`, `agent.cancelled` or `agent.failed`. One run per experiment per server is allowed. Use one server per root. Each message starts a fresh CLI process with the current source, task and iteration history. The server does not store transcripts. The CLI may retain local session data in its login home.
+To stop a run, POST the experiment ID and session ID as JSON to `/trpc/agent.cancel`. Wait for `agent.completed`, `agent.cancelled` or `agent.failed`. One run per experiment per server is allowed. Use one server per root. Each design pass starts a fresh CLI process with the current source, task and iteration history. The server stores user prompts and assistant replies in MongoDB. The CLI may retain local session data in its login home.
 
 Grok receives a temporary prompt, a copy of the two source files, an optional review image, a file tool allowlist and a five-minute deadline. Only successful runs can publish regular source files back to the workspace. The host supplies history directly. The agent cannot run shell commands. The harness runs the generated design separately in Docker. The CLI's strict sandbox does not enforce network isolation on macOS. Keep this unauthenticated server on loopback for trusted local use.
 

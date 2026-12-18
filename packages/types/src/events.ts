@@ -32,7 +32,7 @@ export const AgentRequestZod = z
         sessionId: IdentifierZod,
         experimentId: IdentifierZod,
         workspace: z.string().min(1),
-        role: z.enum(['planner', 'observer', 'repair']).optional(),
+        role: z.enum(['planner', 'observer', 'repair', 'sketch']).optional(),
         visualReview: z.boolean().optional(),
         message: z.string().trim().min(1).optional(),
         instructions: z.string().min(1),

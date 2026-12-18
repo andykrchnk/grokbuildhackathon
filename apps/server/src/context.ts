@@ -9,15 +9,49 @@ import { createSessions } from './sessions.ts';
 import type { AgentAuth } from './agent-auth.ts';
 import type { ServerContext } from './router.ts';
 
-// The relay belongs to one server instance. It retains no event history.
+// The first send creates the experiment, so its browser cannot subscribe before dispatch.
+// Keep a small handoff window per session. Durable history belongs to MongoDB.
+const handoffLimit = 128;
+
 export function createContext(root: string, provider?: AgentProvider, sandbox?: DesignSandbox, auth?: AgentAuth): ServerContext {
 
     const relay = new EventEmitter<Record<string, [ExperimentEvent]>>();
+
+    const recent = new Map<string, { sessionId: string; events: ExperimentEvent[] }>();
+
+    function remember(event: ExperimentEvent) {
+
+        if (!('sessionId' in event) || event.type === 'agent.motion') return;
+
+        const { sessionId, experimentId } = event;
+
+        let window = recent.get(experimentId);
+
+        if (window?.sessionId !== sessionId) {
+
+            window = { sessionId, events: [] };
+            recent.set(experimentId, window);
+        }
+
+        if (event.type === 'agent.preview') window.events = window.events.filter((item) => item.type !== 'agent.preview');
+        window.events.push(event);
+
+        if (window.events.length > handoffLimit) window.events.shift();
+
+        if (event.type === 'agent.completed' || event.type === 'agent.failed' || event.type === 'agent.cancelled') {
+
+            setTimeout(() => {
+
+                if (recent.get(experimentId) === window) recent.delete(experimentId);
+            }, 30000).unref();
+        }
+    }
 
     const store: ExperimentStore = {
         root,
         emit(event) {
 
+            remember(event);
             relay.emit('experiment:' + event.experimentId, event);
         },
     };
@@ -26,17 +60,28 @@ export function createContext(root: string, provider?: AgentProvider, sandbox?: 
         store,
         auth,
         sessions: provider && createSessions(store, provider, sandbox),
-        async *events(experimentId, signal) {
+        async *events(experimentId, signal, sessionId) {
+
+            if (signal?.aborted) return;
+
+            const live = on(relay, 'experiment:' + experimentId, { signal });
 
             try {
 
-                for await (const [event] of on(relay, 'experiment:' + experimentId, { signal })) {
+                const window = recent.get(experimentId);
 
-                    yield event;
+                if (window && window.sessionId === sessionId) yield* [...window.events];
+
+                for await (const [event] of live) {
+
+                    if (!sessionId || !('sessionId' in event) || event.sessionId === sessionId) yield event;
                 }
             } catch (error) {
 
                 if (!signal?.aborted) throw error;
+            } finally {
+
+                await live.return?.();
             }
         },
     };
