@@ -21,3 +21,54 @@ export const EvaluationResultZod = z.discriminatedUnion('passed', [
     z.object({ passed: z.literal(false), metrics: MetricsZod, failures: z.array(z.object({ objectiveId: IdentifierZod, reason: z.string().min(1) })).min(1) }),
 ]);
 export type EvaluationResult = z.infer<typeof EvaluationResultZod>;
+
+export const testUnits = {
+    sweep: 'deg',
+    cycles: 'cycles',
+    returnError: 'deg',
+    jointGap: 'mm',
+    turns: 'turns',
+    reverseTravel: 'deg',
+    travel: 'm',
+    displacement: 'm',
+    width: 'mm',
+    height: 'mm',
+    depth: 'mm',
+    partCount: 'parts',
+    speed: 'm/s',
+    angularSpeed: 'rad/s',
+    acceleration: 'm/s²',
+    maximumTilt: 'deg',
+    forwardDistance: 'm',
+    lateralDrift: 'm',
+    motorTorque: 'N·m',
+    motorWork: 'J',
+    period: 's',
+} as const;
+
+export const TestPlanZod = z
+    .strictObject({
+        seconds: z.number().min(0.1).max(30),
+        part: IdentifierZod,
+        axis: z.enum(['x', 'y', 'z']),
+        driver: IdentifierZod.nullable(),
+        checks: z
+            .array(
+                z.strictObject({
+                    metric: z.enum(Object.keys(testUnits) as (keyof typeof testUnits)[]),
+                    operator: z.enum(['atLeast', 'atMost']),
+                    target: z.number().min(-1e6).max(1e6),
+                }),
+            )
+            .max(20),
+        unsupported: z.array(z.string().trim().min(1).max(240)).max(12),
+    })
+    .superRefine(({ checks, driver, part }, ctx) => {
+
+        if (checks.some((c) => ['cycles', 'returnError', 'reverseTravel', 'turns'].includes(c.metric)) && (!driver || driver === part))
+            ctx.addIssue({ code: 'custom', message: 'Specify a separate rotary driver' });
+
+        if (checks.some((c) => c.metric === 'cycles') && !checks.some((c) => c.metric === 'sweep' && c.operator === 'atLeast' && c.target > 0))
+            ctx.addIssue({ code: 'custom', message: 'Specify minimum sweep for complete cycles' });
+    });
+export type TestPlan = z.infer<typeof TestPlanZod>;

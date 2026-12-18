@@ -80,7 +80,9 @@ export const DesignSourceZod = z.strictObject({ design: z.string().refine((text)
 export type DesignSource = z.infer<typeof DesignSourceZod>;
 
 export const DesignPreviewZod = z.object({
+    samples: z.array(z.record(IdentifierZod, TransformZod)).length(8).optional(),
     revision: z.uuid().optional(),
+    iterationId: IdentifierZod.optional(),
     joints: z.array(JointZod).optional(),
     assembly: AssemblyZod,
     parts: z.array(PartZod.omit({ colliders: true })).min(1),

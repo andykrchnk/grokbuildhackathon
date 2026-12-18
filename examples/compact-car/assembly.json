@@ -1,0 +1,127 @@
+{
+    "version": 1,
+    "name": "Motorized Vehicle",
+    "parts": [
+        {
+            "id": "chassis",
+            "name": "Chassis",
+            "geometry": "chassis",
+            "motion": "dynamic",
+            "material": { "name": "Plastic", "density": 700, "friction": 0.4 },
+            "transform": {
+                "position": { "x": 0, "y": 0, "z": 0 },
+                "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 }
+            }
+        },
+        {
+            "id": "wheel_fl",
+            "name": "Front Left Wheel",
+            "geometry": "wheel",
+            "motion": "dynamic",
+            "material": { "name": "Rubber", "density": 1100, "friction": 1.0 },
+            "transform": {
+                "position": { "x": 0.1, "y": 0.041, "z": 0.072 },
+                "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 }
+            }
+        },
+        {
+            "id": "wheel_fr",
+            "name": "Front Right Wheel",
+            "geometry": "wheel",
+            "motion": "dynamic",
+            "material": { "name": "Rubber", "density": 1100, "friction": 1.0 },
+            "transform": {
+                "position": { "x": 0.1, "y": 0.041, "z": -0.072 },
+                "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 }
+            }
+        },
+        {
+            "id": "wheel_rl",
+            "name": "Rear Left Wheel",
+            "geometry": "wheel",
+            "motion": "dynamic",
+            "material": { "name": "Rubber", "density": 1100, "friction": 1.0 },
+            "transform": {
+                "position": { "x": -0.1, "y": 0.041, "z": 0.072 },
+                "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 }
+            }
+        },
+        {
+            "id": "wheel_rr",
+            "name": "Rear Right Wheel",
+            "geometry": "wheel",
+            "motion": "dynamic",
+            "material": { "name": "Rubber", "density": 1100, "friction": 1.0 },
+            "transform": {
+                "position": { "x": -0.1, "y": 0.041, "z": -0.072 },
+                "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 }
+            }
+        }
+    ],
+    "joints": [
+        {
+            "id": "axle_fl",
+            "type": "revolute",
+            "partA": "chassis",
+            "partB": "wheel_fl",
+            "axis": { "x": 0, "y": 0, "z": 1 },
+            "frameA": {
+                "position": { "x": 0.1, "y": 0.041, "z": 0.072 },
+                "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 }
+            },
+            "frameB": {
+                "position": { "x": 0, "y": 0, "z": 0 },
+                "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 }
+            },
+            "motor": { "targetVelocity": -80, "maxTorque": 0.08 }
+        },
+        {
+            "id": "axle_fr",
+            "type": "revolute",
+            "partA": "chassis",
+            "partB": "wheel_fr",
+            "axis": { "x": 0, "y": 0, "z": 1 },
+            "frameA": {
+                "position": { "x": 0.1, "y": 0.041, "z": -0.072 },
+                "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 }
+            },
+            "frameB": {
+                "position": { "x": 0, "y": 0, "z": 0 },
+                "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 }
+            },
+            "motor": { "targetVelocity": -80, "maxTorque": 0.08 }
+        },
+        {
+            "id": "axle_rl",
+            "type": "revolute",
+            "partA": "chassis",
+            "partB": "wheel_rl",
+            "axis": { "x": 0, "y": 0, "z": 1 },
+            "frameA": {
+                "position": { "x": -0.1, "y": 0.041, "z": 0.072 },
+                "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 }
+            },
+            "frameB": {
+                "position": { "x": 0, "y": 0, "z": 0 },
+                "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 }
+            },
+            "motor": { "targetVelocity": -80, "maxTorque": 0.08 }
+        },
+        {
+            "id": "axle_rr",
+            "type": "revolute",
+            "partA": "chassis",
+            "partB": "wheel_rr",
+            "axis": { "x": 0, "y": 0, "z": 1 },
+            "frameA": {
+                "position": { "x": -0.1, "y": 0.041, "z": -0.072 },
+                "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 }
+            },
+            "frameB": {
+                "position": { "x": 0, "y": 0, "z": 0 },
+                "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 }
+            },
+            "motor": { "targetVelocity": -80, "maxTorque": 0.08 }
+        }
+    ]
+}

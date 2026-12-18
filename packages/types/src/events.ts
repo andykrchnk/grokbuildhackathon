@@ -10,6 +10,8 @@ export const AgentRequestZod = z
         sessionId: IdentifierZod,
         experimentId: IdentifierZod,
         workspace: z.string().min(1),
+        role: z.enum(['planner', 'observer', 'repair']).optional(),
+        visualReview: z.boolean().optional(),
         message: z.string().trim().min(1).optional(),
         instructions: z.string().min(1),
         commands: z.array(z.string().min(1)).min(1),
@@ -45,8 +47,9 @@ const iteration = { ...base, iterationId: IdentifierZod };
 
 export const ExperimentEventZod = z.discriminatedUnion('type', [
     ...AgentEventZod.options,
+    z.object({ ...agent, type: z.literal('agent.progress'), message: z.string(), iteration: IterationZod.optional() }),
     z.object({ ...agent, type: z.literal('agent.building') }),
-    z.object({ ...agent, type: z.literal('agent.preview'), revision: z.int().positive() }),
+    z.object({ ...agent, type: z.literal('agent.preview'), revision: z.int().positive(), requestId: z.uuid().optional() }),
     z.object({ ...agent, type: z.literal('agent.completed'), preview: z.boolean().optional() }),
     z.object({ ...agent, type: z.literal('agent.cancelled') }),
     z.object({ ...agent, type: z.literal('agent.failed'), reason: z.string() }),

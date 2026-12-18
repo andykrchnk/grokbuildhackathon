@@ -1,0 +1,292 @@
+{
+    "version": 1,
+    "name": "Electric rover",
+    "parts": [
+        {
+            "id": "chassis",
+            "name": "Chassis",
+            "geometry": "chassis",
+            "transform": {
+                "position": {
+                    "x": 0,
+                    "y": 0.151,
+                    "z": 0
+                },
+                "rotation": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0,
+                    "w": 1
+                }
+            },
+            "material": {
+                "name": "Composite",
+                "friction": 1,
+                "density": 350
+            },
+            "motion": "dynamic"
+        },
+        {
+            "id": "front-right",
+            "name": "Front right",
+            "geometry": "wheel",
+            "transform": {
+                "position": {
+                    "x": 0.21,
+                    "y": 0.101,
+                    "z": 0.19
+                },
+                "rotation": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0,
+                    "w": 1
+                }
+            },
+            "material": {
+                "name": "Rubber",
+                "friction": 1,
+                "density": 900
+            },
+            "motion": "dynamic"
+        },
+        {
+            "id": "front-left",
+            "name": "Front left",
+            "geometry": "wheel",
+            "transform": {
+                "position": {
+                    "x": 0.21,
+                    "y": 0.101,
+                    "z": -0.19
+                },
+                "rotation": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0,
+                    "w": 1
+                }
+            },
+            "material": {
+                "name": "Rubber",
+                "friction": 1,
+                "density": 900
+            },
+            "motion": "dynamic"
+        },
+        {
+            "id": "rear-right",
+            "name": "Rear right",
+            "geometry": "wheel",
+            "transform": {
+                "position": {
+                    "x": -0.21,
+                    "y": 0.101,
+                    "z": 0.19
+                },
+                "rotation": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0,
+                    "w": 1
+                }
+            },
+            "material": {
+                "name": "Rubber",
+                "friction": 1,
+                "density": 900
+            },
+            "motion": "dynamic"
+        },
+        {
+            "id": "rear-left",
+            "name": "Rear left",
+            "geometry": "wheel",
+            "transform": {
+                "position": {
+                    "x": -0.21,
+                    "y": 0.101,
+                    "z": -0.19
+                },
+                "rotation": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0,
+                    "w": 1
+                }
+            },
+            "material": {
+                "name": "Rubber",
+                "friction": 1,
+                "density": 900
+            },
+            "motion": "dynamic"
+        }
+    ],
+    "joints": [
+        {
+            "id": "front-right-axle",
+            "type": "revolute",
+            "partA": "chassis",
+            "partB": "front-right",
+            "frameA": {
+                "position": {
+                    "x": 0.21,
+                    "y": -0.05,
+                    "z": 0.19
+                },
+                "rotation": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0,
+                    "w": 1
+                }
+            },
+            "frameB": {
+                "position": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "rotation": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0,
+                    "w": 1
+                }
+            },
+            "axis": {
+                "x": 0,
+                "y": 0,
+                "z": 1
+            },
+            "motor": {
+                "maxTorque": 2,
+                "targetVelocity": -30
+            }
+        },
+        {
+            "id": "front-left-axle",
+            "type": "revolute",
+            "partA": "chassis",
+            "partB": "front-left",
+            "frameA": {
+                "position": {
+                    "x": 0.21,
+                    "y": -0.05,
+                    "z": -0.19
+                },
+                "rotation": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0,
+                    "w": 1
+                }
+            },
+            "frameB": {
+                "position": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "rotation": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0,
+                    "w": 1
+                }
+            },
+            "axis": {
+                "x": 0,
+                "y": 0,
+                "z": 1
+            },
+            "motor": {
+                "maxTorque": 2,
+                "targetVelocity": -30
+            }
+        },
+        {
+            "id": "rear-right-axle",
+            "type": "revolute",
+            "partA": "chassis",
+            "partB": "rear-right",
+            "frameA": {
+                "position": {
+                    "x": -0.21,
+                    "y": -0.05,
+                    "z": 0.19
+                },
+                "rotation": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0,
+                    "w": 1
+                }
+            },
+            "frameB": {
+                "position": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "rotation": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0,
+                    "w": 1
+                }
+            },
+            "axis": {
+                "x": 0,
+                "y": 0,
+                "z": 1
+            },
+            "motor": {
+                "maxTorque": 2,
+                "targetVelocity": -30
+            }
+        },
+        {
+            "id": "rear-left-axle",
+            "type": "revolute",
+            "partA": "chassis",
+            "partB": "rear-left",
+            "frameA": {
+                "position": {
+                    "x": -0.21,
+                    "y": -0.05,
+                    "z": -0.19
+                },
+                "rotation": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0,
+                    "w": 1
+                }
+            },
+            "frameB": {
+                "position": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "rotation": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0,
+                    "w": 1
+                }
+            },
+            "axis": {
+                "x": 0,
+                "y": 0,
+                "z": 1
+            },
+            "motor": {
+                "maxTorque": 2,
+                "targetVelocity": -30
+            }
+        }
+    ]
+}

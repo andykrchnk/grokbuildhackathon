@@ -7,7 +7,17 @@ import { tmpdir } from 'node:os';
 import { $$cad, $$cadExport, $$geometry } from '@repo/cad';
 import { $$world, $$body, $$joint } from '@repo/physics';
 import { $$evaluation, $$metrics } from '@repo/evaluation';
-import { DesignFormatError, ExperimentInputZod, ExperimentEventZod, NotImplementedError, QuaternionZod, MeshDataZod, type ExperimentEvent } from '@repo/types';
+import {
+    AssemblyDefinitionZod,
+    TestPlanZod,
+    DesignFormatError,
+    ExperimentInputZod,
+    ExperimentEventZod,
+    NotImplementedError,
+    QuaternionZod,
+    MeshDataZod,
+    type ExperimentEvent,
+} from '@repo/types';
 
 import { $$experiment, $$viewport, $$artifact, $$harness } from './index.ts';
 
@@ -168,6 +178,16 @@ test('wheel source round-trips and invalid edits preserve both files', async (t)
     const json = await readFile(new URL('../../../examples/wheel/assembly.json', import.meta.url), 'utf8');
 
     const source = $$cad.validateSource({ design, assembly: JSON.parse(json) });
+
+    for (const map of ['{ axle, wheel }', '{ axle: axle, wheel: wheel }']) {
+
+        const nested = design.replace('return { axle, wheel }', 'const body = ' + map + '; return { body }');
+
+        const normalized = $$cad.validateSource({ design: nested, assembly: source.assembly });
+
+        assert.ok(normalized.design.includes('return ' + map));
+        assert.deepEqual($$cad.validateSource(normalized), normalized);
+    }
 
     const { parts, joints } = source.assembly;
 
@@ -369,6 +389,35 @@ test('Replicad sandbox builds the reference wheel and rejects failed CAD program
         ['axle', 'wheel'],
     );
 
+    assert.deepEqual($$cad.inspectDesign(result).warnings, []);
+
+    const loose = structuredClone(result);
+
+    const pin = loose.parts[0].mesh;
+
+    const count = pin.vertices.length;
+
+    pin.vertices.push(...pin.vertices.map((v) => ({ ...v, x: v.x + 0.05 })));
+
+    for (const [a, b, c] of result.parts[0].mesh.triangles) pin.triangles.push([a + count, b + count, c + count]);
+    assert.match($$cad.inspectDesign(loose).warnings.join(' '), /axle.*disconnected/);
+
+    const displaced = structuredClone(result);
+
+    displaced.parts[0].transform.position.z += 0.05;
+    displaced.joints[0].frameA.position.z -= 0.05;
+    assert.match($$cad.inspectDesign(displaced).warnings.join(' '), /bearing.*solid pin/);
+
+    const misaligned = structuredClone(result);
+
+    misaligned.parts[0].transform.position.x += 0.003;
+    assert.match($$cad.inspectDesign(misaligned).warnings.join(' '), /anchors differ by 3.00 mm/);
+
+    const noBore = structuredClone(result);
+
+    noBore.parts[1].mesh = noBore.parts[0].mesh;
+    assert.match($$cad.inspectDesign(noBore).warnings.join(' '), /through-bore/);
+
     const wheel = result.parts[1].mesh;
 
     assert.ok(wheel.triangles.length > 100);
@@ -457,7 +506,7 @@ test('Rapier swings the CAD pendulum around a stationary pivot and resets indepe
 
     const design = await $$harness.createSandbox().compile(source);
 
-    const config = { runtime: await $$world.initialize(), design, environment: input.environment, config: { steps: 1200, timeStep: 1 / 120 } };
+    const config = { runtime: await $$world.initialize(), design, environment: input.environment, config: { steps: 1200, timeStep: 1 / 120, trackPartId: 'bob' } };
 
     const world = $$world.create(config);
 
@@ -490,6 +539,10 @@ test('Rapier swings the CAD pendulum around a stationary pivot and resets indepe
     assert.ok(frames[110].transforms.bob.position.x < -0.38);
     assert.ok(crossings.length >= 5);
 
+    const period = $$metrics.calculate({ config: config.config, frames }).find((m) => m.metric === 'period');
+
+    assert.ok(period && Math.abs(period.value - 1.825) < 0.02);
+
     const smallAnglePeriod = 2 * Math.PI * Math.sqrt(0.8 / 9.81);
 
     assert.ok(Math.abs((crossings[1] - crossings[0]) / 120 - smallAnglePeriod) < 0.06);
@@ -498,4 +551,380 @@ test('Rapier swings the CAD pendulum around a stationary pivot and resets indepe
     assert.deepEqual($$world.step(world), frames[1]);
     $$world.dispose(world);
     assert.throws(() => $$world.step(world), /disposed/);
+});
+
+function vehiclePlan(requirements: string) {
+
+    return $$harness.plan({ task: { requirements }, environment: input.environment, objectives: [] });
+}
+
+test('vehicle tests require a deadline and measure displacement and transient tilt and drift', () => {
+
+    assert.deepEqual(vehiclePlan('Design a car that travels 5 metres').objectives, []);
+
+    const plan = vehiclePlan('Build a rover that travels five metres in three seconds with drift under 0.5 m');
+
+    assert.equal(plan.task.simulation?.steps, 360);
+    assert.deepEqual(
+        plan.objectives.map((o) => o.target),
+        [5, 30, 0.5],
+    );
+    assert.equal($$harness.plan(plan), plan);
+
+    const frames = [10, 13, 15].map((x, step) => ({
+        step,
+        measurements: [],
+        transforms: { chassis: { position: { x, y: 0, z: step === 1 ? 1 : 0 }, rotation: { x: 0, y: 0, z: step === 1 ? 1 : 0, w: step === 1 ? 0 : 1 } } },
+    }));
+
+    const result = { config: { timeStep: 1, steps: 2, trackPartId: 'chassis' }, frames };
+
+    const evaluation = $$evaluation.evaluate(result, plan.objectives);
+
+    assert.ok(!evaluation.passed);
+    assert.deepEqual(
+        evaluation.failures.map((f) => f.objectiveId),
+        ['upright', 'drift'],
+    );
+    assert.equal($$evaluation.evaluate(result, [{ ...plan.objectives[0], unit: 'cm' }]).passed, false);
+    assert.throws(() => $$metrics.calculate({ ...result, frames: frames.slice(1) }), /Incomplete/);
+});
+
+test('vehicle optimization retains the better source and replays each measured attempt', { skip: process.env.CAD_INTEGRATION !== '1', timeout: 45000 }, async (t) => {
+
+    const root = await mkdtemp(join(tmpdir(), 'vehicle-'));
+
+    t.after(() => rm(root, { recursive: true, force: true }));
+
+    const target = { root, experimentId: 'vehicle', runtime: null };
+
+    const example = new URL('../../../examples/vehicle/', import.meta.url);
+
+    const design = await readFile(new URL('design.ts', example), 'utf8');
+
+    const assembly = AssemblyDefinitionZod.parse(JSON.parse(await readFile(new URL('assembly.json', example), 'utf8')));
+
+    await $$experiment.create(target, vehiclePlan('Drive a car 5 m in 3 s'));
+
+    let firstSource = '';
+
+    await $$harness.optimize(target, {
+        signal: new AbortController().signal,
+        compile: $$harness.createSandbox().compile,
+        preview: () => {},
+        progress: () => {},
+        async edit(path, feedback, history) {
+
+            if (history.length) assert.match(feedback, /forwardDistance measured/);
+
+            if (history.length === 2) assert.equal(await readFile(join(path, 'assembly.json'), 'utf8'), firstSource);
+
+            for (const joint of assembly.joints) if (joint.type === 'revolute' && joint.motor) joint.motor.targetVelocity = [-8, -4, -30][history.length];
+
+            if (!history.length) firstSource = JSON.stringify(assembly);
+            await writeFile(join(path, 'design.ts'), design);
+            await writeFile(join(path, 'assembly.json'), JSON.stringify(assembly));
+        },
+    });
+
+    const attempts = await $$experiment.getIterations(target);
+
+    assert.deepEqual(
+        attempts.map((a) => a.evaluation.passed),
+        [false, false, true],
+    );
+    assert.equal((await $$experiment.preview(target)).iterationId, attempts[2].id);
+    assert.equal((await $$experiment.preview(target, attempts[0].id)).iterationId, attempts[0].id);
+
+    for (const { id, evaluation } of attempts) {
+
+        assert.deepEqual(await $$harness.evaluate(target, id), evaluation);
+        assert.ok(evaluation.metrics.some((m) => m.metric === 'motorTorque' && m.value > 0 && m.value <= 2.00001));
+        assert.ok(evaluation.metrics.some((m) => m.metric === 'motorWork' && m.value > 0));
+    }
+});
+
+test('compact car stays on course across output rates and finer solver steps', { skip: process.env.CAD_INTEGRATION !== '1', timeout: 30000 }, async () => {
+
+    const example = new URL('../../../examples/compact-car/', import.meta.url);
+
+    const design = await $$harness.createSandbox().compile(
+        $$cad.validateSource({
+            design: await readFile(new URL('design.ts', example), 'utf8'),
+            assembly: JSON.parse(await readFile(new URL('assembly.json', example), 'utf8')),
+        }),
+    );
+
+    const runtime = await $$world.initialize();
+
+    const { environment, objectives } = vehiclePlan('Drive a car 5 m in 3 s with drift under 0.5 m');
+
+    const distances: number[] = [];
+
+    const drifts: number[] = [];
+
+    for (const hz of [30, 60, 120, 240, 480, 500, 600, 960]) {
+
+        const config = { steps: 3 * hz, timeStep: 1 / hz, trackPartId: 'chassis' };
+
+        const world = $$world.create({ design, environment, runtime, config });
+
+        try {
+
+            const result = $$world.simulate(world);
+
+            const evaluation = $$evaluation.evaluate(result, objectives);
+
+            assert.equal(result.frames.length, config.steps + 1);
+            assert.ok(evaluation.passed, hz + ' Hz: ' + JSON.stringify(evaluation));
+            function value(name: string) {
+
+                const metric = evaluation.metrics.find((m) => m.metric === name);
+
+                assert.ok(metric);
+
+                return metric.value;
+            }
+
+            distances.push(value('forwardDistance'));
+            drifts.push(value('lateralDrift'));
+            assert.ok(value('maximumTilt') < 2);
+            assert.ok(value('motorTorque') <= 0.080001);
+            assert.ok(value('forwardDistance') <= 3 * 80 * 0.04);
+        } finally {
+
+            $$world.dispose(world);
+        }
+    }
+
+    assert.ok(Math.max(...distances) - Math.min(...distances) < 0.1);
+    assert.ok(Math.max(...drifts) < 0.15);
+    assert.ok(Math.max(...drifts) - Math.min(...drifts) < 0.08);
+});
+
+test(
+    'agent repairs floating hardware in the draft before publication and preserves the last good assembly on exhaustion',
+    { skip: process.env.CAD_INTEGRATION !== '1', timeout: 20000 },
+    async (t) => {
+
+        const root = await mkdtemp(join(tmpdir(), 'repair-'));
+
+        t.after(() => rm(root, { recursive: true, force: true }));
+
+        const target = { root, experimentId: 'wheel', runtime: null };
+
+        await $$experiment.create(target, input);
+
+        const design = await readFile(new URL('../../../examples/wheel/design.ts', import.meta.url), 'utf8');
+
+        const assembly = await readFile(new URL('../../../examples/wheel/assembly.json', import.meta.url), 'utf8');
+
+        const floating = design.replace('[0, 0, -20]', '[0, 0, 30]');
+
+        assert.notEqual(floating, design);
+
+        const progress: string[] = [];
+
+        const options = {
+            compile: $$harness.createSandbox().compile,
+            signal: new AbortController().signal,
+            preview: () => {},
+            progress: (msg: string) => progress.push(msg),
+            async edit(path: string, feedback: string) {
+
+                if (feedback) {
+
+                    assert.match(feedback, /bearing.*solid pin/);
+                    assert.equal(await readFile(join(path, 'design.ts'), 'utf8'), floating);
+                    await assert.rejects($$experiment.preview(target), { code: 'ENOENT' });
+                }
+
+                await writeFile(join(path, 'design.ts'), feedback ? design : floating);
+                await writeFile(join(path, 'assembly.json'), assembly);
+            },
+        };
+
+        assert.equal(await $$harness.design(target, options), true);
+        assert.equal(progress.length, 1);
+
+        const published = await $$experiment.preview(target);
+
+        let attempts = 0;
+
+        await assert.rejects(
+            $$harness.design(target, {
+                ...options,
+                async edit(path) {
+
+                    attempts++;
+                    await writeFile(join(path, 'design.ts'), floating + '\n// attempt ' + attempts);
+                },
+            }),
+            /bearing.*solid pin/,
+        );
+        assert.equal(attempts, 3);
+        assert.deepEqual(await $$experiment.preview(target), published);
+        assert.equal((await $$experiment.readSource(target)).design, design);
+    },
+);
+
+test('generated tests reject unknown measurements, arbitrary code and incomplete rotary criteria', () => {
+
+    const plan = { seconds: 10, part: 'output', driver: null, axis: 'z', unsupported: [], checks: [{ metric: 'travel', operator: 'atLeast', target: 2 }] };
+
+    assert.ok(TestPlanZod.safeParse(plan).success);
+
+    for (const invalid of [
+        { seconds: 3000 },
+        { script: 'return true' },
+        { checks: [{ metric: 'madeUp', operator: 'atMost', target: 0 }] },
+        { checks: [{ metric: 'cycles', operator: 'atLeast', target: 2 }] },
+    ]) {
+
+        assert.equal(TestPlanZod.safeParse({ ...plan, ...invalid }).success, false);
+    }
+});
+
+test('loaded four-bar wiper completes three sweeps while its physical hinges stay aligned', { skip: process.env.CAD_INTEGRATION !== '1', timeout: 30000 }, async (t) => {
+
+    const example = new URL('../../../examples/wiper/', import.meta.url);
+
+    const design = await $$harness.createSandbox().compile(
+        $$cad.validateSource({
+            design: await readFile(new URL('design.ts', example), 'utf8'),
+            assembly: JSON.parse(await readFile(new URL('assembly.json', example), 'utf8')),
+        }),
+    );
+
+    assert.deepEqual($$cad.inspectDesign(design).warnings, []);
+
+    const runtime = await $$world.initialize();
+
+    for (const hz of [60, 120]) {
+
+        const world = $$world.create({ runtime, design, environment: input.environment, config: { steps: 4.8 * hz, timeStep: 1 / hz } });
+
+        t.after(() => $$world.dispose(world));
+
+        const simulation = $$world.simulate(world);
+
+        const { frames } = simulation;
+
+        const plan = TestPlanZod.parse({
+            seconds: 4.8,
+            part: 'rocker',
+            driver: 'crank',
+            axis: 'z',
+            unsupported: [],
+            checks: [
+                { metric: 'sweep', operator: 'atLeast', target: 70 },
+                { metric: 'cycles', operator: 'atLeast', target: 3 },
+                { metric: 'returnError', operator: 'atMost', target: 3 },
+                { metric: 'jointGap', operator: 'atMost', target: 0.5 },
+                { metric: 'reverseTravel', operator: 'atMost', target: 1 },
+            ],
+        });
+
+        const measured = $$metrics.measure(design, simulation, plan);
+
+        for (const check of plan.checks) {
+
+            const metric = measured.find((m) => m.metric === check.metric);
+
+            assert.ok(metric, check.metric);
+            assert.ok(check.operator === 'atLeast' ? metric.value >= check.target : metric.value <= check.target, JSON.stringify(metric));
+        }
+
+        const stuck = { ...simulation, frames: frames.map((frame) => ({ ...frame, transforms: { ...frame.transforms, rocker: frames[0].transforms.rocker } })) };
+
+        const failed = $$metrics.measure(design, stuck, plan);
+
+        assert.equal(failed.find((m) => m.metric === 'cycles')?.value, 0);
+        assert.ok(failed.some((m) => m.metric === 'jointGap' && m.value > 0.5));
+
+        let previous = 0;
+
+        let angle = 0;
+
+        let turns = 0;
+
+        let min = 0;
+
+        let max = 0;
+
+        for (const { transforms, measurements } of frames) {
+
+            const { crank, rocker } = transforms;
+
+            const phase = 2 * Math.atan2(crank.rotation.z, crank.rotation.w);
+
+            angle += Math.atan2(Math.sin(phase - previous), Math.cos(phase - previous));
+            previous = phase;
+
+            const sweep = (2 * Math.atan2(rocker.rotation.z, rocker.rotation.w) * 180) / Math.PI;
+
+            min = Math.min(min, sweep);
+            max = Math.max(max, sweep);
+
+            if (angle >= 2 * Math.PI * (turns + 1)) {
+
+                assert.ok(max - min >= 70);
+                assert.ok(Math.abs(sweep) <= 3);
+                turns++;
+                min = max = sweep;
+            }
+
+            assert.ok(measurements.some((m) => m.metric === 'motorTorque' && m.value <= 0.300001));
+
+            for (const joint of design.joints) {
+
+                const [a, b] = [joint.partA, joint.partB].map((id, i) => {
+
+                    const { position, rotation: q } = transforms[id];
+
+                    const { x, y, z } = (i ? joint.frameB : joint.frameA).position;
+
+                    return {
+                        x: position.x + (1 - 2 * (q.y * q.y + q.z * q.z)) * x + 2 * (q.x * q.y - q.w * q.z) * y + 2 * (q.x * q.z + q.w * q.y) * z,
+                        y: position.y + 2 * (q.x * q.y + q.w * q.z) * x + (1 - 2 * (q.x * q.x + q.z * q.z)) * y + 2 * (q.y * q.z - q.w * q.x) * z,
+                        z: position.z + 2 * (q.x * q.z - q.w * q.y) * x + 2 * (q.y * q.z + q.w * q.x) * y + (1 - 2 * (q.x * q.x + q.y * q.y)) * z,
+                    };
+                });
+
+                assert.ok(Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z) <= 0.0005, joint.id);
+            }
+        }
+
+        assert.ok(turns >= 3);
+    }
+});
+
+test('replays identify interfering parts without leaking contacts across worlds', async (t) => {
+
+    const runtime = await $$world.initialize();
+
+    const origin = { x: 0, y: 0, z: 0 };
+
+    const components = ['plate', 'slider'].map((id) => ({ id, name: id, material: 'Steel' }));
+
+    for (const distance of [0.95, 2]) {
+
+        const design: import('@repo/types').CompiledDesign = {
+            assembly: { name: 'Contact', groups: [{ name: 'Parts', components }] },
+            joints: [],
+            parts: components.map((component, index) => ({
+                ...component,
+                motion: index ? 'dynamic' : 'fixed',
+                transform: { position: { ...origin, x: index * distance }, rotation: { ...origin, w: 1 } },
+                material: { name: 'Steel', density: 7800, friction: 0.3 },
+                mesh: { vertices: [origin, { ...origin, x: 1 }, { ...origin, y: 1 }], triangles: [[0, 1, 2]] },
+                colliders: [{ type: 'box', size: { x: 1, y: 1, z: 1 } }],
+            })),
+        };
+
+        const world = $$world.create({ runtime, design, environment: input.environment, config: { steps: 2, timeStep: 1 / 120 } });
+
+        t.after(() => $$world.dispose(world));
+        assert.deepEqual($$world.simulate(world).contactPairs, distance < 1 ? [['plate', 'slider']] : []);
+    }
 });
