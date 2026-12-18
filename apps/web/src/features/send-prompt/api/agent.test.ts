@@ -1,7 +1,24 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 
-import { stream } from './agent.ts';
+import { createExperiment, stream } from './agent.ts';
+
+test('a blank workspace starts with the first prompt and no preset performance targets', async (t) => {
+
+    const requirements = 'Build a rowing machine';
+
+    const input = { task: { requirements }, environment: { gravity: { x: 0, y: -9.81, z: 0 }, objects: [] }, objectives: [] };
+
+    t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+
+        assert.equal(url, '/trpc/experiment.create');
+        assert.deepEqual(JSON.parse(String(init.body)), input);
+
+        return Response.json({ result: { data: { id: 'rower', ...input } } });
+    });
+
+    assert.equal(await createExperiment(requirements), 'rower');
+});
 
 function openStream(t: TestContext) {
 

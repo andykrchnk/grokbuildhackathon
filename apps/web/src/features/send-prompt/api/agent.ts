@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-import { ExperimentEventZod, ExperimentZod, IdentifierZod, type ExperimentEvent, type ExperimentInput } from '@repo/types';
+import { DesignPreviewZod, ExperimentEventZod, ExperimentZod, IdentifierZod, type ExperimentEvent, type ExperimentInput } from '@repo/types';
 import type { AppRouter } from '@/shared/api/router';
 
 export class ChatError extends Error {}
@@ -27,7 +27,37 @@ async function post(path: string, input: unknown) {
     return z.object({ result: z.object({ data: z.unknown().optional() }) }).parse(await response.json()).result.data;
 }
 
-export async function createExperiment(input: ExperimentInput) {
+export async function loadPreview(experimentId: string) {
+
+    const response = await fetch('/trpc/experiment.preview?input=' + encodeURIComponent(JSON.stringify({ experimentId })), {
+        cache: 'no-store',
+        signal: AbortSignal.timeout(20000),
+    });
+
+    if (!response.ok) throw new ChatError('Could not load the new model.');
+
+    return z.object({ result: z.object({ data: DesignPreviewZod }) }).parse(await response.json()).result.data;
+}
+
+export async function loadDraft(input: Parameters<Api['agent']['preview']>[0], signal: AbortSignal) {
+
+    const response = await fetch('/trpc/agent.preview?input=' + encodeURIComponent(JSON.stringify(input)), {
+        cache: 'no-store',
+        signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]),
+    });
+
+    if (!response.ok) throw new ChatError('Draft unavailable');
+
+    return z.object({ result: z.object({ data: DesignPreviewZod.nullable() }) }).parse(await response.json()).result.data;
+}
+
+export async function createExperiment(requirements: string) {
+
+    const input: ExperimentInput = {
+        task: { requirements },
+        environment: { gravity: { x: 0, y: -9.81, z: 0 }, objects: [] },
+        objectives: [],
+    };
 
     return ExperimentZod.parse(await post('experiment.create', input)).id;
 }
@@ -98,7 +128,7 @@ export async function stream(input: SendInput, onStart: (session: Session) => vo
         async () => {
 
             clearTimeout(deadline);
-            deadline = setTimeout(disconnect, 330000);
+            deadline = setTimeout(disconnect, 390000);
 
             try {
 

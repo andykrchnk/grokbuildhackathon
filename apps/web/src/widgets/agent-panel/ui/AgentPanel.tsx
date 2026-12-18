@@ -1,8 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 
-import { stopPrompt, useSendPrompt, useConversation } from '@/features/send-prompt';
-import { driveExperiment, driveSummary } from '@/entities/assembly';
-import { iterations, duration, useSimulation } from '@/entities/simulation';
+import { stopPrompt, useRestorePreview, useSendPrompt, useConversation } from '@/features/send-prompt';
+import { useAssembly } from '@/entities/assembly';
 import { fluidIcons } from '@/shared/lib/icons-fluid';
 import { Tool } from '@/shared/components/tool';
 import { Textarea } from '@/shared/ui/textarea';
@@ -15,11 +14,13 @@ export function AgentPanel() {
 
     const [value, setValue] = useState('');
 
+    useRestorePreview();
+
+    const model = useAssembly((state) => state.model);
+
     const sendPrompt = useSendPrompt();
 
     const { messages, busy, status, session } = useConversation();
-
-    const current = useSimulation((state) => iterations[state.iteration]);
 
     const log = useRef<HTMLDivElement>(null);
 
@@ -33,7 +34,7 @@ export function AgentPanel() {
 
         if (!value.trim() || busy) return;
         follow.current = true;
-        sendPrompt({ text: value.trim(), preview: current.name + '. ' + current.summary });
+        sendPrompt(value.trim());
         setValue('');
     }
 
@@ -48,15 +49,12 @@ export function AgentPanel() {
                 }}
                 className="flex-1 overflow-auto [scrollbar-gutter:stable] px-4 pb-4 space-y-5 leading-relaxed"
             >
-                <p className="bg-hover rounded-2xl px-3 py-2 ml-6">{driveExperiment.task.requirements}</p>
-                <div className="space-y-2">
-                    <p className="text-caption text-muted-foreground">Motion study complete · {duration} s preview</p>
-                    <p>{driveSummary}</p>
-                </div>
-                <div className="space-y-1">
-                    <h3>{current.name}</h3>
-                    <p className="text-muted-foreground">{current.summary}</p>
-                </div>
+                {model && !messages.length && (
+                    <div className="space-y-1">
+                        <h3>{model.assembly.name}</h3>
+                        <p className="text-muted-foreground">{model.parts.map((part) => part.name).join(' · ')}</p>
+                    </div>
+                )}
                 <div aria-live="polite" aria-busy={busy} className="space-y-4">
                     {messages.map(({ role, text }, i) => (
                         <p key={i} className={'whitespace-pre-wrap wrap-anywhere ' + (role === 'user' ? 'bg-hover px-3 py-2 rounded-2xl ml-6' : '')}>
@@ -76,7 +74,7 @@ export function AgentPanel() {
             >
                 <Textarea
                     aria-label="Prompt"
-                    placeholder="Message the agent…"
+                    placeholder={model || messages.length ? 'Message the agent…' : 'Describe what you want to build…'}
                     value={value}
                     onChange={(event) => setValue(event.target.value)}
                     onKeyDown={(event) => {

@@ -1,16 +1,15 @@
 import { useRef, useState } from 'react';
-import { Box, Cog, Eye, EyeOff, Cylinder } from 'lucide-react';
+import { Box, Eye, EyeOff } from 'lucide-react';
 
-import { drive, parts, useAssembly } from '@/entities/assembly';
+import { useAssembly } from '@/entities/assembly';
 import { focusCamera } from '@/features/control-camera';
 import { Tool } from '@/shared/components/tool';
 import { FluidHoverHighlight } from '@/shared/components/fluid-hover-highlight';
 import { useFluidHover } from '@/shared/hooks/use-fluid-hover';
 import { fluidIcons } from '@/shared/lib/icons-fluid';
+import type { Assembly } from '@repo/types';
 
-const icons = [Cog, Cylinder, Box];
-
-function Branch({ group, index }: { group: (typeof drive.groups)[number]; index: number }) {
+function Branch({ group }: { group: Assembly['groups'][number] }) {
 
     const [open, setOpen] = useState(true);
 
@@ -21,8 +20,6 @@ function Branch({ group, index }: { group: (typeof drive.groups)[number]; index:
     const hover = useFluidHover(ref, { gapClick: false });
 
     const Chevron = fluidIcons[open ? 'chevron-down' : 'chevron-right'];
-
-    const Icon = icons[index];
 
     return (
         <div>
@@ -50,12 +47,12 @@ function Branch({ group, index }: { group: (typeof drive.groups)[number]; index:
                             >
                                 <button
                                     aria-pressed={selected === id}
-                                    className="flex pl-2 h-8 gap-2 flex-1 items-center text-left"
+                                    className="min-w-0 flex pl-2 h-8 gap-2 flex-1 items-center text-left"
                                     onClick={() => select(id)}
                                     onDoubleClick={() => focusCamera(id)}
                                 >
-                                    <Icon size={15} className="text-muted-foreground shrink-0" />
-                                    {name}
+                                    <Box size={15} className="text-muted-foreground shrink-0" />
+                                    <span className="truncate">{name}</span>
                                 </button>
                                 <Tool
                                     className={isHidden ? '' : 'pointer-fine:opacity-0 group-hover/part:opacity-100 focus-visible:opacity-100 group-focus-within/part:opacity-100'}
@@ -78,16 +75,25 @@ export function AssemblyTree() {
 
     const selected = useAssembly((state) => state.selected);
 
+    const model = useAssembly((state) => state.model);
+
+    const groups = model?.assembly.groups ?? [];
+
+    const parts = groups.flatMap((group) => group.components);
+
     const part = parts.find((item) => item.id === selected);
 
     return (
         <aside className="h-full border-r shrink-0 flex flex-col">
             <h2 className="h-11 shrink-0 flex items-center px-4">
-                Assembly <span className="ml-auto text-muted-foreground text-caption">{parts.length} parts</span>
+                Assembly{' '}
+                <span className="ml-auto text-muted-foreground text-caption">
+                    {parts.length} {parts.length === 1 ? 'part' : 'parts'}
+                </span>
             </h2>
             <div className="px-3 pb-3 overflow-auto flex-1 [scrollbar-gutter:stable]">
-                {drive.groups.map((group, index) => (
-                    <Branch key={group.name} group={group} index={index} />
+                {groups.map((group) => (
+                    <Branch key={group.name} group={group} />
                 ))}
             </div>
             {part && (
