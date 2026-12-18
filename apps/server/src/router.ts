@@ -14,6 +14,7 @@ import {
     type SendMessageResult,
 } from '@repo/types';
 
+import { needsTerrain } from './terrain.ts';
 import { $$chat } from './chat.ts';
 import { $$designs, requireDb } from './designs.ts';
 
@@ -71,7 +72,11 @@ export const appRouter = t.router({
         history: procedure.input(DesignIdInputZod).query(({ ctx, input }) => $$chat.history({ ctx, designId: input.designId })),
     },
     experiment: {
-        create: procedure.input(ExperimentInputZod).mutation(({ ctx, input }) => $$experiment.create({ ...ctx.store, experimentId: crypto.randomUUID() }, $$harness.plan(input))),
+        create: procedure
+            .input(ExperimentInputZod)
+            .mutation(({ ctx, input }) =>
+                $$experiment.create({ ...ctx.store, experimentId: crypto.randomUUID() }, needsTerrain(input.task.requirements) ? input : $$harness.plan(input)),
+            ),
         get: procedure.input(experiment).query(({ ctx, input }) => $$experiment.get({ ...ctx.store, ...input })),
         list: procedure.query(({ ctx }) => $$experiment.list(ctx.store)),
         preview: procedure

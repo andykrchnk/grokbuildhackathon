@@ -10,6 +10,8 @@ import { SketchPartZod, type SketchPart, TestPlanZod, DesignFormatError, type De
 import { $$agent, type AgentProvider } from '@repo/agent';
 import { $$harness, $$experiment, sketchInstructions, designInstructions, planningInstructions, reviewInstructions, type DesignSandbox, type ExperimentStore } from '@repo/harness';
 
+import { needsTerrain, terrainInstructions, terrainPlan } from './terrain.ts';
+
 interface GenerationOptions {
     visualReview?: boolean;
     autoEvaluate?: boolean;
@@ -473,6 +475,36 @@ export function createSessions(store: ExperimentStore, provider: AgentProvider, 
 
                     if (!controller.signal.aborted && !sketchController.signal.aborted) console.warn('Quick sketch unavailable. Continuing with the designer.');
                 });
+            }
+
+            if (
+                autoEvaluate &&
+                !task.simulation &&
+                !experiment.tests &&
+                !experiment.objectives.length &&
+                !experiment.environment.objects.length &&
+                !previousIterations.length &&
+                needsTerrain(task.requirements)
+            ) {
+
+                progress('Generating terrain…');
+
+                const response = await inspect('planner', terrainInstructions);
+
+                let planned;
+
+                try {
+
+                    planned = terrainPlan(experiment, response);
+                } catch {
+
+                    throw new DesignFormatError('Could not generate a valid course. Specify travel distance, deadline and slopes up to 40 degrees.');
+                }
+
+                controller.signal.throwIfAborted();
+                await $$experiment.freezeTerrain(target, planned);
+                experiment = await $$experiment.get(target);
+                task = experiment.task;
             }
 
             if (autoEvaluate && !task.simulation && !experiment.tests && !experiment.objectives.length && !previousIterations.length) {

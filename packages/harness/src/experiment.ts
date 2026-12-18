@@ -88,18 +88,28 @@ async function create(workspace: Workspace, input: ExperimentInput): Promise<Exp
 
 async function freeze(workspace: Workspace, tests: TestPlan) {
 
+    await freezeFile(workspace, 'tests.json', TestPlanZod.parse(tests));
+}
+
+async function freezeTerrain(workspace: Workspace, input: ExperimentInput) {
+
+    await freezeFile(workspace, 'terrain.json', ExperimentZod.parse({ ...input, id: workspace.experimentId }));
+}
+
+async function freezeFile(workspace: Workspace, file: string, value: unknown) {
+
     const dir = directory(workspace);
 
     await ensureDirectory(dir);
 
     const stage = join(dir, '.tests-' + crypto.randomUUID());
 
-    await writeFile(stage, JSON.stringify(TestPlanZod.parse(tests), null, 2), { flag: 'wx', mode: 0o444 });
+    await writeFile(stage, JSON.stringify(value, null, 2), { flag: 'wx', mode: 0o444 });
 
     try {
 
         // Atomic and exclusive even if two planners finish together.
-        await link(stage, join(dir, 'tests.json'));
+        await link(stage, join(dir, file));
     } finally {
 
         await rm(stage, { force: true });
@@ -111,6 +121,8 @@ async function get(workspace: Workspace): Promise<Experiment> {
     const dir = directory(workspace);
 
     await ensureDirectory(dir);
+
+    if ((await readdir(dir)).includes('terrain.json')) return ExperimentZod.parse(await readJson(join(dir, 'terrain.json')));
 
     const experiment = ExperimentZod.parse({
         id: workspace.experimentId,
@@ -539,4 +551,4 @@ async function edit(
     }
 }
 
-export const $$experiment = { sketches, freeze, edit, create, get, list, preview, replay, readSource, getIterations, saveIteration } as const;
+export const $$experiment = { sketches, freezeTerrain, freeze, edit, create, get, list, preview, replay, readSource, getIterations, saveIteration } as const;

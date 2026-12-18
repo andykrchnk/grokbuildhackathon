@@ -130,7 +130,8 @@ async function runIteration(context: HarnessContext, config: SimulationConfig, i
 
     const ramp = !tests && settings.trackPartId === 'chassis' && objectives.some((o) => o.metric === 'platformTravel');
 
-    if (!tests && settings.trackPartId === 'chassis') validateVehicle(design, { ramp });
+    if (!tests && settings.trackPartId === 'chassis')
+        validateVehicle(design, { ramp, width: environment.objects[0]?.shape.type === 'box' ? environment.objects[0].shape.size.z : 3 });
 
     const id = crypto.randomUUID();
 
@@ -142,7 +143,7 @@ async function runIteration(context: HarnessContext, config: SimulationConfig, i
 
     const simulation = await runPhysics(context, design, environment, settings, onFrame);
 
-    if (ramp) simulation.frames[simulation.frames.length - 1].measurements.push({ metric: 'platformTravel', value: platformTravel(simulation), unit: 'm' });
+    if (ramp) simulation.frames[simulation.frames.length - 1].measurements.push({ metric: 'platformTravel', value: platformTravel(simulation, environment.objects), unit: 'm' });
 
     if (tests) simulation.frames[simulation.frames.length - 1].measurements.push(...$$metrics.measure(design, simulation, tests));
     context.emit?.({ ...event(), type: 'simulation.completed', frameCount: simulation.frames.length });
@@ -232,7 +233,7 @@ async function design(context: HarnessContext, options: Optimization) {
 
 async function optimize(context: HarnessContext, options: Optimization) {
 
-    const { task, objectives, tests } = await $$experiment.get(context);
+    const { task, objectives, tests, environment } = await $$experiment.get(context);
 
     const config = task.simulation;
 
@@ -290,7 +291,9 @@ async function optimize(context: HarnessContext, options: Optimization) {
     if (objectives.some((o) => o.metric === 'platformTravel')) {
 
         brief.instructions +=
-            ' Start the chassis at X=Z=0. Track width 3 m. A 15 degree incline from X=1 to X=3 m leads to the elevated platform. Drive up the ramp and finish on the platform with the chassis at least 0.3 m past its edge. Aim for 100 mm radius wheels with four powered joints and enough torque for the climb. Avoid excessive speed at the crest.';
+            ' Start the chassis at X=Z=0. Frozen course boxes in metres, quaternion rotations: ' +
+            JSON.stringify(environment.objects) +
+            '. Drive up the ramp and finish on the platform with the chassis at least 0.3 m past its edge. Aim for 100 mm radius wheels with four powered joints and enough torque for the climb. Avoid excessive speed at the crest.';
     }
 
     options.progress('Frozen checks · ' + brief.summary);

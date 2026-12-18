@@ -12,6 +12,7 @@ import {
     type SendMessageResult,
 } from '@repo/types';
 
+import { needsTerrain } from './terrain.ts';
 import { composePrompt, createRunState, decideSend, isFinished, isInterrupted, reduceRunEvent } from './chat-run.ts';
 import { $$designs, requireDb } from './designs.ts';
 import { $$messages, type MessageDocument } from './messages.ts';
@@ -59,7 +60,7 @@ async function createLinkedExperiment({ ctx, db, designId, input }: { ctx: Serve
 
     try {
 
-        return await $$experiment.create({ ...ctx.store, experimentId }, $$harness.plan(input));
+        return await $$experiment.create({ ...ctx.store, experimentId }, needsTerrain(input.task.requirements) ? input : $$harness.plan(input));
     } catch (error) {
 
         await $$designs.releaseExperiment({ db, designId, experimentId }).catch(() => undefined);
