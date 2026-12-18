@@ -1,0 +1,138 @@
+{
+    "task": {
+        "simulation": {
+            "timeStep": 0.008333333333333333,
+            "steps": 1200,
+            "trackPartId": "chassis"
+        },
+        "requirements": "Design a four-wheel electric rover that travels 5 metres within 10 seconds, climbs a 15-degree ramp and reaches the elevated platform without tipping over."
+    },
+    "environment": {
+        "gravity": {
+            "x": 0,
+            "y": -9.81,
+            "z": 0
+        },
+        "objects": [
+            {
+                "id": "ground",
+                "transform": {
+                    "position": {
+                        "x": -0.5,
+                        "y": -0.1,
+                        "z": 0
+                    },
+                    "rotation": {
+                        "x": 0,
+                        "y": 0,
+                        "z": 0,
+                        "w": 1
+                    }
+                },
+                "shape": {
+                    "type": "box",
+                    "size": {
+                        "x": 3,
+                        "y": 0.2,
+                        "z": 4
+                    }
+                }
+            },
+            {
+                "id": "ramp",
+                "transform": {
+                    "position": {
+                        "x": 1.775881904510252,
+                        "y": 0.10436931169443518,
+                        "z": 0
+                    },
+                    "rotation": {
+                        "x": 0,
+                        "y": 0,
+                        "z": 0.13052619222005157,
+                        "w": 0.9914448613738104
+                    }
+                },
+                "shape": {
+                    "type": "box",
+                    "size": {
+                        "x": 1.5529142706151244,
+                        "y": 0.2,
+                        "z": 4
+                    }
+                }
+            },
+            {
+                "id": "section-1",
+                "transform": {
+                    "position": {
+                        "x": 3.125881904510252,
+                        "y": 0.4661007214764508,
+                        "z": 0
+                    },
+                    "rotation": {
+                        "x": 0,
+                        "y": 0,
+                        "z": 0.13052619222005157,
+                        "w": 0.9914448613738104
+                    }
+                },
+                "shape": {
+                    "type": "box",
+                    "size": {
+                        "x": 1.2423314164920998,
+                        "y": 0.2,
+                        "z": 4
+                    }
+                }
+            },
+            {
+                "id": "platform",
+                "transform": {
+                    "position": {
+                        "x": 18.35,
+                        "y": 0.6234628195640313,
+                        "z": 0
+                    },
+                    "rotation": {
+                        "x": 0,
+                        "y": 0,
+                        "z": 0,
+                        "w": 1
+                    }
+                },
+                "shape": {
+                    "type": "box",
+                    "size": {
+                        "x": 29.3,
+                        "y": 0.2,
+                        "z": 4
+                    }
+                }
+            }
+        ]
+    },
+    "objectives": [
+        {
+            "id": "distance",
+            "metric": "forwardDistance",
+            "operator": "atLeast",
+            "target": 5,
+            "unit": "m"
+        },
+        {
+            "id": "upright",
+            "metric": "maximumTilt",
+            "operator": "atMost",
+            "target": 30,
+            "unit": "deg"
+        },
+        {
+            "id": "platform",
+            "metric": "platformTravel",
+            "operator": "atLeast",
+            "target": 0.3,
+            "unit": "m"
+        }
+    ]
+}

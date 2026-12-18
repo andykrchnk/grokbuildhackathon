@@ -1,0 +1,15 @@
+{
+    "passed": true,
+    "metrics": [
+        { "metric": "lateralDrift", "value": 0.010358238592743874, "unit": "m" },
+        { "metric": "forwardDistance", "value": 8.533711433410645, "unit": "m" },
+        { "metric": "maximumTilt", "value": 15.00343800735661, "unit": "deg" },
+        { "metric": "motorTorque", "value": 6, "unit": "N·m" },
+        { "metric": "motorWork", "value": 296.39722381024103, "unit": "J" },
+        { "metric": "contacts", "value": 6, "unit": "1" },
+        { "metric": "speed", "value": 0.8981525204928057, "unit": "m/s" },
+        { "metric": "acceleration", "value": 10.11220430659622, "unit": "m/s²" },
+        { "metric": "angularSpeed", "value": 0.5278263630356629, "unit": "rad/s" },
+        { "metric": "platformTravel", "value": 4.8337114334106435, "unit": "m" }
+    ]
+}
