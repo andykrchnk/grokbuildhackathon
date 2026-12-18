@@ -105,6 +105,10 @@ HOME="$GROK_LOGIN_HOME" "$GROK_BIN" login --oauth
 AGENT_PROVIDER=grok EXPERIMENTS_ROOT="$PWD/experiments" pnpm --filter @repo/server dev
 ```
 
+Set `GROK_MODEL='grok-4.7[fast=true]'` in the server environment to request fast mode. Set `GROK_REASONING_EFFORT=low` for quick drafts. The setting applies to every request, so unset it for model defaults or use `medium`, `high` or `xhigh` if supported. Unset both variables for the CLI defaults.
+
+With the same provider environment, run `AGENT_PROVIDER=grok bun apps/server/src/benchmark-cube.ts` from the repository root for one live, potentially billable cube request. It prints milliseconds from experiment creation to the first occurrence of each server event and deletes the temporary experiment. Compare `agent.preview` (first mesh available) and `agent.completed` (saved). Browser transfer and rendering are excluded.
+
 Set `GROK_BIN` to the absolute path of your installation if different. The CLI manages its own saved login. When `GROK_LOGIN_HOME` is set the server omits any API key from the CLI environment. For API access instead, unset `GROK_LOGIN_HOME` and provide `XAI_API_KEY`. xAI receives prompts, history and any source read by Grok. Requests can incur charges.
 
 Start the web app with `pnpm --filter @repo/web dev` and send a message in Design agent. The first message becomes the design brief for a new experiment with no evaluation objectives. Further messages reuse its source and include up to ten recent messages (12,000 characters). Reloading a model link restores the geometry and editable workspace without the chat transcript. The root URL opens an empty grid. The square button stops the active request.

@@ -10,10 +10,12 @@ import type { AgentProvider } from './index.ts';
 
 type GrokOptions = {
     executable: string;
+    model?: string;
+    effort?: 'low' | 'medium' | 'high' | 'xhigh';
     timeoutMs?: number;
 } & ({ loginHome: string; apiKey?: never } | { apiKey: string; loginHome?: never });
 
-function create({ executable, loginHome, apiKey, timeoutMs = 300_000 }: GrokOptions): AgentProvider {
+function create({ executable, model, effort, loginHome, apiKey, timeoutMs = 300_000 }: GrokOptions): AgentProvider {
 
     if (!isAbsolute(executable)) throw new Error('Grok requires an absolute executable path');
 
@@ -43,7 +45,16 @@ function create({ executable, loginHome, apiKey, timeoutMs = 300_000 }: GrokOpti
 
             const prompt = join(home, 'prompt.txt');
 
-            await writeFile(prompt, JSON.stringify({ task, message, previousIterations, commands }), { mode: 0o600 });
+            await writeFile(
+                prompt,
+                JSON.stringify({
+                    task,
+                    message: message === task.requirements ? undefined : message,
+                    previousIterations: previousIterations.length ? previousIterations : undefined,
+                    commands,
+                }),
+                { mode: 0o600 },
+            );
             controller.signal.throwIfAborted();
 
             const child = spawn(
@@ -51,6 +62,8 @@ function create({ executable, loginHome, apiKey, timeoutMs = 300_000 }: GrokOpti
                 [
                     '--prompt-file',
                     prompt,
+                    ...(model ? ['--model', model] : []),
+                    ...(effort ? ['--reasoning-effort', effort] : []),
                     '--rules',
                     instructions + ' Use the built-in write tool directly for edits. The only files are ' + join(cwd, 'design.ts') + ' and ' + join(cwd, 'assembly.json') + '.',
                     '--cwd',
@@ -82,6 +95,7 @@ function create({ executable, loginHome, apiKey, timeoutMs = 300_000 }: GrokOpti
                     env: {
                         HOME: loginHome ?? home,
                         PATH: '/usr/bin:/bin',
+                        GROK_DISABLE_AUTOUPDATER: '1',
                         GROK_MANAGED_MCPS_ENABLED: 'false',
                         GROK_MANAGED_MCP_GATEWAY_TOOLS_ENABLED: 'false',
                         GROK_CURSOR_MCPS_ENABLED: 'false',

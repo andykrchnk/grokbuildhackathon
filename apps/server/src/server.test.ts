@@ -108,6 +108,7 @@ test('provider configuration validates only the selected adapter', () => {
 
     expect(() => createAgentProvider({ ...config, GROK_BIN: 'relative' })).toThrow('absolute');
     expect(() => createAgentProvider({ ...config, XAI_API_KEY: ' ' })).toThrow('XAI_API_KEY');
+    expect(() => createAgentProvider({ ...config, GROK_REASONING_EFFORT: 'invalid' })).toThrow();
     expect(createAgentProvider(config)).toBeDefined();
     expect(createAgentProvider({ AGENT_PROVIDER: 'grok', GROK_BIN: '/bin/grok', GROK_LOGIN_HOME: '/local/grok' })).toBeDefined();
     expect(() => createAgentProvider({ ...config, GROK_LOGIN_HOME: 'relative' })).toThrow('GROK_LOGIN_HOME');
