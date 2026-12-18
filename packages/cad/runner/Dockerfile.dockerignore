@@ -1,0 +1,6 @@
+**
+!pnpm-lock.yaml
+!pnpm-workspace.yaml
+!packages/cad/package.json
+!packages/types/package.json
+!packages/cad/runner/run.mjs

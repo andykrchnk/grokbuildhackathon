@@ -78,3 +78,6 @@ export type AssemblyDefinition = z.infer<typeof AssemblyDefinitionZod>;
 
 export const DesignSourceZod = z.strictObject({ design: z.string().refine((text) => text.trim().length > 0), assembly: AssemblyDefinitionZod });
 export type DesignSource = z.infer<typeof DesignSourceZod>;
+
+export const DesignPreviewZod = z.object({ assembly: AssemblyZod, parts: z.array(PartZod.omit({ colliders: true })).min(1) });
+export type DesignPreview = z.infer<typeof DesignPreviewZod>;

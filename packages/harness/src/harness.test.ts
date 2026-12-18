@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { $$cad, $$cadExport, $$geometry } from '@repo/cad';
 import { $$world, $$body, $$joint } from '@repo/physics';
 import { $$evaluation, $$metrics } from '@repo/evaluation';
-import { ExperimentInputZod, ExperimentEventZod, NotImplementedError, QuaternionZod, MeshDataZod, type ExperimentEvent } from '@repo/types';
+import { DesignFormatError, ExperimentInputZod, ExperimentEventZod, NotImplementedError, QuaternionZod, MeshDataZod, type ExperimentEvent } from '@repo/types';
 
 import { $$experiment, $$viewport, $$artifact, $$harness } from './index.ts';
 
@@ -80,7 +80,7 @@ test('headless public models load without native engines and fail explicitly', a
         for (const method of Object.values(model)) assert.equal(typeof method, 'function');
     }
 
-    await assert.rejects($$cad.initialize(), NotImplementedError);
+    assert.equal(typeof $$cad.initialize().run, 'function');
     await assert.rejects($$world.initialize(), NotImplementedError);
     await assert.rejects($$harness.build({ root: tmpdir(), experimentId: 'one', runtime: null }), NotImplementedError);
 });
@@ -268,4 +268,180 @@ test('legacy assembly placeholders migrate without overwriting existing code', a
         signal,
     );
     assert.equal(JSON.parse(await readFile(json, 'utf8')), null);
+});
+
+test('CAD converts local coordinates once, rejects invalid output and preserves the last good build', async (t) => {
+
+    const root = await mkdtemp(join(tmpdir(), 'cad-build-'));
+
+    t.after(() => rm(root, { recursive: true, force: true }));
+
+    const target = { root, experimentId: 'wheel' };
+
+    const signal = new AbortController().signal;
+
+    const design = await readFile(new URL('../../../examples/wheel/design.ts', import.meta.url), 'utf8');
+
+    const json = await readFile(new URL('../../../examples/wheel/assembly.json', import.meta.url), 'utf8');
+
+    const raw = { vertices: [0, 0, 0, 40, 0, 0, 0, 12, 0], triangles: [0, 1, 2] };
+
+    const runtime = {
+        async run(text: string, keys: string[]) {
+
+            assert.equal(text, design);
+            assert.deepEqual(keys, ['axle', 'wheel']);
+
+            return [raw, raw];
+        },
+    };
+
+    assert.throws(() => $$geometry.generateMesh({ ...raw, triangles: [0, 1, 3] }));
+    assert.throws(() => $$geometry.generateMesh({ ...raw, vertices: [0, 0, NaN] }));
+    await $$experiment.create(target, input);
+
+    const changed = await $$experiment.edit(
+        target,
+        async (dir) => {
+
+            await writeFile(join(dir, 'design.ts'), design);
+            await writeFile(join(dir, 'assembly.json'), json);
+        },
+        signal,
+        (source) => $$cad.compileDesign(runtime, source),
+    );
+
+    assert.equal(changed, true);
+
+    const preview = await $$experiment.preview(target);
+
+    assert.equal(preview.parts[0].mesh.vertices[1].x, 0.04);
+    assert.equal(preview.parts[0].mesh.vertices[2].y, 0.012);
+    assert.equal('colliders' in preview.parts[0], false);
+    assert.deepEqual(
+        preview.assembly.groups[0].components.map((part) => part.id),
+        ['axle', 'wheel'],
+    );
+    await assert.rejects(
+        $$experiment.edit(
+            target,
+            (dir) => writeFile(join(dir, 'design.ts'), design + '\n// revision'),
+            signal,
+            async () => {
+
+                throw new Error('kernel failed');
+            },
+        ),
+        /kernel failed/,
+    );
+    assert.deepEqual(await $$experiment.preview(target), preview);
+    assert.equal((await $$experiment.readSource(target)).design, design);
+    assert.equal(
+        await $$experiment.edit(
+            target,
+            async () => {},
+            signal,
+            async () => assert.fail('Unchanged files should not rebuild'),
+        ),
+        false,
+    );
+});
+
+test('Replicad sandbox builds the reference wheel and rejects failed CAD programs', { skip: process.env.CAD_INTEGRATION !== '1' }, async () => {
+
+    const design = await readFile(new URL('../../../examples/wheel/design.ts', import.meta.url), 'utf8');
+
+    const json = await readFile(new URL('../../../examples/wheel/assembly.json', import.meta.url), 'utf8');
+
+    const source = $$cad.validateSource({ design, assembly: JSON.parse(json) });
+
+    const sandbox = $$harness.createSandbox();
+
+    const controller = new AbortController();
+
+    sandbox.prewarm?.(controller.signal);
+    sandbox.prewarm?.(controller.signal);
+
+    const result = await sandbox.compile(source, controller.signal);
+
+    assert.deepEqual(
+        result.parts.map((part) => part.id),
+        ['axle', 'wheel'],
+    );
+
+    const wheel = result.parts[1].mesh;
+
+    assert.ok(wheel.triangles.length > 100);
+    assert.ok(Math.abs(Math.max(...wheel.vertices.map((p) => Math.hypot(p.x, p.y))) - 0.04) < 0.00001);
+    assert.ok(Math.abs(Math.max(...wheel.vertices.map((p) => p.z)) - 0.006) < 0.00001);
+    await assert.rejects(sandbox.compile({ ...source, design: 'throw new Error("private diagnostic");\n' + design }, controller.signal), /Replicad could not build/);
+});
+
+test('live CAD skips incomplete edits, keeps good drafts isolated and reuses the final mesh', { timeout: 8000 }, async (t) => {
+
+    const root = await mkdtemp(join(tmpdir(), 'live-cad-'));
+
+    t.after(() => rm(root, { recursive: true, force: true }));
+
+    const target = { root, experimentId: 'wheel' };
+
+    await $$experiment.create(target, input);
+
+    const design = await readFile(new URL('../../../examples/wheel/design.ts', import.meta.url), 'utf8');
+
+    const json = await readFile(new URL('../../../examples/wheel/assembly.json', import.meta.url), 'utf8');
+
+    const raw = { vertices: [0, 0, 0, 40, 0, 0, 0, 12, 0], triangles: [0, 1, 2] };
+
+    const first = Promise.withResolvers<void>();
+
+    const second = Promise.withResolvers<void>();
+
+    const failed = Promise.withResolvers<void>();
+
+    const seen: string[] = [];
+
+    let builds = 0;
+
+    await $$experiment.edit(
+        target,
+        async (dir) => {
+
+            await writeFile(join(dir, 'design.ts'), design);
+            await writeFile(join(dir, 'assembly.json'), json);
+            await first.promise;
+            await assert.rejects($$experiment.preview(target), { code: 'ENOENT' });
+            await writeFile(join(dir, 'assembly.json'), '{');
+            await new Promise((resolve) => setTimeout(resolve, 600));
+            await writeFile(join(dir, 'assembly.json'), json.replace('Wheel and axle', 'Invalid'));
+            await failed.promise;
+            assert.deepEqual(seen, ['Wheel and axle']);
+            await writeFile(join(dir, 'assembly.json'), json.replace('Wheel and axle', 'Updated'));
+            await second.promise;
+            assert.equal(await readFile(join(root, 'wheel/workspace/design.ts'), 'utf8'), '');
+        },
+        new AbortController().signal,
+        async (source) => {
+
+            builds++;
+
+            if (source.assembly.name === 'Invalid') {
+
+                failed.resolve();
+                throw new DesignFormatError('Invalid draft');
+            }
+
+            return $$cad.compileDesign({ run: async () => [raw, raw] }, source);
+        },
+        (model) => {
+
+            seen.push(model.assembly.name);
+
+            if (seen.length === 1) first.resolve();
+            else second.resolve();
+        },
+    );
+    assert.equal(builds, 3);
+    assert.deepEqual(seen, ['Wheel and axle', 'Updated']);
+    assert.equal((await $$experiment.preview(target)).assembly.name, 'Updated');
 });

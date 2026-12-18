@@ -9,7 +9,7 @@ import { EvaluationResultZod, ObjectivesZod } from './evaluation.ts';
 export const TaskZod = z.object({ requirements: z.string().trim().min(1) });
 export type Task = z.infer<typeof TaskZod>;
 
-export const ExperimentInputZod = z.object({ task: TaskZod, environment: EnvironmentZod, objectives: ObjectivesZod });
+export const ExperimentInputZod = z.object({ task: TaskZod, environment: EnvironmentZod, objectives: z.union([ObjectivesZod, z.tuple([]).readonly()]) });
 export type ExperimentInput = z.infer<typeof ExperimentInputZod>;
 
 export const ExperimentZod = ExperimentInputZod.extend({ id: IdentifierZod });

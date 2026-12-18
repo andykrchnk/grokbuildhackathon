@@ -8,15 +8,16 @@ import {
     type SimulationConfig,
     type DesignSource,
 } from '@repo/types';
-import type { DesignInspection } from '@repo/cad';
+import { $$cad, type DesignInspection } from '@repo/cad';
 import type { WorldConfig } from '@repo/physics';
 import type { $$evaluation } from '@repo/evaluation';
 
-import type { Workspace } from './experiment.ts';
+import { $$experiment, type Workspace } from './experiment.ts';
 
 // Only serializable inputs cross this boundary. Never import design files into the host.
 export interface DesignSandbox {
-    compile(source: DesignSource): Promise<CompiledDesign>;
+    prewarm?(signal: AbortSignal): void;
+    compile(source: DesignSource, signal?: AbortSignal): Promise<CompiledDesign>;
 }
 export interface EngineeringRuntime {
     sandbox: DesignSandbox;
@@ -27,9 +28,18 @@ export interface HarnessContext extends Workspace {
     runtime: EngineeringRuntime | null;
 }
 export type ExportFormat = 'step' | 'stl';
-async function build(context: HarnessContext): Promise<CompiledDesign> {
+function createSandbox(): DesignSandbox {
 
-    throw new NotImplementedError('Design build');
+    const runtime = $$cad.initialize();
+
+    return { prewarm: runtime.prewarm, compile: (source, signal) => $$cad.compileDesign(runtime, source, signal) };
+}
+
+async function build(context: HarnessContext, sandbox = context.runtime?.sandbox): Promise<CompiledDesign> {
+
+    if (!sandbox) throw new NotImplementedError('Design build');
+
+    return sandbox.compile(await $$experiment.readSource(context));
 }
 
 async function inspect(context: HarnessContext): Promise<DesignInspection> {
@@ -58,4 +68,4 @@ async function exportDesign(context: HarnessContext, format: ExportFormat): Prom
     throw new NotImplementedError('Design export');
 }
 
-export const $$harness = { build, inspect, simulate, evaluate, runIteration, exportDesign } as const;
+export const $$harness = { createSandbox, build, inspect, simulate, evaluate, runIteration, exportDesign } as const;

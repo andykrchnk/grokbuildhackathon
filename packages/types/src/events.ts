@@ -45,7 +45,9 @@ const iteration = { ...base, iterationId: IdentifierZod };
 
 export const ExperimentEventZod = z.discriminatedUnion('type', [
     ...AgentEventZod.options,
-    z.object({ ...agent, type: z.literal('agent.completed') }),
+    z.object({ ...agent, type: z.literal('agent.building') }),
+    z.object({ ...agent, type: z.literal('agent.preview'), revision: z.int().positive() }),
+    z.object({ ...agent, type: z.literal('agent.completed'), preview: z.boolean().optional() }),
     z.object({ ...agent, type: z.literal('agent.cancelled') }),
     z.object({ ...agent, type: z.literal('agent.failed'), reason: z.string() }),
     ...ViewportCommandZod.options,

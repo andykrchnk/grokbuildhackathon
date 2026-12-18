@@ -1,10 +1,9 @@
-import { NotImplementedError, type CompiledDesign, type MeshData, type Collider, type DesignSource } from '@repo/types';
+import { NotImplementedError, type CompiledDesign, type Collider } from '@repo/types';
 
 import { validateSource } from './source.ts';
+import { initialize, compileDesign, generateMesh } from './runtime.ts';
 
-export interface CadRuntime {
-    readonly handle: unique symbol;
-}
+export type { CadRuntime } from './runtime.ts';
 export interface CadShape {
     readonly handle: unique symbol;
 }
@@ -14,24 +13,9 @@ export interface DesignInspection {
     warnings: string[];
 }
 
-async function initialize(): Promise<CadRuntime> {
-
-    throw new NotImplementedError('CAD runtime initialization');
-}
-
-async function compileDesign(runtime: CadRuntime, source: DesignSource): Promise<CompiledDesign> {
-
-    throw new NotImplementedError('Sandboxed design compilation');
-}
-
 function inspectDesign(design: CompiledDesign): DesignInspection {
 
     throw new NotImplementedError('Design inspection');
-}
-
-function generateMesh(shape: CadShape): MeshData {
-
-    throw new NotImplementedError('Mesh generation');
 }
 
 function generateCollider(shape: CadShape): Collider {

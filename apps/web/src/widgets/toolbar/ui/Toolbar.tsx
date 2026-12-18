@@ -7,7 +7,6 @@ import { Tool } from '@/shared/components/tool';
 import { env } from '@/shared/config/env';
 import { fluidIcons } from '@/shared/lib/icons-fluid';
 import { TooltipGroup } from '@/shared/ui/tooltip';
-import { drive } from '@/entities/assembly';
 
 const Left = fluidIcons['panel-left'],
     Right = fluidIcons['panel-right'];
@@ -28,6 +27,8 @@ export function Toolbar({
     onRight: () => void;
 }) {
 
+    const name = useAssembly((state) => state.model?.assembly.name ?? 'Untitled design');
+
     const selected = useAssembly((state) => state.selected);
 
     const { dark, toggle } = useTheme();
@@ -39,7 +40,7 @@ export function Toolbar({
             <svg width="23" height="23" className="shrink-0" viewBox="0 0 32 32" fill="var(--fluid-accent)" role="img" aria-label={env.VITE_APP_NAME}>
                 <path d="M1 27 14 4h6L7 27zm10 0 11-19 9 19h-7l-3-7-4 7z" />
             </svg>
-            <h1 className="max-[460px]:sr-only truncate ml-1 text-body">{drive.name}</h1>
+            <h1 className="max-[460px]:sr-only truncate ml-1 text-body">{name}</h1>
             <div className="flex ml-auto shrink-0">
                 <TooltipGroup>
                     <Tool label="Toggle grid" aria-pressed={grid} className="aria-pressed:text-foreground" onClick={onGrid}>

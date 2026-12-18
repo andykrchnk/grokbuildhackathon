@@ -1,9 +1,15 @@
+import { setTimeout as delay } from 'node:timers/promises';
 import { tmpdir } from 'node:os';
-import { mkdir, mkdtemp, rename, rm, readFile, writeFile, readdir, lstat } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { open, mkdir, mkdtemp, rename, rm, readFile, writeFile, readdir, lstat } from 'node:fs/promises';
 import { join, isAbsolute } from 'node:path';
 
 import {
     DesignFormatError,
+    DesignPreviewZod,
+    type DesignPreview,
+    type DesignSource,
+    type CompiledDesign,
     IterationSnapshotZod,
     type IterationSnapshot,
     ExperimentZod,
@@ -195,18 +201,30 @@ async function readFileText(dir: string, name: string) {
 
     const path = join(dir, name);
 
-    const stat = await lstat(path);
+    const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
 
-    if (!stat.isFile() || stat.nlink !== 1 || stat.size > 2_000_000) throw new Error('Invalid design source');
+    try {
 
-    return readFile(path, 'utf8');
+        const stat = await handle.stat();
+
+        if (!stat.isFile() || stat.nlink !== 1 || stat.size > 2_000_000) throw new DesignFormatError('Invalid design source');
+
+        return await handle.readFile('utf8');
+    } finally {
+
+        await handle.close();
+    }
 }
 
-async function parseFiles(dir: string) {
+async function readPair(dir: string) {
 
-    const design = await readFileText(dir, 'design.ts');
+    await ensureDirectory(dir);
 
-    const json = await readFileText(dir, 'assembly.json');
+    return { design: await readFileText(dir, 'design.ts'), json: await readFileText(dir, 'assembly.json') };
+}
+
+type SourcePair = Awaited<ReturnType<typeof readPair>>;
+function parseFiles({ design, json }: SourcePair) {
 
     let assembly: unknown;
 
@@ -231,11 +249,74 @@ async function readSource(workspace: Workspace) {
 
     await ensureDirectory(path);
 
-    return parseFiles(path);
+    return parseFiles(await readPair(path));
+}
+
+async function preview(workspace: Workspace) {
+
+    const dir = directory(workspace);
+
+    await ensureDirectory(dir);
+
+    return DesignPreviewZod.parse(await readJson(join(dir, 'preview.json')));
+}
+
+type Compile = (source: DesignSource) => Promise<CompiledDesign>;
+function same(a: SourcePair, b: SourcePair) {
+
+    return a.design === b.design && a.json === b.json;
+}
+
+// One build at a time. Sample both files together so atomic renames and rapid edits
+// coalesce, and a half-written pair never replaces the most recent good preview.
+async function monitor(dir: string, original: SourcePair, compile: Compile, onPreview: (model: DesignPreview) => void, signal: AbortSignal) {
+
+    let previous = original;
+
+    let attempted = original;
+
+    let valid: { pair: SourcePair; model: DesignPreview } | undefined;
+
+    while (!signal.aborted) {
+
+        try {
+
+            await delay(200, undefined, { signal });
+
+            const pair = await readPair(dir);
+
+            if (!same(previous, pair)) {
+
+                previous = pair;
+                continue;
+            }
+
+            if (same(attempted, pair)) continue;
+            attempted = pair;
+
+            const source = parseFiles(pair);
+
+            const model = DesignPreviewZod.parse(await compile(source));
+
+            if (!same(pair, await readPair(dir))) continue;
+            valid = { pair, model };
+
+            if (!signal.aborted) onPreview(model);
+        } catch (error) {
+
+            if (signal.aborted) break;
+
+            // Incomplete or unbuildable drafts are normal. Final validation reports errors.
+            if (error instanceof DesignFormatError || (error instanceof Error && 'code' in error && (error.code === 'ENOENT' || error.code === 'ELOOP'))) continue;
+            throw error;
+        }
+    }
+
+    return valid;
 }
 
 // Providers work on a disposable copy. Only the two source files can come back.
-async function edit(workspace: Workspace, run: (path: string) => Promise<void>, signal: AbortSignal) {
+async function edit(workspace: Workspace, run: (path: string) => Promise<void>, signal: AbortSignal, compile?: Compile, onPreview?: (model: DesignPreview) => void) {
 
     const dir = directory(workspace);
 
@@ -257,43 +338,63 @@ async function edit(workspace: Workspace, run: (path: string) => Promise<void>, 
 
     try {
 
-        const original = new Map<string, string>();
+        const original = await readPair(source);
 
-        for (const name of files) {
+        await writeFile(join(scratch, 'design.ts'), original.design, { flag: 'wx' });
+        await writeFile(join(scratch, 'assembly.json'), original.json, { flag: 'wx' });
+        signal.throwIfAborted();
 
-            const text = await readFileText(source, name);
+        const stop = new AbortController();
 
-            original.set(name, text);
-            await writeFile(join(scratch, name), text, { flag: 'wx' });
+        const watching = compile && onPreview ? monitor(scratch, original, compile, onPreview, AbortSignal.any([signal, stop.signal])) : undefined;
+
+        // Observe errors immediately, even when the provider stays active for minutes.
+        const watched = watching?.catch((error: unknown) => ({ error }));
+
+        try {
+
+            await run(scratch);
+        } finally {
+
+            stop.abort();
+            await watched;
         }
 
         signal.throwIfAborted();
-        await run(scratch);
-        signal.throwIfAborted();
-        await ensureDirectory(scratch);
-        await ensureDirectory(source);
+
+        const last = await watched;
+
+        if (last && 'error' in last) throw last.error;
+
+        const pair = await readPair(scratch);
+
+        if (same(original, pair)) return false;
+
+        const input = parseFiles(pair);
 
         const stage = await mkdtemp(join(dir, '.edit-'));
 
         try {
 
-            let changed = false;
+            await writeFile(join(stage, 'design.ts'), pair.design, { flag: 'wx' });
+            await writeFile(join(stage, 'assembly.json'), pair.json, { flag: 'wx' });
 
-            for (const name of files) {
+            if (compile) {
 
-                if ((await readFileText(source, name)) !== original.get(name)) throw new Error('Source changed during editing');
+                const model = last && same(last.pair, pair) ? last.model : DesignPreviewZod.parse(await compile(input));
 
-                const text = await readFileText(scratch, name);
-
-                if (text !== original.get(name)) changed = true;
-                await writeFile(join(stage, name), text, { flag: 'wx' });
+                await writeFile(join(stage, 'preview.json'), JSON.stringify(model), { flag: 'wx' });
             }
 
-            if (!changed) return;
-            await parseFiles(stage);
+            if (!same(original, await readPair(source))) throw new Error('Source changed during editing');
             signal.throwIfAborted();
 
             for (const name of files) await rename(join(stage, name), join(source, name));
+
+            if (compile) await rename(join(stage, 'preview.json'), join(dir, 'preview.json'));
+            else await rm(join(dir, 'preview.json'), { force: true });
+
+            return Boolean(compile);
         } finally {
 
             await rm(stage, { recursive: true, force: true });
@@ -304,4 +405,4 @@ async function edit(workspace: Workspace, run: (path: string) => Promise<void>, 
     }
 }
 
-export const $$experiment = { edit, create, get, list, readSource, getIterations, saveIteration } as const;
+export const $$experiment = { edit, create, get, list, preview, readSource, getIterations, saveIteration } as const;
