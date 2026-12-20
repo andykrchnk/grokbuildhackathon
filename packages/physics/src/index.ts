@@ -81,6 +81,27 @@ function shape(collider: Collider, dynamic: boolean) {
 
     const points = collider.type === 'mesh' ? collider.mesh.vertices : collider.points;
 
+    // Detect axis-aligned boxes exactly, including displaced workpieces.
+    if (dynamic && collider.type === 'convexHull' && points.length <= 48) {
+
+        const bounds = (axis: 'x' | 'y' | 'z') => {
+
+            const values = points.map((p) => p[axis]);
+
+            return [Math.min(...values), Math.max(...values)];
+        };
+
+        const [x0, x1] = bounds('x'),
+            [y0, y1] = bounds('y'),
+            [z0, z1] = bounds('z');
+
+        const corners = new Set<string>();
+
+        for (const { x, y, z } of points) if ((x === x0 || x === x1) && (y === y0 || y === y1) && (z === z0 || z === z1)) corners.add([x, y, z].join(','));
+
+        if (corners.size === 8) return R.ColliderDesc.cuboid((x1 - x0) / 2, (y1 - y0) / 2, (z1 - z0) / 2).setTranslation((x1 + x0) / 2, (y1 + y0) / 2, (z1 + z0) / 2);
+    }
+
     if (dynamic && collider.type === 'mesh') {
 
         const round = cylinder(points);
@@ -88,7 +109,17 @@ function shape(collider: Collider, dynamic: boolean) {
         if (round) return round;
     }
 
-    const vertices = new Float32Array(points.flatMap(({ x, y, z }) => [x, y, z]));
+    const center = { x: 0, y: 0, z: 0 };
+
+    if (dynamic && collider.type === 'convexHull')
+        for (const point of points) {
+
+            center.x += point.x / points.length;
+            center.y += point.y / points.length;
+            center.z += point.z / points.length;
+        }
+
+    const vertices = new Float32Array(points.flatMap(({ x, y, z }) => [x - center.x, y - center.y, z - center.z]));
 
     if (collider.type === 'mesh' && !dynamic) return R.ColliderDesc.trimesh(vertices, new Uint32Array(collider.mesh.triangles.flat()));
 
@@ -96,7 +127,45 @@ function shape(collider: Collider, dynamic: boolean) {
 
     if (!hull) throw new Error('A moving collider needs a solid convex hull');
 
-    return hull;
+    return hull.setTranslation(center.x, center.y, center.z);
+}
+
+// Rapier 0.12 loses precision when computing mass properties of millimetre
+// convex pieces in metres. Integrate the same hulls at 1000x, then restore SI
+// units (mass scales with length cubed, inertia with length to the fifth).
+function compoundMass(desc: R.RigidBodyDesc, part: Part) {
+
+    const scratch = new R.World({ x: 0, y: 0, z: 0 });
+
+    try {
+
+        const proxy = scratch.createRigidBody(R.RigidBodyDesc.dynamic());
+
+        for (const c of part.colliders) {
+
+            if (c.type !== 'convexHull') throw new Error('Expected convex compound pieces');
+            scratch.createCollider(shape({ type: 'convexHull', points: c.points.map((p) => ({ x: p.x * 1000, y: p.y * 1000, z: p.z * 1000 })) }, true), proxy);
+        }
+
+        const center = proxy.localCom(),
+            inertia = proxy.principalInertia();
+
+        const kg = part.material.density / 1e9;
+
+        const moment = kg / 1e6;
+
+        if (![proxy.mass(), inertia.x, inertia.y, inertia.z].every((value) => Number.isFinite(value) && value > 0) || ![center.x, center.y, center.z].every(Number.isFinite))
+            throw new Error('Invalid compound mass properties');
+        desc.setAdditionalMassProperties(
+            proxy.mass() * kg,
+            { x: center.x / 1000, y: center.y / 1000, z: center.z / 1000 },
+            { x: inertia.x * moment, y: inertia.y * moment, z: inertia.z * moment },
+            proxy.principalInertiaLocalFrame(),
+        );
+    } finally {
+
+        scratch.free();
+    }
 }
 
 function createBody(world: PhysicsWorld, part: Part) {
@@ -114,9 +183,19 @@ function createBody(world: PhysicsWorld, part: Part) {
         rotation,
     } = part.transform;
 
+    const compound = dynamic && part.colliders.every((c) => c.type === 'convexHull');
+
+    if (compound) compoundMass(desc, part);
+
     const body = engine.createRigidBody(desc.setTranslation(x, y, z).setRotation(rotation));
 
-    for (const collider of part.colliders) engine.createCollider(shape(collider, dynamic).setDensity(part.material.density).setFriction(part.material.friction), body);
+    for (const collider of part.colliders)
+        engine.createCollider(
+            shape(collider, dynamic)
+                .setDensity(compound ? 0 : part.material.density)
+                .setFriction(part.material.friction),
+            body,
+        );
     body.userData = part.id;
     bodies.set(part.id, body);
 }

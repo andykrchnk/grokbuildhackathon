@@ -52,7 +52,9 @@ export const CompiledDesignZod = z.object({ assembly: AssemblyZod, parts: z.arra
 }, 'Expected unique IDs, matching assembly members and valid joint endpoints');
 export type CompiledDesign = z.infer<typeof CompiledDesignZod>;
 
-export const AssemblyPartZod = PartZod.omit({ mesh: true, colliders: true }).extend({ geometry: IdentifierZod }).strict();
+export const AssemblyPartZod = PartZod.omit({ mesh: true, colliders: true })
+    .extend({ geometry: IdentifierZod, collision: z.literal('layered').optional() })
+    .strict();
 export type AssemblyPart = z.infer<typeof AssemblyPartZod>;
 
 export const AssemblyDefinitionZod = z
