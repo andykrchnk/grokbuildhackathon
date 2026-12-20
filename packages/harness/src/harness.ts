@@ -106,7 +106,9 @@ async function evaluate(context: HarnessContext, iterationId: string): Promise<E
 
     const experiment = await $$experiment.get(context);
 
-    return $$evaluation.evaluate(await $$experiment.replay(context, iterationId), experiment.objectives);
+    return $$evaluation.evaluate(await $$experiment.replay(context, iterationId), experiment.objectives, {
+        tests: experiment.tests,
+    });
 }
 
 function checkVehicle(design: CompiledDesign, settings: SimulationConfig, { tests, objectives, environment }: Experiment) {
@@ -158,7 +160,9 @@ async function runIteration(context: HarnessContext, config: SimulationConfig, i
     if (tests) simulation.frames[simulation.frames.length - 1].measurements.push(...$$metrics.measure(design, simulation, tests));
     context.emit?.({ ...event(), type: 'simulation.completed', frameCount: simulation.frames.length });
 
-    const evaluation = $$evaluation.evaluate(simulation, objectives);
+    const evaluation = $$evaluation.evaluate(simulation, objectives, {
+        tests,
+    });
 
     context.emit?.({ ...event(), type: 'evaluation.completed', result: evaluation });
 

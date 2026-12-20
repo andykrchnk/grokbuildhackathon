@@ -173,8 +173,19 @@ test('working and broken benchmark fixtures match their frozen verdicts', { skip
     assert.equal(wiper?.evaluation.passed, false);
     assert.equal(wiper?.evaluation.metrics.find((metric) => metric.metric === 'cycles')?.value, 0);
 
+    const cycles = wiper?.evaluation.passed ? undefined : wiper?.evaluation.failures.find((failure) => failure.metric === 'cycles');
+
+    assert.equal(cycles?.measured, 0);
+    assert.equal(cycles?.expected, 3);
+    assert.ok(cycles?.parts?.includes('rocker'));
+
     const rover = results.find((result) => result.challengeId === 'rover' && result.fixtureId === 'slow');
 
     assert.equal(rover?.evaluation.passed, false);
     assert.ok(rover?.evaluation.failures.some((failure) => failure.objectiveId === 'distance' || failure.objectiveId === 'platform'));
+
+    const travel = rover?.evaluation.passed ? undefined : rover?.evaluation.failures.find((failure) => failure.objectiveId === 'platform');
+
+    assert.equal(travel?.measured, 0);
+    assert.ok(travel?.parts?.includes('chassis'));
 });

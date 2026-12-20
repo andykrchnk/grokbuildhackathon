@@ -16,9 +16,26 @@ export type Objectives = z.infer<typeof ObjectivesZod>;
 export const MetricsZod = z.array(PhysicalMeasurementZod);
 export type Metrics = z.infer<typeof MetricsZod>;
 
+export const FailureDiagnosticZod = z.object({
+    objectiveId: IdentifierZod,
+    reason: z.string().min(1),
+    requirement: z.string().min(1).optional(),
+    metric: IdentifierZod.optional(),
+    operator: z.enum(['atLeast', 'atMost']).optional(),
+    expected: z.number().optional(),
+    measured: z.number().nullable().optional(),
+    unit: z.string().min(1).optional(),
+    time: z.number().nonnegative().optional(),
+    step: z.int().nonnegative().optional(),
+    phase: IdentifierZod.optional(),
+    parts: z.array(IdentifierZod).max(16).optional(),
+    events: z.array(z.string().trim().min(1).max(240)).max(12).optional(),
+});
+export type FailureDiagnostic = z.infer<typeof FailureDiagnosticZod>;
+
 export const EvaluationResultZod = z.discriminatedUnion('passed', [
     z.object({ passed: z.literal(true), metrics: MetricsZod }),
-    z.object({ passed: z.literal(false), metrics: MetricsZod, failures: z.array(z.object({ objectiveId: IdentifierZod, reason: z.string().min(1) })).min(1) }),
+    z.object({ passed: z.literal(false), metrics: MetricsZod, failures: z.array(FailureDiagnosticZod).min(1) }),
 ]);
 export type EvaluationResult = z.infer<typeof EvaluationResultZod>;
 
