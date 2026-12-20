@@ -1,11 +1,12 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
 import { test, expect } from 'bun:test';
 
-import { DesignSourceZod } from '@repo/types';
+import { DesignSourceZod, TrialZod } from '@repo/types';
 
+import { evaluateSubmission, fingerprint } from './evaluate-submission.ts';
 import { develop } from './autonomous.ts';
 
 test.skipIf(process.env.CAD_INTEGRATION !== '1')(
@@ -101,6 +102,22 @@ test.skipIf(process.env.CAD_INTEGRATION !== '1')(
 
             expect(roles).toEqual(['reviewer', 'planner', 'planner', 'investigator', 'investigator', 'investigator', 'repair', 'designer', 'investigator']);
             expect(passed).toBe(true);
+
+            const candidateFile = join(output, 'candidate-2.json');
+
+            const acceptanceFile = join(output, 'acceptance.json');
+
+            const acceptance = TrialZod.parse(JSON.parse(await readFile(acceptanceFile, 'utf8')));
+
+            const expected = { candidate: fingerprint(source(1)), acceptance: fingerprint(acceptance) };
+
+            expect(JSON.parse(await readFile(join(output, 'verdict.json'), 'utf8'))).toMatchObject({ ...expected, status: 'passed', alternateResults: [{ passed: true }] });
+            await writeFile(candidateFile, JSON.stringify(source(-1)));
+            await expect(evaluateSubmission(candidateFile, acceptanceFile, expected)).rejects.toThrow('changed');
+            await writeFile(candidateFile, JSON.stringify(source(1)));
+            acceptance.checks[0].target = 0;
+            await writeFile(acceptanceFile, JSON.stringify(acceptance));
+            await expect(evaluateSubmission(candidateFile, acceptanceFile, expected)).rejects.toThrow('changed');
             expect(await readFile(join(output, 'invalid-planner-1.json'), 'utf8')).toContain('24');
             expect(await readFile(join(output, 'trial.json'), 'utf8')).toContain('Independent evaluation');
             expect(await readFile(join(output, 'replay.html'), 'utf8')).toContain('Reverse the guide axis.');

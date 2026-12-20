@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { $$harness, $$experiment, $$trial } from '@repo/harness';
 import { DesignFormatError, type Trial, type DesignSource } from '@repo/types';
 
+import { evaluateSubmission, fingerprint } from './evaluate-submission.ts';
 import { investigate } from './investigate.ts';
 import { recordTrial, saveRecording } from './trial-recording.ts';
 import { engineeringAgent } from './engineering-agent.ts';
@@ -21,7 +22,7 @@ export async function develop(requirements: string, output: string, initial?: De
 
     let feedback = 'Design the mechanism. Include operating directions and stable IDs. Do not write tests.';
 
-    let acceptance: Trial | undefined;
+    let acceptance: string | undefined;
 
     let development: Trial | undefined;
 
@@ -80,13 +81,18 @@ export async function develop(requirements: string, output: string, initial?: De
                 source = draft;
             }
 
+            const candidate = fingerprint(source);
+
             await save('candidate-' + attempt, source);
             await $$trial.inspect(sandbox, source);
 
             if (!acceptance) {
 
-                acceptance = await plan('reviewer', source);
-                await save('acceptance', acceptance);
+                const frozen = await plan('reviewer', source);
+
+                acceptance = fingerprint(frozen);
+                await save('acceptance', frozen);
+                await save('freeze', { acceptance });
             }
 
             development ??= await plan('planner', source);
@@ -163,16 +169,19 @@ export async function develop(requirements: string, output: string, initial?: De
 
                 try {
 
-                    const final = await $$trial.run(await $$trial.compile(sandbox, source, acceptance), acceptance);
+                    const { final, sensitivity, verdict } = await evaluateSubmission(
+                        join(output, 'candidate-' + attempt + '.json'),
+                        join(output, 'acceptance.json'),
+                        { candidate, acceptance },
+                        sandbox,
+                    );
 
-                    const controls = final.passed ? await $$trial.challenge(final.design, acceptance) : [];
+                    const { passed, controls } = verdict;
 
-                    const passed = final.passed && controls.every((m) => m.failed.length > 0);
-
-                    await save('verdict', { attempt, passed, results: final.results, controls });
+                    await save('verdict', { attempt, ...verdict });
                     recordings.push({
                         ...final,
-                        summary: passed ? 'Frozen checks passed' : 'Frozen acceptance failed or inconclusive',
+                        summary: 'Frozen evaluation · ' + verdict.status,
                         diagnosis:
                             final.results
                                 .filter((r) => !r.passed)
@@ -183,13 +192,24 @@ export async function develop(requirements: string, output: string, initial?: De
                     const entry = recordings[recordings.length - 1];
 
                     snapshots.push(recordTrial(final, 'Independent evaluation', entry.summary, entry.diagnosis));
+
+                    if (sensitivity) {
+
+                        const summary = 'Timestep sensitivity · ' + (sensitivity.passed ? 'passed' : 'failed');
+
+                        const diagnosis = 'Same frozen checks at ' + verdict.alternateTimeStep * 1000 + ' ms per step.';
+
+                        snapshots.push(recordTrial(sensitivity, 'Timestep sensitivity', summary, diagnosis));
+                        recordings.push({ ...sensitivity, summary, diagnosis });
+                    }
+
                     await publish();
 
                     return passed;
                 } catch (error) {
 
                     if (!(error instanceof DesignFormatError)) throw error;
-                    await save('verdict', { attempt, passed: false, reason: 'Acceptance could not be evaluated', detail: error.message });
+                    await save('verdict', { attempt, passed: false, status: 'inconclusive', reason: 'Acceptance could not be evaluated', detail: error.message });
 
                     return false;
                 }
