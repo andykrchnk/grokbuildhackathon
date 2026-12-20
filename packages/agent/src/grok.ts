@@ -67,7 +67,7 @@ function create({ executable, model, effort, loginHome, apiKey, timeoutMs = 300_
                     ...(model ? ['--model', model] : []),
                     ...(effort ? ['--reasoning-effort', effort] : []),
                     '--rules',
-                    request.role === 'planner' || request.role === 'repair' || request.role === 'sketch'
+                    request.role === 'reviewer' || request.role === 'planner' || request.role === 'repair' || request.role === 'sketch'
                         ? instructions
                         : request.role === 'observer'
                           ? instructions + ' Read ' + join(cwd, 'preview.png') + ' first.'

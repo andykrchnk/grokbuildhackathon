@@ -398,6 +398,18 @@ test('independent planning freezes dimensions, feeds a failed replay to the desi
                     return;
                 }
 
+                if (input.role === 'reviewer') {
+
+                    expect(input.instructions).toContain('"target":100');
+                    yield {
+                        ...base,
+                        type: 'agent.message',
+                        message: JSON.stringify({ part: input.instructions.includes('revisedAxle') ? 'revisedAxle' : 'axle', driver: null, covered: ['test-0'] }),
+                    };
+
+                    return;
+                }
+
                 if (input.previousIterations.length) {
 
                     expect(await readFile(join(input.workspace, 'preview.png'))).toEqual(png);
@@ -437,7 +449,7 @@ test('independent planning freezes dimensions, feeds a failed replay to the desi
         {
             async compile(source) {
 
-                const part = source.assembly.parts[0];
+                const part = { ...source.assembly.parts[0], id: source.design.includes('wider') ? 'revisedAxle' : 'axle' };
 
                 const mesh: MeshData = {
                     vertices: [
@@ -473,7 +485,7 @@ test('independent planning freezes dimensions, feeds a failed replay to the desi
 
             times.push(event.time);
             streams.set(event.revision, times);
-            expect(event.transforms.axle).toBeDefined();
+            expect(event.transforms[streams.size === 1 ? 'axle' : 'revisedAxle']).toBeDefined();
         }
 
         if (event.type === 'agent.preview' && event.requestId) {
@@ -502,7 +514,7 @@ test('independent planning freezes dimensions, feeds a failed replay to the desi
         await $$designs.reserveExperiment({ db, designId, experimentId });
         await caller.agent.sendMessage({ designId, clientMessageId: crypto.randomUUID(), message: 'An axle at least 100 mm wide' });
         expect((await done.promise).type).toBe('agent.completed');
-        expect(roles).toEqual(['planner', 'design', 'design', 'observer']);
+        expect(roles).toEqual(['planner', 'design', 'reviewer', 'design', 'reviewer', 'observer']);
         expect(streams.size).toBe(2);
 
         for (const times of streams.values()) {
@@ -513,7 +525,15 @@ test('independent planning freezes dimensions, feeds a failed replay to the desi
         }
 
         await expect(readFile(join(root, experimentId, 'workspace/preview-1.json'))).rejects.toMatchObject({ code: 'ENOENT' });
-        expect((await $$experiment.getIterations(target)).map((i) => i.evaluation.passed)).toEqual([false, true]);
+
+        const iterations = await $$experiment.getIterations(target);
+
+        expect(iterations.map((i) => i.evaluation.passed)).toEqual([false, true]);
+
+        const replay = await $$experiment.replay(target, iterations[1].id);
+
+        expect(replay.binding).toEqual({ part: 'revisedAxle', driver: null, covered: ['test-0'] });
+        expect(replay.config.trackPartId).toBe('revisedAxle');
 
         for (let attempt = 0; attempt < 100; attempt++) {
 

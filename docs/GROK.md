@@ -24,13 +24,16 @@ The server selects local OAuth when `GROK_LOGIN_HOME` is set. For API access, om
 
 ## Who makes each decision?
 
-| Role           | Output                                                                      | Boundary                                                                                   |
-| -------------- | --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
-| Planner        | Proposed measurements or terrain sections                                   | Read-only. The host checks JSON, rejects invalid plans and freezes accepted criteria.      |
-| Sketch         | Approximate parts streamed while the design is in progress                  | Disposable preview. It never supplies the scored geometry.                                 |
-| Designer       | Replicad source and a mechanical assembly                                   | Read, Write and Edit in a temporary workspace. The host validates and compiles the result. |
-| Observer       | Comments on a rendered model or sequence of poses                           | Read-only. Observations can inform edits but cannot change a score.                        |
-| Contact repair | A proposed literal replacement for a qualifying rotary interference failure | Read-only proposal. The host verifies a unique match and tests the edited copy.            |
+| Role           | Output                                                                       | Boundary                                                                                   |
+| -------------- | ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| Planner        | Proposed measurements or terrain sections                                    | Read-only. The host checks JSON, rejects invalid plans and freezes accepted criteria.      |
+| Sketch         | Approximate parts streamed while the design is in progress                   | Disposable preview. It never supplies the scored geometry.                                 |
+| Designer       | Replicad source and a mechanical assembly                                    | Read, Write and Edit in a temporary workspace. The host validates and compiles the result. |
+| Reviewer       | Output and driver IDs for each compiled revision, plus the covered check IDs | Read-only. The host rejects missing parts, incomplete coverage and changes to targets.     |
+| Observer       | Comments on a rendered model or sequence of poses                            | Read-only. Observations can inform edits but cannot change a score.                        |
+| Contact repair | A proposed literal replacement for a qualifying rotary interference failure  | Read-only proposal. The host verifies a unique match and tests the edited copy.            |
+
+For generated test plans, the reviewer sees the frozen checks, part metadata and joints in a separate session. The host records the accepted mapping in the simulation replay. Unsupported requirements remain unverified. Vehicle courses with explicit objectives use their existing chassis checks. The scripted session test below changes the measured part ID between revisions while keeping the same width target.
 
 These are roles within the [session coordinator](../apps/server/src/sessions.ts). A request can skip roles. The [provider](../packages/agent/src/grok.ts) uses streaming JSON, strict CLI sandbox mode, a file-tool allowlist, a default five-minute process timeout and an 18-turn limit. It denies Bash and disables web search, subagents and managed MCP integrations. The host calls the engineering harness directly. Grok does not need shell access to run a simulation.
 

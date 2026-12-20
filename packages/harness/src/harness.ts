@@ -1,4 +1,6 @@
 import {
+    TestBindingZod,
+    type TestPlan,
     NotImplementedError,
     DesignFormatError,
     SimulationResultZod,
@@ -106,8 +108,10 @@ async function evaluate(context: HarnessContext, iterationId: string): Promise<E
 
     const experiment = await $$experiment.get(context);
 
-    return $$evaluation.evaluate(await $$experiment.replay(context, iterationId), experiment.objectives, {
-        tests: experiment.tests,
+    const replay = await $$experiment.replay(context, iterationId);
+
+    return $$evaluation.evaluate(replay, experiment.objectives, {
+        tests: experiment.tests && replay.binding ? { ...experiment.tests, part: replay.binding.part, driver: replay.binding.driver } : experiment.tests,
     });
 }
 
@@ -122,12 +126,33 @@ function checkVehicle(design: CompiledDesign, settings: SimulationConfig, { test
     return ramp;
 }
 
-type Candidate = { source: DesignSource; design: CompiledDesign; simulation?: Promise<SimulationResult>; live?: Optimization['live'] };
+function validateBinding(plan: TestPlan, design: { parts: readonly { id: string }[] }, input: unknown) {
+
+    const parsed = TestBindingZod.safeParse(input);
+
+    if (!parsed.success) throw new DesignFormatError('Invalid reviewer binding');
+
+    const { part, driver, covered } = parsed.data;
+
+    if (covered.length !== plan.checks.length || !plan.checks.every((_, i) => covered.includes('test-' + i)))
+        throw new DesignFormatError('Reviewer did not cover all frozen checks');
+
+    if ((driver === null) !== (plan.driver === null) || driver === part) throw new DesignFormatError('Reviewer must preserve distinct input and output roles');
+
+    for (const id of [part, driver]) {
+
+        if (id && !design.parts.some((p) => p.id === id)) throw new DesignFormatError('Missing reviewer part ' + id);
+    }
+
+    return parsed.data;
+}
+
+type Candidate = { review?: Optimization['review']; source: DesignSource; design: CompiledDesign; simulation?: Promise<SimulationResult>; live?: Optimization['live'] };
 async function runIteration(context: HarnessContext, config: SimulationConfig, input?: DesignSandbox | Candidate): Promise<Iteration> {
 
     const experiment = await $$experiment.get(context);
 
-    const { task, objectives, environment, tests } = experiment;
+    const { task, objectives, environment } = experiment;
 
     if (!objectives.length) throw new DesignFormatError('Set measurable objectives before running an iteration.');
 
@@ -141,7 +166,13 @@ async function runIteration(context: HarnessContext, config: SimulationConfig, i
 
     if (!design) throw new NotImplementedError('Design build');
 
-    const settings = task.simulation ?? config;
+    const plan = experiment.tests;
+
+    const binding = plan && candidate?.review ? validateBinding(plan, design, await candidate.review(design, plan)) : undefined;
+
+    const tests = plan && binding ? { ...plan, part: binding.part, driver: binding.driver } : plan;
+
+    const settings = { ...(task.simulation ?? config), ...(binding ? { trackPartId: binding.part } : {}) };
 
     const ramp = checkVehicle(design, settings, experiment);
 
@@ -151,9 +182,13 @@ async function runIteration(context: HarnessContext, config: SimulationConfig, i
 
     context.emit?.({ ...event(), type: 'simulation.started' });
 
-    const onFrame = candidate?.simulation ? undefined : candidate?.live?.(DesignPreviewZod.parse(design), settings);
+    const early = !binding || binding.part === plan?.part ? candidate?.simulation : undefined;
 
-    const simulation = await (candidate?.simulation ?? runPhysics(context, design, environment, settings, onFrame));
+    const onFrame = early ? undefined : candidate?.live?.(DesignPreviewZod.parse(design), settings);
+
+    const simulation = await (early ?? runPhysics(context, design, environment, settings, onFrame));
+
+    if (binding) simulation.binding = binding;
 
     if (ramp) simulation.frames[simulation.frames.length - 1].measurements.push({ metric: 'platformTravel', value: platformTravel(simulation, environment.objects), unit: 'm' });
 
@@ -175,6 +210,7 @@ async function runIteration(context: HarnessContext, config: SimulationConfig, i
 }
 
 export interface Optimization {
+    review?: (design: CompiledDesign, plan: TestPlan) => Promise<unknown>;
     draft?: InitialDraft;
     live?: (model: DesignPreview, config: SimulationConfig) => (frame: SimulationFrame) => Promise<void>;
     signal: AbortSignal;
@@ -332,6 +368,7 @@ async function optimize(context: HarnessContext, options: Optimization) {
         const simulateDraft = live
             ? (design: CompiledDesign) => {
 
+                  if (tests && !design.parts.some((p) => p.id === tests.part)) return;
                   checkVehicle(design, config, experiment);
 
                   const simulation = runPhysics(context, design, environment, config, live(DesignPreviewZod.parse(design), config));
@@ -370,6 +407,7 @@ async function optimize(context: HarnessContext, options: Optimization) {
                     const iteration = await runIteration(context, config, {
                         source,
                         design,
+                        review: options.review,
                         live: options.live,
                         simulation: early?.design === design ? early.simulation : undefined,
                     });
@@ -467,4 +505,4 @@ async function exportDesign(context: HarnessContext, format: ExportFormat): Prom
     throw new NotImplementedError('Design export');
 }
 
-export const $$harness = { design, plan, optimize, createSandbox, build, inspect, simulate, evaluate, runIteration, exportDesign } as const;
+export const $$harness = { validateBinding, design, plan, optimize, createSandbox, build, inspect, simulate, evaluate, runIteration, exportDesign } as const;
