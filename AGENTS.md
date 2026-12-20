@@ -18,6 +18,15 @@ Ask separately before destructive actions, production changes, secret management
 
 `apps/*` holds apps and `packages/*` shared code. Run `pnpm setup:dev` per checkout, `pnpm run doctor` for diagnostics and `pnpm verify` before handoff. See [onboarding](README.md).
 
+## Working on TendonAI
+
+Start with the [architecture](ARCHITECTURE.md) and [reproducible rover](docs/DEMO.md). Keep repository maintenance separate from the runtime design agent.
+
+- The server launches Grok Build in a scratch directory. The designer edits `design.ts` and `assembly.json`. The host owns validation, compilation, simulation, scoring and publication. See [Grok roles](docs/GROK.md).
+- Freeze criteria outside the editable directory. Keep one stable ID per body and joint. Never relax a target to make a run pass. Report unsupported requirements explicitly.
+- Add a measurement in `@repo/types` and `@repo/evaluation`, expose it to planning only when supported, then test passing, failing and invalid cases. Add a replayable fixture when changing mechanics.
+- Check the [experiments](docs/EXPERIMENTS.md) before updating claims. Distinguish a live model decision from a scripted fixture. Keep secrets, raw chat logs and local experiment directories out of Git.
+
 ## Web architecture
 
 Run `pnpm --filter @repo/web dev` with Node 24. For static hosting serve
@@ -47,5 +56,5 @@ Use Node 24, Bun and pnpm. Import only package roots. `pnpm verify` checks the i
 
 - Add shared data in the owning domain under `packages/types/src`. Pair `ThingZod` with `type Thing = z.infer<typeof ThingZod>`. Use `z.input` for differing inputs. Parse untrusted data once, use stable IDs and discriminated, JSON-safe events. Keep binary data in separate artifacts.
 - Add a private function to the owning module, expose it as a concise method on a named `$$model` object and re-export the model through `src/index.ts`. Export schemas, types and utilities directly. Pass instances and external adapters explicitly. Leave unsupported operations throwing `NotImplementedError`.
-- Connect new capabilities through the harness, then expose a thin CLI command or tRPC procedure. Add tests for invalid input, isolation and event round trips. Agents use the CLI and receive only a scoped workspace. Never load generated code into the host.
+- Connect new capabilities through the harness, then expose a thin CLI command or tRPC procedure. Add tests for invalid input, isolation and event round trips. The engineering CLI calls the harness directly. The Grok designer receives file tools in a scoped workspace. Never load generated code into the host.
 - Read [the engineering contracts](docs/engineering.md) before changing units, storage, execution or events.

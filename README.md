@@ -1,32 +1,64 @@
-# SpaceXAI hackathon
+# TendonAI
 
-Use Git, Node 24, Bun 1.2.20 or newer, pnpm 9.0.2 and one coding agent. From the checkout root run
+**Build hardware like software.** Give a mechanical design a test it has to pass. Grok Build writes the CAD and assembly, TendonAI runs the mechanism in a physics simulation, and the agent can revise the design using measured failures.
 
-```bash
-pnpm setup:dev
-pnpm verify
+> Design a four-wheel electric rover that travels 5 metres within 10 seconds, climbs a 15-degree ramp and reaches the elevated platform without tipping over.
+
+![Grok-designed rover climbing the ramp in the TendonAI workspace, with the assembly tree and measured requirements](docs/evidence/grok.jpg)
+
+This rover travelled **8.534 m in 10 simulated seconds**. It passed on its first scored iteration. [Rebuild the exact design](docs/DEMO.md) without a Grok account, or [inspect the measurements](docs/evidence/evaluation.json). A separate [two-run experiment](docs/EXPERIMENTS.md) shows what changes when the rover falls short.
+
+## What happens after a prompt?
+
+1. **Define the test.** The harness extracts vehicle targets or asks a read-only planner to select supported measurements. It stores the validated criteria outside the editable design. [Planning](packages/harness/src/requirements.ts) · [Terrain](apps/server/src/terrain.ts)
+2. **Build the mechanism.** Grok writes Replicad geometry in `design.ts` and specifies bodies, materials, joints and motors in `assembly.json`. A Docker worker builds the geometry. [Agent](packages/agent/src/grok.ts) · [CAD](packages/cad/src/runtime.ts)
+3. **Run the test.** Rapier simulates forces, collisions and constrained motion headlessly. The evaluator scores recorded frames. A good-looking preview alone cannot pass. [Physics](packages/physics/src/index.ts) · [Scoring](packages/evaluation/src/index.ts)
+4. **Revise and replay.** For scored tasks, the harness can use up to three attempts. A failed test provides measurements and, when available, images for the next edit. Engineers can replay saved iterations in the browser. [Iteration loop](packages/harness/src/harness.ts) · [Review images](apps/web/src/entities/assembly/model/render-review.ts)
+
+## Quickstart
+
+Use Node 24, pnpm 9.0.2, Bun 1.2.20 or newer and a running Docker engine. Run from the repository root.
+
+```sh
+pnpm install --frozen-lockfile
+pnpm cad:setup
+export EXPERIMENTS_ROOT="$PWD/experiments"
+bun apps/server/src/seed-vehicle.ts --ramp
 ```
 
-Setup installs dependencies and hooks, creates `.env` if missing and runs `pnpm run doctor`. Plain `pnpm doctor` runs pnpm’s built-in check. The server needs `MONGODB_URI` and `MONGODB_DB_NAME` in `.env`; see [Database](#database).
+This runs two physics tests with scripted motor settings, prints the scores and gives you a replay path. It needs neither a database nor an AI account. For the actual Grok-generated source and a fresh live prompt, follow [the demo](docs/DEMO.md).
 
-Once the owner publishes the default branch, ask your agent to implement an issue, for example **Implement SPA-14**. This includes push, draft PR and Linear updates. See [permissions](AGENTS.md).
+### View the replay
 
-## Database
+In the same terminal, start local MongoDB and the API. Use a separate database for development. The server binds to loopback and has no user authentication.
 
-The server requires MongoDB and refuses to start, naming the missing variables, without `MONGODB_URI` and `MONGODB_DB_NAME`. Copy the real `MONGODB_URI` yourself from Railway (project spacexai-hackathon → MongoDB service → Variables), using the scoped development login, never the admin URI. Set `MONGODB_DB_NAME=spacexai`. The public TCP proxy is unencrypted, so store only synthetic data and use throwaway passwords.
-
-Bun reads `.env` from its working directory, so point it at the root file explicitly.
-
-```bash
-cd apps/server && bun --env-file=../../.env --watch src/main.ts
+```sh
+docker compose up -d --wait mongo
+MONGODB_URI=mongodb://127.0.0.1:27017 MONGODB_DB_NAME=tendon_demo \
+  AGENT_PROVIDER=disabled PORT=3001 pnpm --filter @repo/server dev
 ```
 
-Tests never use that database. Database tests run only with `MONGODB_TEST_URI` set to an isolated standalone MongoDB, each in a throwaway database that is dropped afterwards. They are skipped without it and refused when it matches `MONGODB_URI` or a Railway host.
+In another terminal, run `pnpm --filter @repo/web dev`. Append the printed `/?experiment=…` path to the web URL. Select an iteration and press Play. [Check API health](http://127.0.0.1:3001/health). To generate designs, [enable Grok Build](docs/GROK.md) and create a project.
 
-```bash
-pnpm --filter @repo/server test
-MONGODB_TEST_URI='mongodb://127.0.0.1:27017' pnpm --filter @repo/server test
-```
+## Scope
+
+The current prototype tests rigid-body motion, contact and selected dimensions. It cannot certify strength, fatigue, manufacturing tolerances or safety. Unsupported checks remain unverified. Saved artifacts include source files, meshes, simulation frames and evaluations. [STEP and STL export](packages/cad/src/index.ts) are still stubs.
+
+| Read next                                    | What to look for                                   |
+| -------------------------------------------- | -------------------------------------------------- |
+| [Demo](docs/DEMO.md)                         | Rerun a recorded design or start a live experiment |
+| [Experiments](docs/EXPERIMENTS.md)           | Measured results, failures, and repeatable checks  |
+| [Grok Build](docs/GROK.md)                   | Agent roles, tools, permissions and login          |
+| [Architecture](ARCHITECTURE.md)              | Execution boundaries and data flow                 |
+| [Engineering contracts](docs/engineering.md) | File formats, units and API details                |
+| [Contributor instructions](AGENTS.md)        | Package ownership and extension rules              |
+
+## Development
+
+`pnpm setup:dev` installs dependencies and hooks, creates a missing `.env` and runs `pnpm run doctor`. Replace placeholder database values before starting the server or supply the environment overrides above. Use `pnpm verify` for the workspace checks. MongoDB integration tests require a separate `MONGODB_TEST_URI` on an isolated test host.
+
+<details>
+<summary>Contributor tools, parallel work and troubleshooting</summary>
 
 ## Personal setup
 
@@ -99,3 +131,5 @@ Before handoff, fetch again and check for changes to shared contracts. Coordinat
 - `pnpm verify` checks formatting and runs lint, check-types, test and build through Turbo. Empty workspaces execute zero tasks. Each package must declare its own scripts.
 - `pnpm lint`, `pnpm check-types` and `pnpm build` run individually. `pnpm format` rewrites files across the repository.
 - If hooks or binaries are missing, rerun setup. If login fails, check `gh auth status` or `railway whoami`. For failed deployments follow [Railway diagnostics](.agents/skills/deployment/SKILL.md) with the [CLI or MCP](https://docs.railway.com/ai/mcp-server).
+
+</details>

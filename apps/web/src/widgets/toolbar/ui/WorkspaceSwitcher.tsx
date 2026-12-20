@@ -2,7 +2,6 @@ import { useNavigate, useSearch } from '@tanstack/react-router';
 import { ChevronsUpDown, LayoutGrid, Plus } from 'lucide-react';
 
 import { useDesign, useDesigns, useCreateDesign } from '@/entities/workspace';
-import { useConversation } from '@/features/send-prompt';
 import { useShape } from '@/shared/lib/shape-context';
 import { typeClass } from '@/shared/lib/size-context';
 import { cn } from '@/shared/lib/utils';
@@ -19,8 +18,6 @@ export function WorkspaceSwitcher() {
     const designs = useDesigns();
 
     const current = useDesign(designId);
-
-    const live = useConversation((state) => state.phase === 'submitted' || state.phase === 'streaming');
 
     const create = useCreateDesign();
 
@@ -60,7 +57,6 @@ export function WorkspaceSwitcher() {
                             index={index}
                             label={design.name}
                             checked={design.id === designId}
-                            disabled={live && design.id !== designId}
                             onSelect={() => {
 
                                 if (design.id !== designId) open(design.id);
@@ -73,16 +69,10 @@ export function WorkspaceSwitcher() {
                         index={list.length + (designs.isError ? 1 : 0)}
                         icon={Plus}
                         label="Create project"
-                        disabled={live || create.isPending}
+                        disabled={create.isPending}
                         onSelect={() => create.mutate(undefined, { onSuccess: (design) => open(design.id) })}
                     />
-                    <MenuItem
-                        index={list.length + (designs.isError ? 2 : 1)}
-                        icon={LayoutGrid}
-                        label="All projects"
-                        disabled={live}
-                        onSelect={() => void navigate({ search: {} })}
-                    />
+                    <MenuItem index={list.length + (designs.isError ? 2 : 1)} icon={LayoutGrid} label="All projects" onSelect={() => void navigate({ search: {} })} />
                 </DropdownContent>
             </DropdownMenu>
             {create.error && (

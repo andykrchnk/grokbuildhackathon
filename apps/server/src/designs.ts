@@ -10,6 +10,7 @@ export interface DesignDocument {
     id: string;
     name: string;
     inferName?: boolean;
+    deletedAt?: Date;
     experimentId?: string;
     /** Last message sequence number handed out; incremented atomically. */
     messageSeq: number;
@@ -79,14 +80,19 @@ async function create({ db, name }: { db: Db; name?: string }): Promise<DesignRe
 /** All designs, most recently updated first. */
 async function list({ db }: { db: Db }): Promise<DesignRecord[]> {
 
-    const documents = await (await collection({ db })).find({}).sort({ updatedAt: -1, id: 1 }).toArray();
+    const documents = await (
+        await collection({ db })
+    )
+        .find({ deletedAt: { $exists: false } })
+        .sort({ updatedAt: -1, id: 1 })
+        .toArray();
 
     return documents.map(toRecord);
 }
 
 async function get({ db, designId }: { db: Db; designId: string }): Promise<DesignRecord> {
 
-    const document = await (await collection({ db })).findOne({ id: designId });
+    const document = await (await collection({ db })).findOne({ id: designId, deletedAt: { $exists: false } });
 
     return document ? toRecord(document) : notFound();
 }
@@ -120,7 +126,7 @@ async function reserveExperiment({ db, designId, experimentId, requirements }: {
 
     const designs = await collection({ db });
 
-    const filter = { id: designId, experimentId: { $exists: false } };
+    const filter = { id: designId, deletedAt: { $exists: false }, experimentId: { $exists: false } };
 
     const link = { experimentId, updatedAt: new Date() };
 
@@ -145,9 +151,19 @@ async function releaseExperiment({ db, designId, experimentId }: { db: Db; desig
 /** Hands out the next message sequence number for a design and marks it updated. */
 async function nextSeq({ db, designId }: { db: Db; designId: string }): Promise<number> {
 
-    const document = await (await collection({ db })).findOneAndUpdate({ id: designId }, { $inc: { messageSeq: 1 }, $set: { updatedAt: new Date() } }, { returnDocument: 'after' });
+    const document = await (
+        await collection({ db })
+    ).findOneAndUpdate({ id: designId, deletedAt: { $exists: false } }, { $inc: { messageSeq: 1 }, $set: { updatedAt: new Date() } }, { returnDocument: 'after' });
 
     return document ? document.messageSeq : notFound();
 }
 
-export const $$designs = { create, list, get, reserveExperiment, releaseExperiment, nextSeq } as const;
+// A shared project can be removed without destroying its experiment history.
+async function remove({ db, designId }: { db: Db; designId: string }) {
+
+    await (await collection({ db })).updateOne({ id: designId, deletedAt: { $exists: false } }, { $set: { deletedAt: new Date() } });
+
+    return { designId };
+}
+
+export const $$designs = { create, delete: remove, list, get, reserveExperiment, releaseExperiment, nextSeq } as const;

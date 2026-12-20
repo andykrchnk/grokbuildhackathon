@@ -76,7 +76,51 @@ export const AssemblyDefinitionZod = z
     });
 export type AssemblyDefinition = z.infer<typeof AssemblyDefinitionZod>;
 
-export const DesignSourceZod = z.strictObject({ design: z.string().refine((text) => text.trim().length > 0), assembly: AssemblyDefinitionZod });
+// A linkage drawn in assembled millimetres needs only one anchor per hinge.
+// Expand at input so physics, exports and snapshots keep the canonical SI schema.
+const HingeFields = [IdentifierZod, IdentifierZod, IdentifierZod, z.tuple([z.number(), z.number(), z.number()]), z.enum(['x', 'y', 'z'])] as const;
+
+const HingeZod = z.union([z.tuple(HingeFields), z.tuple([...HingeFields, z.tuple([z.number(), z.number().positive()])])]);
+
+const LinkageZod = z
+    .strictObject({
+        version: z.literal(1),
+        name: z.string(),
+        links: z.array(z.tuple([IdentifierZod, z.string(), PartZod.shape.motion, MaterialZod])),
+        hinges: z.array(HingeZod),
+    })
+    .transform(({ version, name, links, hinges }) => {
+
+        const frame = (x = 0, y = 0, z = 0) => ({ position: { x: x / 1000, y: y / 1000, z: z / 1000 }, rotation: { x: 0, y: 0, z: 0, w: 1 } });
+
+        return {
+            version,
+            name,
+            parts: links.map(([id, label, motion, material]) => ({ id, name: label, motion, material, geometry: id, transform: frame() })),
+            joints: hinges.map(([id, partA, partB, point, axis, drive]) => ({
+                id,
+                type: 'revolute',
+                partA,
+                partB,
+                frameA: frame(...point),
+                frameB: frame(...point),
+                axis: { x: Number(axis === 'x'), y: Number(axis === 'y'), z: Number(axis === 'z') },
+                ...(drive ? { motor: { targetVelocity: drive[0], maxTorque: drive[1] } } : {}),
+            })),
+        };
+    });
+
+export const DesignSourceZod = z.strictObject({
+    design: z.string().refine((text) => text.trim().length > 0),
+    assembly: z.preprocess((value) => {
+
+        if (typeof value !== 'object' || !value || !('links' in value)) return value;
+
+        const parsed = LinkageZod.safeParse(value);
+
+        return parsed.success ? parsed.data : value;
+    }, AssemblyDefinitionZod),
+});
 export type DesignSource = z.infer<typeof DesignSourceZod>;
 
 export const DesignPreviewZod = z.object({

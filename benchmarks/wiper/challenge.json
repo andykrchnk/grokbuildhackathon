@@ -1,0 +1,38 @@
+{
+    "id": "wiper",
+    "brief": "Drive the crank of a four-bar windshield wiper so the rocker completes at least three 70° sweeps in 4.8 seconds, returns within 3°, and keeps hinge anchors within 0.5 mm.",
+    "input": {
+        "task": { "requirements": "Drive a four-bar windshield wiper through three 70 degree sweeps." },
+        "environment": { "gravity": { "x": 0, "y": -9.81, "z": 0 }, "objects": [] },
+        "objectives": []
+    },
+    "tests": {
+        "seconds": 4.8,
+        "part": "rocker",
+        "driver": "crank",
+        "axis": "z",
+        "unsupported": [],
+        "checks": [
+            { "metric": "sweep", "operator": "atLeast", "target": 70 },
+            { "metric": "cycles", "operator": "atLeast", "target": 3 },
+            { "metric": "returnError", "operator": "atMost", "target": 3 },
+            { "metric": "jointGap", "operator": "atMost", "target": 0.5 },
+            { "metric": "reverseTravel", "operator": "atMost", "target": 1 }
+        ]
+    },
+    "fixtures": [
+        {
+            "id": "working",
+            "design": "../../examples/wiper/design.ts",
+            "assembly": "../../examples/wiper/assembly.json",
+            "expect": "pass"
+        },
+        {
+            "id": "undriven",
+            "design": "../../examples/wiper/design.ts",
+            "assembly": "fixtures/undriven/assembly.json",
+            "expect": "fail",
+            "fails": ["test-1"]
+        }
+    ]
+}

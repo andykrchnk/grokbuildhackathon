@@ -508,7 +508,13 @@ async function send(text: string, clientMessageId: string) {
 
         sent = true;
 
-        if (!isCurrent(current)) return;
+        if (!isCurrent(current)) {
+
+            // The user may have reopened this project before the server assigned its session.
+            refreshServer(designId);
+
+            return;
+        }
 
         current.assistantId = result.assistantMessage.id;
         update({
@@ -660,12 +666,13 @@ export function useDesignConversation(design: DesignRecord | undefined) {
         refetchOnWindowFocus: false,
     });
 
-    const { data, error, isError } = history;
+    const { data, error, isError, isFetchedAfterMount } = history;
 
     useEffect(() => {
 
-        if (designId && data) hydrate(designId, data, design?.experimentId);
-    }, [data, designId, design?.experimentId]);
+        // A cached streaming turn may have finished while another project was open.
+        if (designId && data && (isFetchedAfterMount || !liveTail(data))) hydrate(designId, data, design?.experimentId);
+    }, [data, designId, design?.experimentId, isFetchedAfterMount]);
 
     useEffect(() => {
 

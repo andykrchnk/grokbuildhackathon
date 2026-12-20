@@ -1,0 +1,59 @@
+{
+    "id": "rover",
+    "brief": "Drive a four-wheel rover at least 5 metres in 10 seconds, climb the 15-degree ramp, reach the elevated platform and keep peak tilt at or below 30°.",
+    "input": {
+        "task": {
+            "requirements": "Drive a rover 5 m in 10 s up a 15° ramp",
+            "simulation": { "trackPartId": "chassis", "timeStep": 0.008333333333333333, "steps": 1200 }
+        },
+        "environment": {
+            "gravity": { "x": 0, "y": -9.81, "z": 0 },
+            "objects": [
+                {
+                    "id": "ground",
+                    "shape": { "type": "box", "size": { "x": 3, "y": 0.2, "z": 3 } },
+                    "transform": {
+                        "position": { "x": -0.5, "y": -0.1, "z": 0 },
+                        "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 }
+                    }
+                },
+                {
+                    "id": "ramp",
+                    "shape": { "type": "box", "size": { "x": 2.070552360820166, "y": 0.2, "z": 3 } },
+                    "transform": {
+                        "position": { "x": 2.025881904510252, "y": 0.17135660980221584, "z": 0 },
+                        "rotation": { "x": 0, "y": 0, "z": 0.13052619222005157, "w": 0.9914448613738104 }
+                    }
+                },
+                {
+                    "id": "platform",
+                    "shape": { "type": "box", "size": { "x": 30, "y": 0.2, "z": 3 } },
+                    "transform": {
+                        "position": { "x": 18, "y": 0.4358983848622454, "z": 0 },
+                        "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 }
+                    }
+                }
+            ]
+        },
+        "objectives": [
+            { "id": "distance", "metric": "forwardDistance", "operator": "atLeast", "target": 5, "unit": "m" },
+            { "id": "upright", "metric": "maximumTilt", "operator": "atMost", "target": 30, "unit": "deg" },
+            { "id": "platform", "metric": "platformTravel", "operator": "atLeast", "target": 0.3, "unit": "m" }
+        ]
+    },
+    "fixtures": [
+        {
+            "id": "working",
+            "design": "../../examples/ramp-rover/design.ts",
+            "assembly": "fixtures/working/assembly.json",
+            "expect": "pass"
+        },
+        {
+            "id": "slow",
+            "design": "../../examples/ramp-rover/design.ts",
+            "assembly": "fixtures/slow/assembly.json",
+            "expect": "fail",
+            "fails": ["distance", "platform"]
+        }
+    ]
+}

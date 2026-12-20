@@ -20,7 +20,7 @@ import { $$world, type WorldConfig } from '@repo/physics';
 import { $$evaluation, $$metrics } from '@repo/evaluation';
 
 import { plan, platformTravel, validateVehicle } from './requirements.ts';
-import { $$experiment, type Workspace } from './experiment.ts';
+import { $$experiment, type InitialDraft, type Workspace } from './experiment.ts';
 
 // Only serializable inputs cross this boundary. Never import design files into the host.
 export interface DesignSandbox {
@@ -109,10 +109,23 @@ async function evaluate(context: HarnessContext, iterationId: string): Promise<E
     return $$evaluation.evaluate(await $$experiment.replay(context, iterationId), experiment.objectives);
 }
 
-type Candidate = { source: DesignSource; design: CompiledDesign; live?: Optimization['live'] };
+function checkVehicle(design: CompiledDesign, settings: SimulationConfig, { tests, objectives, environment }: Experiment) {
+
+    if (tests || settings.trackPartId !== 'chassis') return false;
+
+    const ramp = objectives.some((o) => o.metric === 'platformTravel');
+
+    validateVehicle(design, { ramp, width: environment.objects[0]?.shape.type === 'box' ? environment.objects[0].shape.size.z : 3 });
+
+    return ramp;
+}
+
+type Candidate = { source: DesignSource; design: CompiledDesign; simulation?: Promise<SimulationResult>; live?: Optimization['live'] };
 async function runIteration(context: HarnessContext, config: SimulationConfig, input?: DesignSandbox | Candidate): Promise<Iteration> {
 
-    const { task, objectives, environment, tests } = await $$experiment.get(context);
+    const experiment = await $$experiment.get(context);
+
+    const { task, objectives, environment, tests } = experiment;
 
     if (!objectives.length) throw new DesignFormatError('Set measurable objectives before running an iteration.');
 
@@ -128,10 +141,7 @@ async function runIteration(context: HarnessContext, config: SimulationConfig, i
 
     const settings = task.simulation ?? config;
 
-    const ramp = !tests && settings.trackPartId === 'chassis' && objectives.some((o) => o.metric === 'platformTravel');
-
-    if (!tests && settings.trackPartId === 'chassis')
-        validateVehicle(design, { ramp, width: environment.objects[0]?.shape.type === 'box' ? environment.objects[0].shape.size.z : 3 });
+    const ramp = checkVehicle(design, settings, experiment);
 
     const id = crypto.randomUUID();
 
@@ -139,9 +149,9 @@ async function runIteration(context: HarnessContext, config: SimulationConfig, i
 
     context.emit?.({ ...event(), type: 'simulation.started' });
 
-    const onFrame = candidate?.live?.(DesignPreviewZod.parse(design), settings);
+    const onFrame = candidate?.simulation ? undefined : candidate?.live?.(DesignPreviewZod.parse(design), settings);
 
-    const simulation = await runPhysics(context, design, environment, settings, onFrame);
+    const simulation = await (candidate?.simulation ?? runPhysics(context, design, environment, settings, onFrame));
 
     if (ramp) simulation.frames[simulation.frames.length - 1].measurements.push({ metric: 'platformTravel', value: platformTravel(simulation, environment.objects), unit: 'm' });
 
@@ -161,6 +171,7 @@ async function runIteration(context: HarnessContext, config: SimulationConfig, i
 }
 
 export interface Optimization {
+    draft?: InitialDraft;
     live?: (model: DesignPreview, config: SimulationConfig) => (frame: SimulationFrame) => Promise<void>;
     signal: AbortSignal;
     compile: DesignSandbox['compile'];
@@ -228,12 +239,15 @@ async function design(context: HarnessContext, options: Optimization) {
             options.progress('Repairing assembly: ' + reason);
             await options.edit(path, '\nYour last draft is in the workspace. Read it and repair these validation errors: ' + reason, history);
         },
+        { draft: options.draft },
     );
 }
 
 async function optimize(context: HarnessContext, options: Optimization) {
 
-    const { task, objectives, tests, environment } = await $$experiment.get(context);
+    const experiment = await $$experiment.get(context);
+
+    const { task, objectives, tests, environment } = experiment;
 
     const config = task.simulation;
 
@@ -305,6 +319,25 @@ async function optimize(context: HarnessContext, options: Optimization) {
 
         let evaluated = false;
 
+        // The monitor reuses the compiled object only for byte-identical final files.
+        // Draft physics can overlap agent output, but only review can save or score it.
+        let early: { design: CompiledDesign; simulation: Promise<SimulationResult> } | undefined;
+
+        const live = options.live;
+
+        const simulateDraft = live
+            ? (design: CompiledDesign) => {
+
+                  checkVehicle(design, config, experiment);
+
+                  const simulation = runPhysics(context, design, environment, config, live(DesignPreviewZod.parse(design), config));
+
+                  early = { design, simulation };
+                  // Observe a rejected draft immediately. A matching final draft rethrows it below.
+                  void simulation.catch(() => undefined);
+              }
+            : undefined;
+
         try {
 
             await $$experiment.edit(
@@ -330,7 +363,12 @@ async function optimize(context: HarnessContext, options: Optimization) {
                 options.preview,
                 async (source, design) => {
 
-                    const iteration = await runIteration(context, config, { source, design, live: options.live });
+                    const iteration = await runIteration(context, config, {
+                        source,
+                        design,
+                        live: options.live,
+                        simulation: early?.design === design ? early.simulation : undefined,
+                    });
 
                     evaluated = true;
                     history.push(iteration);
@@ -373,6 +411,7 @@ async function optimize(context: HarnessContext, options: Optimization) {
                     options.progress('Attempt ' + attempt + ' of 3 · Repairing assembly · ' + reason);
                     await options.edit(path, brief.instructions + ' Read the current draft and fix the validation failure: ' + reason, history.slice(-3));
                 },
+                { draft: attempt === 1 ? options.draft : undefined, simulate: simulateDraft },
             );
 
             evaluatedAny ||= evaluated;

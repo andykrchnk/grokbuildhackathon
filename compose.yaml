@@ -4,18 +4,18 @@
 name: tendonai
 
 services:
-  mongo:
-    image: mongo:8.0
-    restart: unless-stopped
-    ports:
-      - '127.0.0.1:27017:27017'
-    volumes:
-      - mongo-data:/data/db
-    healthcheck:
-      test: ['CMD', 'mongosh', '--quiet', '--eval', 'db.adminCommand("ping").ok']
-      interval: 5s
-      timeout: 5s
-      retries: 20
+    mongo:
+        image: mongo:8.0
+        restart: unless-stopped
+        ports:
+            - '127.0.0.1:27017:27017'
+        volumes:
+            - mongo-data:/data/db
+        healthcheck:
+            test: ['CMD', 'mongosh', '--quiet', '--eval', 'db.adminCommand("ping").ok']
+            interval: 5s
+            timeout: 5s
+            retries: 20
 
 volumes:
-  mongo-data:
+    mongo-data:

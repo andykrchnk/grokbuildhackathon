@@ -2,6 +2,7 @@ import { resolve } from 'node:path';
 
 import { $$harness } from '@repo/harness';
 
+import { createSnapshots } from './snapshots.ts';
 import { createAgentAuth } from './agent-auth.ts';
 import { createAgentProvider } from './agent-provider.ts';
 import { ConfigError, parseServerConfig } from './config.ts';
@@ -30,7 +31,12 @@ const database = await connectDatabase({ uri: config.MONGODB_URI, dbName: config
     exitWith(`Could not connect to MongoDB (${error instanceof Error ? error.name : 'unknown error'}). Check MONGODB_URI and MONGODB_DB_NAME.`),
 );
 
-const context = { ...createContext(resolve(config.EXPERIMENTS_ROOT), createAgentProvider(process.env), $$harness.createSandbox(), createAgentAuth(process.env)), db: database.db };
+const root = resolve(config.EXPERIMENTS_ROOT);
+
+const context = {
+    ...createContext(root, createAgentProvider(process.env), $$harness.createSandbox(), createAgentAuth(process.env), createSnapshots(database.db, root)),
+    db: database.db,
+};
 
 const server = Bun.serve({ hostname: '127.0.0.1', port: config.PORT, fetch: createApp(context).fetch, idleTimeout: 0 });
 

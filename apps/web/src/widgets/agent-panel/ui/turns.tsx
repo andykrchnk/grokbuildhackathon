@@ -117,24 +117,17 @@ export function AgentSetup({ auth }: { auth: ReturnType<typeof useAgentAuth> }) 
     );
 }
 
-export function AssistantTurn({ turn, live }: { turn: ChatTurn; live: boolean }) {
-
-    const waiting = live && !turn.text && turn.tools.length === 0;
+export function AssistantTurn({ turn, live, showEnding }: { turn: ChatTurn; live: boolean; showEnding: boolean }) {
 
     const showResult = turn.result && (turn.text || turn.tools.length > 0 || !live);
 
-    const ended = live ? undefined : turn.status === 'failed' ? 'Run failed.' : turn.status === 'cancelled' ? 'Stopped.' : undefined;
+    const ended = live || !showEnding ? undefined : turn.status === 'failed' ? 'Run failed.' : turn.status === 'cancelled' ? 'Stopped.' : undefined;
 
     const steps = turn.tools.length === 1 ? '1 step' : turn.tools.length + ' steps';
 
     return (
-        <ChatMessage from="assistant" className="w-full max-w-full">
-            <div className="flex w-full flex-col gap-4">
-                {waiting && (
-                    <ThinkingSteps running className="w-full">
-                        <ThinkingStepsHeader>Starting run</ThinkingStepsHeader>
-                    </ThinkingSteps>
-                )}
+        <ChatMessage from="assistant" className="w-full max-w-full [&>div]:py-0">
+            <div className="flex w-full flex-col gap-2">
                 {turn.tools.length > 0 && (
                     <ThinkingSteps running={live} className="w-full">
                         <ThinkingStepsHeader meta={steps}>{live ? 'Running' : 'Ran'}</ThinkingStepsHeader>

@@ -60,7 +60,11 @@ async function createLinkedExperiment({ ctx, db, designId, input }: { ctx: Serve
 
     try {
 
-        return await $$experiment.create({ ...ctx.store, experimentId }, needsTerrain(input.task.requirements) ? input : $$harness.plan(input));
+        const created = await $$experiment.create({ ...ctx.store, experimentId }, needsTerrain(input.task.requirements) ? input : $$harness.plan(input));
+
+        await ctx.snapshots?.save(experimentId);
+
+        return created;
     } catch (error) {
 
         await $$designs.releaseExperiment({ db, designId, experimentId }).catch(() => undefined);
@@ -96,7 +100,7 @@ function recordRun({ ctx, db, experimentId, messageId, intervalMs }: { ctx: Serv
 
         if (!iterationId) return undefined;
 
-        const iterations = await $$experiment.getIterations({ ...ctx.store, experimentId }).catch(() => []);
+        const iterations = await $$experiment.getIterations({ ...ctx.store, ...(await ctx.snapshots?.open(experimentId)), experimentId }).catch(() => []);
 
         const index = iterations.findIndex((iteration) => iteration.id === iterationId);
 
@@ -248,7 +252,7 @@ async function send({ ctx, input, intervalMs = CHAT_WRITE_INTERVAL_MS }: { ctx: 
 
         const history = (await $$messages.list({ db, designId: design.id })).filter((message) => message.seq < user.seq);
 
-        const modelName = await $$experiment.preview({ ...ctx.store, experimentId }).then(
+        const modelName = await $$experiment.preview({ ...ctx.store, ...(await ctx.snapshots?.open(experimentId)), experimentId }).then(
             (preview) => preview.assembly.name,
             () => undefined,
         );
