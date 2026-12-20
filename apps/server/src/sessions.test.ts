@@ -378,7 +378,17 @@ test('independent planning freezes dimensions, feeds a failed replay to the desi
 
     const streams = new Map<number, number[]>();
 
-    const plan: TestPlan = { seconds: 1, axis: 'x', part: 'axle', driver: null, checks: [{ metric: 'width', operator: 'atLeast', target: 100 }], unsupported: [] };
+    const plan: TestPlan = {
+        seconds: 1,
+        axis: 'x',
+        part: 'axle',
+        driver: null,
+        checks: [
+            { metric: 'width', operator: 'atLeast', target: 100 },
+            { metric: 'height', operator: 'atMost', target: 30 },
+        ],
+        unsupported: [],
+    };
 
     const png = Buffer.from('fixture');
 
@@ -404,7 +414,7 @@ test('independent planning freezes dimensions, feeds a failed replay to the desi
                     yield {
                         ...base,
                         type: 'agent.message',
-                        message: JSON.stringify({ part: input.instructions.includes('revisedAxle') ? 'revisedAxle' : 'axle', driver: null, covered: ['test-0'] }),
+                        message: JSON.stringify({ part: input.instructions.includes('revisedAxle') ? 'revisedAxle' : 'axle', driver: null, covered: ['test-0', 'test-1'] }),
                     };
 
                     return;
@@ -433,8 +443,25 @@ test('independent planning freezes dimensions, feeds a failed replay to the desi
                     expect(sketches).toEqual(['axle']);
                 }
 
-                if (input.previousIterations.length) expect(input.instructions).toContain('width measured 50.000');
-                await writeFile(join(input.workspace, 'design.ts'), design + (input.previousIterations.length ? '\n// wider' : ''));
+                const attempt = input.previousIterations.length;
+
+                if (attempt === 1) {
+
+                    expect(input.instructions).toContain('width measured 50.000');
+                    expect(input.instructions).toContain('"expected":100');
+                    expect(input.instructions).toContain('"measured":50');
+                    expect(input.instructions).toContain('"contactPairs":[]');
+                }
+
+                if (attempt === 2) {
+
+                    expect(input.instructions).toContain('"regressions":["test-1"]');
+                    expect(input.instructions).toContain('"publishedIteration":"' + input.previousIterations[0].id + '"');
+                    expect(input.instructions).toContain('height measured 90.000');
+                    expect(await readFile(join(input.workspace, 'design.ts'), 'utf8')).toBe(design);
+                }
+
+                await writeFile(join(input.workspace, 'design.ts'), design + (attempt === 1 ? '\n// wider but tall' : attempt === 2 ? '\n// wider' : ''));
                 await writeFile(join(input.workspace, 'assembly.json'), assembly);
 
                 if (!input.previousIterations.length) {
@@ -455,7 +482,7 @@ test('independent planning freezes dimensions, feeds a failed replay to the desi
                     vertices: [
                         { x: 0, y: 0, z: 0 },
                         { x: source.design.includes('wider') ? 0.12 : 0.05, y: 0, z: 0 },
-                        { x: 0, y: 0.02, z: 0 },
+                        { x: 0, y: source.design.includes('but tall') ? 0.09 : 0.02, z: 0 },
                     ],
                     triangles: [[0, 1, 2]],
                 };
@@ -500,7 +527,7 @@ test('independent planning freezes dimensions, feeds a failed replay to the desi
     try {
 
         await $$experiment.create(target, {
-            task: { requirements: 'An axle at least 100 mm wide' },
+            task: { requirements: 'An axle at least 100 mm wide and at most 30 mm high' },
             environment: { gravity: { x: 0, y: -9.81, z: 0 }, objects: [] },
             objectives: [],
         });
@@ -512,10 +539,10 @@ test('independent planning freezes dimensions, feeds a failed replay to the desi
         const { id: designId } = await caller.design.create({ name: 'Axle' });
 
         await $$designs.reserveExperiment({ db, designId, experimentId });
-        await caller.agent.sendMessage({ designId, clientMessageId: crypto.randomUUID(), message: 'An axle at least 100 mm wide' });
+        await caller.agent.sendMessage({ designId, clientMessageId: crypto.randomUUID(), message: 'An axle at least 100 mm wide and at most 30 mm high' });
         expect((await done.promise).type).toBe('agent.completed');
-        expect(roles).toEqual(['planner', 'design', 'reviewer', 'design', 'reviewer', 'observer']);
-        expect(streams.size).toBe(2);
+        expect(roles).toEqual(['planner', 'design', 'reviewer', 'design', 'reviewer', 'design', 'reviewer', 'observer']);
+        expect(streams.size).toBe(3);
 
         for (const times of streams.values()) {
 
@@ -528,11 +555,11 @@ test('independent planning freezes dimensions, feeds a failed replay to the desi
 
         const iterations = await $$experiment.getIterations(target);
 
-        expect(iterations.map((i) => i.evaluation.passed)).toEqual([false, true]);
+        expect(iterations.map((i) => i.evaluation.passed)).toEqual([false, false, true]);
 
-        const replay = await $$experiment.replay(target, iterations[1].id);
+        const replay = await $$experiment.replay(target, iterations[2].id);
 
-        expect(replay.binding).toEqual({ part: 'revisedAxle', driver: null, covered: ['test-0'] });
+        expect(replay.binding).toEqual({ part: 'revisedAxle', driver: null, covered: ['test-0', 'test-1'] });
         expect(replay.config.trackPartId).toBe('revisedAxle');
 
         for (let attempt = 0; attempt < 100; attempt++) {
@@ -541,7 +568,7 @@ test('independent planning freezes dimensions, feeds a failed replay to the desi
             await Bun.sleep(5);
         }
 
-        expect((await caller.chat.history({ designId })).at(-1)).toMatchObject({ status: 'complete', iterationIndex: 1 });
+        expect((await caller.chat.history({ designId })).at(-1)).toMatchObject({ status: 'complete', iterationIndex: 2 });
 
         const tests = (await $$experiment.get(target)).tests;
 
