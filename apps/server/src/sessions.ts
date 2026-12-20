@@ -435,7 +435,14 @@ export function createSessions(store: ExperimentStore, provider: AgentProvider, 
             const base = { experimentId, sessionId, eventId: crypto.randomUUID(), timestamp: new Date().toISOString() };
 
             if (timedOut || (error instanceof Error && error.name === 'TimeoutError'))
-                store.emit?.({ ...base, type: 'agent.failed', reason: 'Generation timed out. Any completed iterations are still saved.' });
+                store.emit?.({
+                    ...base,
+                    type: 'agent.failed',
+                    reason:
+                        error instanceof ReviewError
+                            ? 'Review timed out. The compiled candidate was saved without a physics score.'
+                            : 'Generation timed out. Any completed iterations are still saved.',
+                });
             else if (success) store.emit?.({ ...base, type: 'agent.completed', preview });
             else if (controller.signal.aborted) store.emit?.({ ...base, type: 'agent.cancelled' });
             else
@@ -638,6 +645,8 @@ export function createSessions(store: ExperimentStore, provider: AgentProvider, 
 
             const review: NonNullable<Optimization['review']> = async (design, plan, attempt) => {
 
+                // A slow CAD generation must not consume the independent review window.
+                if (attempt === 1) startDeadline();
                 progress('Reviewing frozen checks against the assembly · ' + attempt + ' of 3');
 
                 const parts = design.parts.map(({ id, name, motion, transform }) => ({ id, name, motion, transform }));
