@@ -1260,3 +1260,76 @@ test('review exhaustion preserves one compiled candidate without publishing or s
     assert.equal(await readFile(join(dir, saved[0], 'assembly.json'), 'utf8'), assembly);
     assert.ok((await readFile(join(dir, saved[0], 'compiled.json'), 'utf8')).includes('axle'));
 });
+
+test('CAD rejects overlapping instances and fixtures while allowing touching faces', { skip: process.env.CAD_INTEGRATION !== '1' }, async () => {
+
+    const sandbox = $$harness.createSandbox();
+
+    const transform = (x: number) => ({ position: { x, y: 0, z: 0 }, rotation: { x: 0, y: 0, z: 0, w: 1 } });
+
+    const part = (id: string, x: number) => ({
+        id,
+        name: id,
+        geometry: 'pad',
+        motion: 'dynamic',
+        material: { name: 'Steel', density: 7850, friction: 0.3 },
+        transform: transform(x),
+    });
+
+    const source = $$cad.validateSource({
+        design: "import { makeBox } from 'replicad'; export function design(){ const pad=makeBox([-5,-5,-5],[5,5,5]); return { pad }; }",
+        assembly: { version: 1, name: 'Gripper', parts: [part('left', 0), part('right', 0.01)], joints: [] },
+    });
+
+    await sandbox.compile(source);
+    await assert.rejects(
+        sandbox.compile(source, undefined, [{ id: 'workpiece', transform: transform(-0.009), shape: { type: 'box', size: { x: 0.01, y: 0.01, z: 0.01 } } }]),
+        /left \/ environment\/workpiece \(100\.000 mm³\)/,
+    );
+    source.assembly.parts[1].transform.position.x = 0.009;
+    await assert.rejects(sandbox.compile(source), /left \/ right \(100\.000 mm³\)/);
+});
+
+test('the designer receives fixture intersections and only publishes the repaired pose', { skip: process.env.CAD_INTEGRATION !== '1' }, async (t) => {
+
+    const root = await mkdtemp(join(tmpdir(), 'clearance-'));
+
+    t.after(() => rm(root, { recursive: true, force: true }));
+
+    const target = { root, experimentId: 'clearance', runtime: null };
+
+    const transform = (x: number) => ({ position: { x, y: 0, z: 0 }, rotation: { x: 0, y: 0, z: 0, w: 1 } });
+
+    await $$experiment.create(target, {
+        ...input,
+        environment: { ...input.environment, objects: [{ id: 'block', shape: { type: 'sphere', radius: 0.003 }, transform: transform(0) }] },
+    });
+
+    const messages: string[] = [];
+
+    await $$harness.design(target, {
+        compile: $$harness.createSandbox().compile,
+        preview: () => {},
+        progress: () => {},
+        signal: new AbortController().signal,
+        async edit(path, feedback) {
+
+            messages.push(feedback);
+
+            const pad = {
+                id: 'pad',
+                name: 'Pad',
+                geometry: 'pad',
+                motion: 'dynamic',
+                material: { name: 'Steel', density: 7850, friction: 0.3 },
+                transform: transform(feedback ? 0.01 : 0),
+            };
+
+            await writeFile(join(path, 'design.ts'), "import { makeBox } from 'replicad'; export function design(){ const pad=makeBox([-5,-5,-5],[5,5,5]); return { pad }; }");
+            await writeFile(join(path, 'assembly.json'), JSON.stringify({ version: 1, name: 'Pad', parts: [pad], joints: [] }));
+        },
+    });
+    assert.equal(messages.length, 2);
+    assert.match(messages[1], /pad \/ environment\/block .*mm³/);
+    assert.equal((await $$experiment.preview(target)).parts[0].transform.position.x, 0.01);
+});

@@ -1,12 +1,17 @@
 import { execFile } from 'node:child_process';
 
-import { DesignFormatError, MeshDataZod, type MeshData, type DesignSource, type CompiledDesign } from '@repo/types';
+import { DesignFormatError, MeshDataZod, type MeshData, type DesignSource, type EnvironmentObject, type CompiledDesign } from '@repo/types';
 
 import { validateSource } from './source.ts';
 
+interface Scene {
+    parts: DesignSource['assembly']['parts'];
+    objects: EnvironmentObject[];
+}
+
 export interface CadRuntime {
     prewarm?(signal: AbortSignal): void;
-    run(design: string, keys: string[], signal?: AbortSignal): Promise<unknown>;
+    run(design: string, keys: string[], signal?: AbortSignal, scene?: Scene): Promise<unknown>;
 }
 
 function startRunner(signal?: AbortSignal) {
@@ -43,7 +48,7 @@ function startRunner(signal?: AbortSignal) {
         '48',
         '--tmpfs',
         '/app/packages/cad/work:rw,noexec,nosuid,nodev,size=8m,uid=1000,gid=1000',
-        'grokbuild-cad:1',
+        'grokbuild-cad:2',
     ];
 
     const { promise, resolve, reject } = Promise.withResolvers<unknown>();
@@ -113,16 +118,51 @@ export function initialize(): CadRuntime {
         void runner.result.then(cleanup, cleanup);
     }
 
-    function run(design: string, keys: string[], signal?: AbortSignal) {
+    function run(design: string, keys: string[], signal?: AbortSignal, scene: Scene = { parts: [], objects: [] }) {
 
         signal?.throwIfAborted();
 
         const runner = (signal && waiting.get(signal)) ?? startRunner(signal);
 
         if (signal) waiting.delete(signal);
-        runner.input?.end(JSON.stringify({ design, keys }));
 
-        return runner.result;
+        runner.input?.end(JSON.stringify({ design, keys, scene }));
+
+        return runner.result.then((result) => {
+
+            if (!result || typeof result !== 'object' || !('meshes' in result) || !('overlaps' in result) || !Array.isArray(result.overlaps))
+                throw new DesignFormatError('Invalid CAD inspection result.');
+
+            const names = [...scene.parts.map((part) => part.id), ...scene.objects.map((object) => 'environment/' + object.id)];
+
+            const conflicts = result.overlaps.slice(0, 8).map((pair: unknown) => {
+
+                if (!pair || typeof pair !== 'object' || !('i' in pair) || !('j' in pair) || !('volume' in pair)) throw new DesignFormatError('Invalid CAD intersection.');
+
+                const { i, j, volume } = pair;
+
+                if (
+                    typeof i !== 'number' ||
+                    typeof j !== 'number' ||
+                    !Number.isInteger(i) ||
+                    !Number.isInteger(j) ||
+                    i < 0 ||
+                    i >= scene.parts.length ||
+                    j <= i ||
+                    j >= names.length ||
+                    typeof volume !== 'number' ||
+                    !Number.isFinite(volume) ||
+                    volume <= 0
+                )
+                    throw new DesignFormatError('Invalid CAD intersection.');
+
+                return names[i] + ' / ' + names[j] + ' (' + volume.toFixed(3) + ' mm³)';
+            });
+
+            if (conflicts.length) throw new DesignFormatError('Remove initial solid overlaps before simulation: ' + conflicts.join(', '));
+
+            return result.meshes;
+        });
     }
 
     return { run, prewarm };
@@ -160,7 +200,7 @@ export function generateMesh(raw: unknown): MeshData {
     return result.data;
 }
 
-export async function compileDesign(runtime: CadRuntime, input: DesignSource, signal?: AbortSignal): Promise<CompiledDesign> {
+export async function compileDesign(runtime: CadRuntime, input: DesignSource, signal?: AbortSignal, objects: EnvironmentObject[] = []): Promise<CompiledDesign> {
 
     const { assembly, design } = validateSource(input);
 
@@ -173,7 +213,7 @@ export async function compileDesign(runtime: CadRuntime, input: DesignSource, si
         if (!keys.includes(geometry)) keys.push(geometry);
     }
 
-    const raw = await runtime.run(design, keys, signal);
+    const raw = await runtime.run(design, keys, signal, { parts: assembly.parts, objects: objects.filter(({ shape }) => shape.type === 'box' || shape.type === 'sphere') });
 
     if (!Array.isArray(raw) || raw.length !== keys.length) throw new DesignFormatError('Missing CAD geometry.');
 
