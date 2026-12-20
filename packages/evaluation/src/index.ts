@@ -185,3 +185,4 @@ function compareIterations(previous: Iteration, current: Iteration, objectives?:
 
 export const $$evaluation = { evaluate, compareIterations } as const;
 export const $$metrics = { calculate, measure } as const;
+export * from './trial.ts';

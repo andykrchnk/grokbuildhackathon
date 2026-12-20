@@ -328,6 +328,11 @@ function parseFiles({ design, json }: SourcePair) {
     return $$cad.validateSource({ design, assembly });
 }
 
+async function readDraft(path: string) {
+
+    return parseFiles(await readPair(path));
+}
+
 async function readSource(workspace: Workspace) {
 
     const dir = directory(workspace);
@@ -336,9 +341,7 @@ async function readSource(workspace: Workspace) {
 
     const path = join(dir, 'workspace');
 
-    await ensureDirectory(path);
-
-    return parseFiles(await readPair(path));
+    return readDraft(path);
 }
 
 async function iterationFile(workspace: Workspace, id: string, file: 'assembly.json' | 'simulation.json') {
@@ -626,4 +629,4 @@ async function edit(
     }
 }
 
-export const $$experiment = { startDraft, sketches, freezeTerrain, freeze, edit, create, get, list, preview, replay, readSource, getIterations, saveIteration } as const;
+export const $$experiment = { startDraft, sketches, freezeTerrain, freeze, edit, create, get, list, preview, replay, readDraft, readSource, getIterations, saveIteration } as const;
