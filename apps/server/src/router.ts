@@ -1,9 +1,14 @@
+import { open, lstat } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { join } from 'node:path';
+
 import { initTRPC, TRPCError } from '@trpc/server';
 import { z } from 'zod';
 
 import { StalePreviewError, $$harness, $$experiment, $$artifact, type ExperimentStore } from '@repo/harness';
 import {
     IdentifierZod,
+    TrialRecordingZod,
     ExperimentInputZod,
     ExperimentEventZod,
     DesignCreateInputZod,
@@ -71,6 +76,26 @@ const artifact = experiment.extend({ artifactId: IdentifierZod });
 const session = experiment.extend({ sessionId: IdentifierZod });
 
 export const appRouter = t.router({
+    trial: procedure.input(z.object({ id: IdentifierZod })).query(async ({ ctx, input }) => {
+
+        const directory = join(ctx.store.root, input.id);
+
+        if (!(await lstat(directory)).isDirectory()) throw new TRPCError({ code: 'NOT_FOUND' });
+
+        const file = await open(join(directory, 'trial.json'), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+
+        try {
+
+            const stat = await file.stat();
+
+            if (!stat.isFile() || stat.size > 64 * 1024 * 1024) throw new TRPCError({ code: 'BAD_REQUEST', message: 'Invalid recording' });
+
+            return TrialRecordingZod.parse(JSON.parse(await file.readFile('utf8')));
+        } finally {
+
+            await file.close();
+        }
+    }),
     design: {
         create: procedure.input(DesignCreateInputZod).mutation(({ ctx, input }) => $$designs.create({ db: requireDb(ctx), name: input.name })),
         delete: procedure.input(DesignIdInputZod).mutation(({ ctx, input }) => $$designs.delete({ db: requireDb(ctx), designId: input.designId })),

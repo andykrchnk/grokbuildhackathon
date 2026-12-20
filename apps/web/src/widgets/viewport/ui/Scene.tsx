@@ -4,6 +4,7 @@ import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import { ContactShadows, Environment, GizmoHelper, GizmoViewport, Grid, Lightformer, OrbitControls } from '@react-three/drei';
 import { Box3, Vector3 } from 'three';
 
+import type { Environment as TrialEnvironment } from '@repo/types';
 import { loadCourse, useSimulation } from '@/entities/simulation';
 import { buildCourse, useAssembly } from '@/entities/assembly';
 import { useCameraCommand } from '@/features/control-camera';
@@ -138,7 +139,7 @@ function Controls({ prepared, course }: { course: boolean; prepared: ReturnType<
     );
 }
 
-export default function Scene({ grid, gizmo, experimentId }: { experimentId?: string; grid: boolean; gizmo: GizmoPlacement }) {
+export default function Scene({ grid, gizmo, experimentId, fixtures }: { fixtures?: TrialEnvironment['objects']; experimentId?: string; grid: boolean; gizmo: GizmoPlacement }) {
 
     const prepared = usePreparedModel();
 
@@ -191,6 +192,18 @@ export default function Scene({ grid, gizmo, experimentId }: { experimentId?: st
             {prepared && (
                 <>
                     <Model prepared={prepared} />
+                    {fixtures && (
+                        <group position={prepared.offset} scale={prepared.scale}>
+                            {fixtures.map(({ id, shape, transform: { position: p, rotation: q } }) =>
+                                shape.type === 'box' || shape.type === 'sphere' ? (
+                                    <mesh receiveShadow key={id} position={[p.x, p.y, p.z]} quaternion={[q.x, q.y, q.z, q.w]}>
+                                        {shape.type === 'box' ? <boxGeometry args={[shape.size.x, shape.size.y, shape.size.z]} /> : <sphereGeometry args={[shape.radius]} />}
+                                        <meshStandardMaterial color={dark ? '#3d4756' : '#c4ccd5'} roughness={0.96} />
+                                    </mesh>
+                                ) : null,
+                            )}
+                        </group>
+                    )}
                     {!track && !moving && !sketching && (
                         <ContactShadows
                             key={prepared.parts[0].geometry.uuid + hidden.join(',')}

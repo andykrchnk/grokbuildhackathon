@@ -1,3 +1,4 @@
+import { FolderOpen } from 'lucide-react';
 import { Link } from '@tanstack/react-router';
 
 import { BrandMark } from '@/shared/components/brand-mark';
@@ -55,6 +56,11 @@ export function ProjectBar({ replay = false }: { replay?: boolean }) {
                 /
             </span>
             {replay ? <span className="truncate px-2 text-caption text-muted-foreground">Saved replay</span> : <WorkspaceSwitcher />}
+            <Tooltip content="Open trial" side="bottom">
+                <Link aria-label="Open trial" to="/" search={{ openTrial: true }} className="grid size-8 shrink-0 place-items-center rounded-lg hover:bg-hover">
+                    <FolderOpen className="size-4" />
+                </Link>
+            </Tooltip>
         </Elevated>
     );
 }

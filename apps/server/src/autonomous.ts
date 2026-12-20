@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { $$harness, $$experiment, $$trial } from '@repo/harness';
 import { DesignFormatError, type Trial, type DesignSource } from '@repo/types';
 
+import { recordTrial, saveRecording } from './trial-recording.ts';
 import { engineeringAgent } from './engineering-agent.ts';
 import { writeReplay } from './experiment-replay.ts';
 
@@ -25,6 +26,16 @@ export async function develop(requirements: string, output: string, initial?: De
 
     const recordings: Parameters<typeof writeReplay>[1] = [];
 
+    const snapshots: ReturnType<typeof recordTrial>[] = [];
+
+    let proposal = 0;
+
+    async function publish() {
+
+        await saveRecording(output, requirements, snapshots);
+        await writeReplay(join(output, 'replay.html'), recordings);
+    }
+
     async function plan(role: 'planner' | 'reviewer', candidate: DesignSource, reason = '') {
 
         for (let retry = 0; retry < 3; retry++) {
@@ -42,8 +53,12 @@ export async function develop(requirements: string, output: string, initial?: De
                 return trial;
             } catch (error) {
 
+                const detail = String(error).slice(0, 1200);
+
+                await save('invalid-' + role + '-' + ++proposal, { retry, detail });
+
                 if (retry === 2) throw new Error('Unable to bind ' + role + ' experiment', { cause: error });
-                reason = ' Repair invalid test specification: ' + String(error).slice(0, 1200);
+                reason = ' Repair invalid test specification: ' + detail + ' Previous proposal: ' + response.slice(0, 12000);
             }
         }
 
@@ -65,7 +80,7 @@ export async function develop(requirements: string, output: string, initial?: De
             }
 
             await save('candidate-' + attempt, source);
-            await sandbox.compile(source);
+            await $$trial.inspect(sandbox, source);
 
             if (!acceptance) {
 
@@ -112,21 +127,24 @@ export async function develop(requirements: string, output: string, initial?: De
 
                     const evidence = JSON.stringify({ program: trial.program, failures });
 
+                    snapshots.push(recordTrial(run, 'Development ' + attempt, summary, 'Awaiting diagnosis'));
                     recordings.push({ ...run, summary, diagnosis: 'Awaiting diagnosis' });
-                    await writeReplay(join(output, 'replay.html'), recordings);
+                    await publish();
 
                     const diagnosis = await ask(requirements, 'repair', evidence, source);
 
                     if (typeof diagnosis !== 'string') throw new Error('Missing diagnosis');
                     await save('diagnosis-' + attempt, { diagnosis });
                     recordings[recordings.length - 1].diagnosis = diagnosis;
-                    await writeReplay(join(output, 'replay.html'), recordings);
+                    snapshots[snapshots.length - 1].diagnosis = diagnosis;
+                    await publish();
                     feedback = 'Repair the design. Keep all IDs and the operating protocol. ' + diagnosis + ' ' + evidence;
                     break;
                 }
 
+                snapshots.push(recordTrial(run, 'Development ' + attempt, summary, mutations.map((m) => m.name + ' failed ' + m.failed.length + ' checks').join('. ')));
                 recordings.push({ ...run, summary, diagnosis: mutations.map((m) => m.name + ' failed ' + m.failed.length + ' checks').join('. ') });
-                await writeReplay(join(output, 'replay.html'), recordings);
+                await publish();
 
                 try {
 
@@ -146,7 +164,11 @@ export async function develop(requirements: string, output: string, initial?: De
                                 .map((r) => r.id + ' observed ' + r.observed + ' vs ' + r.target)
                                 .join(', ') || controls.map((m) => m.name + ' failed ' + m.failed.length + ' checks').join('. '),
                     });
-                    await writeReplay(join(output, 'replay.html'), recordings);
+
+                    const entry = recordings[recordings.length - 1];
+
+                    snapshots.push(recordTrial(final, 'Independent evaluation', entry.summary, entry.diagnosis));
+                    await publish();
 
                     return passed;
                 } catch (error) {
@@ -159,7 +181,17 @@ export async function develop(requirements: string, output: string, initial?: De
             }
         } catch (error) {
 
-            if (!(error instanceof DesignFormatError)) throw error;
+            if (!(error instanceof DesignFormatError)) {
+
+                await save('verdict', {
+                    passed: false,
+                    status: 'inconclusive',
+                    reason: 'Experiment could not complete',
+                    detail: error instanceof Error ? error.name : 'Unknown error',
+                });
+                throw error;
+            }
+
             feedback = 'Repair the CAD validation failure: ' + error.message;
             await save('validation-' + attempt, { feedback });
         }

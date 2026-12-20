@@ -1,1 +1,1 @@
-export { SimulationTimeline } from './ui/SimulationTimeline';
+export { SimulationTimeline, PlaybackControls } from './ui/SimulationTimeline';

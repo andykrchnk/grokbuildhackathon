@@ -1,5 +1,7 @@
 import { z } from 'zod';
 
+import { DesignPreviewZod } from './design.ts';
+import { SimulationResultZod } from './simulation.ts';
 import { IdentifierZod } from './common.ts';
 import { EnvironmentZod } from './environment.ts';
 import { ExperimentProgramZod } from './program.ts';
@@ -36,3 +38,35 @@ export const TrialZod = z.strictObject({
         .refine((a) => new Set(a.map((c) => c.id)).size === a.length, 'Duplicate check ID'),
 });
 export type Trial = z.infer<typeof TrialZod>;
+
+export const TrialRecordingZod = z.object({
+    title: z.string().min(1).max(200),
+    recordings: z
+        .array(
+            z.object({
+                label: z.string(),
+                summary: z.string(),
+                diagnosis: z.string(),
+                design: DesignPreviewZod,
+                environment: EnvironmentZod,
+                simulation: SimulationResultZod.refine(
+                    (s) => s.frames.length > 0 && s.frames.length === s.config.steps + 1 && s.frames.every((f, i) => f.step === i),
+                    'Invalid playback frames',
+                ),
+                checks: z.array(
+                    z.object({
+                        id: IdentifierZod,
+                        unit: z.string().optional(),
+                        observed: z.number(),
+                        target: z.number(),
+                        passed: z.boolean(),
+                        operator: z.enum(['atLeast', 'atMost']),
+                        time: z.number(),
+                    }),
+                ),
+            }),
+        )
+        .min(1)
+        .max(32),
+});
+export type TrialRecording = z.infer<typeof TrialRecordingZod>;

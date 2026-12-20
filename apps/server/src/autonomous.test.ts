@@ -51,6 +51,15 @@ test.skipIf(process.env.CAD_INTEGRATION !== '1')(
                     return 'Reverse the guide axis.';
                 }
 
+                if (role === 'planner' && roles.filter((r) => r === 'planner').length === 1)
+                    return JSON.stringify({
+                        environment: { gravity: origin, objects: [] },
+                        program: { timeStep: 0.01, operations: Array(25).fill({ type: 'wait', seconds: 0.1 }) },
+                        checks: [{ id: 'motion', metric: 'x', subject: 'slide', start: 0, end: 1, operator: 'atLeast', target: 0.01 }],
+                    });
+
+                if (role === 'planner') expect(message).toContain('Previous proposal');
+
                 return JSON.stringify({
                     environment: { gravity: origin, objects: [] },
                     program: {
@@ -64,8 +73,10 @@ test.skipIf(process.env.CAD_INTEGRATION !== '1')(
                 });
             });
 
-            expect(roles).toEqual(['reviewer', 'planner', 'repair', 'designer']);
+            expect(roles).toEqual(['reviewer', 'planner', 'planner', 'repair', 'designer']);
             expect(passed).toBe(true);
+            expect(await readFile(join(output, 'invalid-planner-1.json'), 'utf8')).toContain('24');
+            expect(await readFile(join(output, 'trial.json'), 'utf8')).toContain('Independent evaluation');
             expect(await readFile(join(output, 'replay.html'), 'utf8')).toContain('Reverse the guide axis.');
         } finally {
 
