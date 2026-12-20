@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile, mkdir, symlink } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, writeFile, mkdir, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
@@ -19,7 +19,7 @@ import {
     type ExperimentEvent,
 } from '@repo/types';
 
-import { $$experiment, $$viewport, $$artifact, $$harness } from './index.ts';
+import { ReviewError, $$experiment, $$viewport, $$artifact, $$harness } from './index.ts';
 
 const input = ExperimentInputZod.parse({
     task: { requirements: 'Lift a load' },
@@ -1197,4 +1197,66 @@ test('review bindings must cover every frozen check and cannot edit targets or i
 
         assert.throws(() => $$harness.validateBinding(plan, design, { ...binding, ...override }), DesignFormatError);
     }
+});
+
+test('review exhaustion preserves one compiled candidate without publishing or spending another design attempt', async (t) => {
+
+    const root = await mkdtemp(join(tmpdir(), 'unreviewed-'));
+
+    t.after(() => rm(root, { recursive: true, force: true }));
+
+    const target = { root, experimentId: 'wheel', runtime: null };
+
+    await $$experiment.create(target, { ...input, objectives: [] });
+    await $$experiment.freeze(target, { part: 'axle', axis: 'x', driver: null, seconds: 1, checks: [{ metric: 'width', operator: 'atLeast', target: 100 }], unsupported: [] });
+
+    const example = new URL('../../../examples/wheel/', import.meta.url);
+
+    const design = await readFile(new URL('design.ts', example), 'utf8');
+
+    const assembly = await readFile(new URL('assembly.json', example), 'utf8');
+
+    let edits = 0;
+
+    let reviews = 0;
+
+    await assert.rejects(
+        $$harness.optimize(target, {
+            signal: new AbortController().signal,
+            preview: () => {},
+            progress: () => {},
+            async edit(dir) {
+
+                edits++;
+                await writeFile(join(dir, 'design.ts'), design);
+                await writeFile(join(dir, 'assembly.json'), assembly);
+            },
+            async compile(source) {
+
+                const mesh = { vertices: [0, 0, 0, 50, 0, 0, 0, 12, 0], triangles: [0, 1, 2] };
+
+                return $$cad.compileDesign({ run: async () => [mesh, mesh] }, source);
+            },
+            async review() {
+
+                reviews++;
+
+                return { part: 'missing', driver: null, covered: ['test-0'] };
+            },
+        }),
+        ReviewError,
+    );
+    assert.equal(edits, 1);
+    assert.equal(reviews, 3);
+    assert.deepEqual(await $$experiment.getIterations(target), []);
+    await assert.rejects($$experiment.preview(target), { code: 'ENOENT' });
+
+    const dir = join(root, target.experimentId);
+
+    const saved = (await readdir(dir)).filter((name) => name.startsWith('unreviewed-'));
+
+    assert.equal(saved.length, 1);
+    assert.equal(await readFile(join(dir, saved[0], 'design.ts'), 'utf8'), design);
+    assert.equal(await readFile(join(dir, saved[0], 'assembly.json'), 'utf8'), assembly);
+    assert.ok((await readFile(join(dir, saved[0], 'compiled.json'), 'utf8')).includes('axle'));
 });
