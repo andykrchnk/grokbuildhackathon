@@ -22,7 +22,7 @@ import { $$world, type WorldConfig } from '@repo/physics';
 import { $$evaluation, $$metrics } from '@repo/evaluation';
 
 import { plan, platformTravel, validateVehicle } from './requirements.ts';
-import { $$experiment, type InitialDraft, type Workspace } from './experiment.ts';
+import { $$experiment, ReviewError, type InitialDraft, type Workspace } from './experiment.ts';
 
 // Only serializable inputs cross this boundary. Never import design files into the host.
 export interface DesignSandbox {
@@ -147,6 +147,21 @@ function validateBinding(plan: TestPlan, design: { parts: readonly { id: string 
     return parsed.data;
 }
 
+async function reviewCandidate(plan: TestPlan, design: CompiledDesign, review: NonNullable<Optimization['review']>) {
+
+    for (let attempt = 1; ; attempt++) {
+
+        try {
+
+            return validateBinding(plan, design, await review(design, plan, attempt));
+        } catch (error) {
+
+            if (error instanceof DesignFormatError && attempt < 3) continue;
+            throw new ReviewError('Independent review failed. The compiled candidate was saved without a physics score.', { cause: error });
+        }
+    }
+}
+
 type Candidate = { review?: Optimization['review']; source: DesignSource; design: CompiledDesign; simulation?: Promise<SimulationResult>; live?: Optimization['live'] };
 async function runIteration(context: HarnessContext, config: SimulationConfig, input?: DesignSandbox | Candidate): Promise<Iteration> {
 
@@ -168,7 +183,7 @@ async function runIteration(context: HarnessContext, config: SimulationConfig, i
 
     const plan = experiment.tests;
 
-    const binding = plan && candidate?.review ? validateBinding(plan, design, await candidate.review(design, plan)) : undefined;
+    const binding = plan && candidate?.review ? await reviewCandidate(plan, design, candidate.review) : undefined;
 
     const tests = plan && binding ? { ...plan, part: binding.part, driver: binding.driver } : plan;
 
@@ -210,7 +225,7 @@ async function runIteration(context: HarnessContext, config: SimulationConfig, i
 }
 
 export interface Optimization {
-    review?: (design: CompiledDesign, plan: TestPlan) => Promise<unknown>;
+    review?: (design: CompiledDesign, plan: TestPlan, attempt: number) => Promise<unknown>;
     draft?: InitialDraft;
     live?: (model: DesignPreview, config: SimulationConfig) => (frame: SimulationFrame) => Promise<void>;
     signal: AbortSignal;

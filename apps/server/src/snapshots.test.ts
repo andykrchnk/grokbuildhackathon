@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile, symlink } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -37,12 +37,24 @@ for (const backend of testBackends().filter((item) => item.name === 'mongodb')) 
 
             await writeFile(join(root, source), '// design');
             await writeFile(join(root, 'rover/workspace/.env'), 'private');
+
+            const candidate = join(experimentId, 'unreviewed-' + crypto.randomUUID());
+
+            await mkdir(join(root, candidate));
+            await writeFile(join(root, candidate, 'compiled.json'), '{}');
+            await writeFile(join(root, candidate, 'design.ts'), '// pending');
+            await writeFile(join(root, candidate, 'assembly.json'), '{}');
+            await writeFile(join(root, candidate, '.env'), 'private');
             await first.save(experimentId);
 
             const local = await first.open(experimentId);
 
             const remote = await second.open(experimentId);
 
+            expect(await readFile(join(remote.root, candidate, 'design.ts'), 'utf8')).toBe('// pending');
+            expect(await readFile(join(remote.root, candidate, 'compiled.json'), 'utf8')).toBe('{}');
+            expect(await readFile(join(remote.root, candidate, 'assembly.json'), 'utf8')).toBe('{}');
+            expect(await Bun.file(join(remote.root, candidate, '.env')).exists()).toBe(false);
             expect(await second.list()).toEqual([experiment]);
             expect(await readFile(join(remote.root, source), 'utf8')).toBe('// design');
             expect(await Bun.file(join(remote.root, 'rover/workspace/.env')).exists()).toBe(false);

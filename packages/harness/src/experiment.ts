@@ -86,6 +86,8 @@ async function create(workspace: Workspace, input: ExperimentInput): Promise<Exp
     return experiment;
 }
 
+export class ReviewError extends Error {}
+
 async function freeze(workspace: Workspace, tests: TestPlan) {
 
     await freezeFile(workspace, 'tests.json', TestPlanZod.parse(tests));
@@ -586,7 +588,19 @@ async function edit(
 
                 const model = DesignPreviewZod.parse(design);
 
-                const decision = await review?.(input, design);
+                let decision;
+
+                try {
+
+                    decision = await review?.(input, design);
+                } catch (error) {
+
+                    if (!(error instanceof ReviewError)) throw error;
+                    // Keep the compiled source pair for recovery without publishing an unscored iteration.
+                    await writeFile(join(stage, 'compiled.json'), JSON.stringify(design), { flag: 'wx' });
+                    await rename(stage, join(dir, 'unreviewed-' + crypto.randomUUID()));
+                    throw error;
+                }
 
                 if (decision && !decision.publish) return false;
 

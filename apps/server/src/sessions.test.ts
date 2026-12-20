@@ -11,6 +11,7 @@ import type { ExperimentEvent, MeshData, TestPlan } from '@repo/types';
 import { createAgentProvider } from './agent-provider.ts';
 import { $$designs } from './designs.ts';
 import { appRouter, createContext } from './index.ts';
+import { clearanceEdit } from './sessions.ts';
 import { createFakeDb } from './test-db.ts';
 
 const reference = new URL('../../../examples/wheel/', import.meta.url);
@@ -410,11 +411,22 @@ test('independent planning freezes dimensions, feeds a failed replay to the desi
 
                 if (input.role === 'reviewer') {
 
-                    expect(input.instructions).toContain('"target":100');
+                    expect(input.message).toContain('"target":100');
+
+                    if (roles.length === 3) {
+
+                        yield { ...base, type: 'agent.message', message: 'invalid response' };
+
+                        return;
+                    }
+
                     yield {
                         ...base,
                         type: 'agent.message',
-                        message: JSON.stringify({ part: input.instructions.includes('revisedAxle') ? 'revisedAxle' : 'axle', driver: null, covered: ['test-0', 'test-1'] }),
+                        message:
+                            'Binding follows\n~~~json\n' +
+                            JSON.stringify({ part: input.message?.includes('revisedAxle') ? 'revisedAxle' : 'axle', driver: null, covered: ['test-0', 'test-1'] }) +
+                            '\n~~~',
                     };
 
                     return;
@@ -541,7 +553,7 @@ test('independent planning freezes dimensions, feeds a failed replay to the desi
         await $$designs.reserveExperiment({ db, designId, experimentId });
         await caller.agent.sendMessage({ designId, clientMessageId: crypto.randomUUID(), message: 'An axle at least 100 mm wide and at most 30 mm high' });
         expect((await done.promise).type).toBe('agent.completed');
-        expect(roles).toEqual(['planner', 'design', 'reviewer', 'design', 'reviewer', 'design', 'reviewer', 'observer']);
+        expect(roles).toEqual(['planner', 'design', 'reviewer', 'reviewer', 'design', 'reviewer', 'design', 'reviewer', 'observer']);
         expect(streams.size).toBe(3);
 
         for (const times of streams.values()) {
@@ -834,4 +846,18 @@ test('first four-bar draft overlaps planning and is discarded if tests are inval
 
         await rm(root, { recursive: true, force: true });
     }
+});
+
+test('clearance repair retries malformed output and requires one unique literal replacement', async () => {
+
+    let requests = 0;
+
+    const source = 'const gap = 2;';
+
+    const revised = await clearanceEdit(source, async () => (++requests === 1 ? 'invalid' : 'Proposed edit: {"before":"gap = 2","after":"gap = 4"}'));
+
+    expect(revised).toBe('const gap = 4;');
+    expect(requests).toBe(2);
+    expect(await clearanceEdit('a a', async () => '{"before":"a","after":"b"}')).toBeNull();
+    expect(await clearanceEdit(source, async () => '[{"before":"2","after":"4"}]')).toBeNull();
 });
