@@ -23,3 +23,16 @@ test('playback respects speed, stops at the end and restarts on replay', () => {
     assert.equal(useSimulation.getState().time, 0);
     assert.equal(useSimulation.getState().playing, false);
 });
+
+test('inspection pauses playback at the check and clamps to the recorded duration', () => {
+
+    playback.load({ config: { steps: 120, timeStep: 1 / 60 }, frames: [] });
+    playback.toggle();
+    playback.inspect(1.25);
+    playback.advance(0.5);
+    assert.equal(useSimulation.getState().time, 1.25);
+    assert.equal(useSimulation.getState().playing, false);
+    playback.inspect(3);
+    assert.equal(useSimulation.getState().time, 2);
+    playback.load(null);
+});

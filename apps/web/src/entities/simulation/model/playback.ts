@@ -19,6 +19,7 @@ export const playback = {
     live: (frame: PlaybackState['live']) => update({ live: frame }),
     reset: () => update({ time: 0, playing: false }),
     toggle: () => update(({ playing, time, duration }) => ({ playing: duration > 0 && !playing, time: time >= duration ? 0 : time })),
+    inspect: (time: number) => update(({ duration }) => ({ playing: false, time: Math.min(duration, Math.max(0, time)) })),
     seek: (time: number) => update(({ duration }) => ({ time: Math.min(duration, Math.max(0, time)) })),
     advance: (delta: number) =>
         update((state) => {
