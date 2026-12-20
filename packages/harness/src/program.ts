@@ -85,7 +85,7 @@ async function runProgram({ design, environment, program }: { design: CompiledDe
 
     const operations = expand(parsed.operations);
 
-    const schedule = operations.map((operation) => (operation.type === 'wait' || operation.type === 'force' ? stepsFor(operation.seconds, parsed.timeStep) : 0));
+    const schedule = operations.map((operation) => ('seconds' in operation ? stepsFor(operation.seconds, parsed.timeStep) : 0));
 
     const steps = schedule.reduce((sum, count) => sum + count, 0);
 
@@ -93,13 +93,35 @@ async function runProgram({ design, environment, program }: { design: CompiledDe
 
     if (parsed.trackPartId && !design.parts.some((part) => part.id === parsed.trackPartId)) throw new DesignFormatError('Tracked body must exist at the start of the program');
 
+    const probes = parsed.probes ?? [];
+
+    const probedBodies = new Set(probes.flatMap(({ partA, partB }) => [partA, partB]));
+
+    const ids = design.parts.map((part) => part.id);
+
+    for (const id of probedBodies) {
+
+        if (!ids.includes(id) && !operations.some((op) => op.type === 'spawn' && op.partId === id)) throw new DesignFormatError('Unknown probe body: ' + id);
+    }
+
     const runtime = await $$world.initialize();
 
     const config = { timeStep: parsed.timeStep, steps, trackPartId: parsed.trackPartId };
 
     const world = $$world.create({ runtime, design, environment, config });
 
-    const ids = design.parts.map((part) => part.id);
+    function sample(frame: SimulationFrame) {
+
+        if (!probes.length) return frame;
+
+        // A missing body has no observation until its spawn phase.
+        const active = probes.filter(({ partA, partB }) => ids.includes(partA) && ids.includes(partB));
+
+        frame.forces = Object.fromEntries(active.map(({ id, partA, partB }) => [id, $$body.contactForce(world, partA, partB)]));
+        frame.velocities = Object.fromEntries(ids.filter((id) => probedBodies.has(id)).map((id) => [id, $$body.getVelocity(world, id).linear]));
+
+        return frame;
+    }
 
     const frames: SimulationFrame[] = [];
 
@@ -107,7 +129,7 @@ async function runProgram({ design, environment, program }: { design: CompiledDe
 
     try {
 
-        frames.push(snapshot(world, ids, 0));
+        frames.push(sample(snapshot(world, ids, 0)));
 
         let step = 0;
 
@@ -117,6 +139,8 @@ async function runProgram({ design, environment, program }: { design: CompiledDe
 
             if (operation.type === 'drive') $$joint.configureMotor(world, operation.jointId, operation.motor);
 
+            if (operation.type === 'servo') $$joint.servo(world, operation.jointId, operation.target, operation.gain, operation.damping, operation.limit);
+
             if (operation.type === 'release') $$joint.releaseMotor(world, operation.jointId);
 
             if (operation.type === 'spawn') {
@@ -125,11 +149,13 @@ async function runProgram({ design, environment, program }: { design: CompiledDe
 
                 $$body.create(world, boxPart(operation));
                 ids.push(operation.partId);
-                frames[frames.length - 1] = {
+                frames[frames.length - 1] = sample({
                     ...frames[frames.length - 1],
                     transforms: { ...frames[frames.length - 1].transforms, [operation.partId]: $$body.getTransform(world, operation.partId) },
-                };
+                });
             }
+
+            if (operation.type === 'torque') $$body.applyTorque(world, operation.partId, operation.torque);
 
             if (operation.type === 'force') $$body.applyForce(world, operation.partId, operation.force);
 
@@ -137,9 +163,11 @@ async function runProgram({ design, environment, program }: { design: CompiledDe
 
                 const frame = $$world.step(world);
 
-                frames.push(frame);
+                frames.push(sample(frame));
                 step = frame.step;
             }
+
+            if (operation.type === 'torque') $$body.clearTorque(world, operation.partId);
 
             if (operation.type === 'force') $$body.clearForce(world, operation.partId);
 

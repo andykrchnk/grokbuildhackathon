@@ -11,7 +11,7 @@ This rover travelled **8.534 m in 10 simulated seconds**. It passed on its first
 ## What happens after a prompt?
 
 1. **Define the test.** The harness extracts vehicle targets or asks a read-only planner to select supported measurements. It stores the validated criteria outside the editable design. [Planning](packages/harness/src/requirements.ts) · [Terrain](apps/server/src/terrain.ts)
-2. **Build the mechanism.** Grok writes Replicad geometry in `design.ts` and specifies bodies, materials, joints and motors in `assembly.json`. A Docker worker builds the geometry. [Agent](packages/agent/src/grok.ts) · [CAD](packages/cad/src/runtime.ts)
+2. **Build the mechanism.** Grok writes Replicad geometry in `design.ts` and specifies bodies, materials, joints and motors in `assembly.json`. A Docker worker checks the initial pose for solid overlaps between parts and against box or sphere fixtures. Touching faces are allowed. Overlaps above 0.001 mm³ send the pair names and common volume back to Grok before simulation. Mesh and convex hull fixtures are outside this check. [Agent](packages/agent/src/grok.ts) · [CAD](packages/cad/src/runtime.ts)
 3. **Run the test.** Rapier simulates forces, collisions and constrained motion headlessly. The evaluator scores recorded frames. A good-looking preview alone cannot pass. [Physics](packages/physics/src/index.ts) · [Scoring](packages/evaluation/src/index.ts)
 4. **Revise and replay.** For scored tasks, the harness can use up to three attempts. A failed test provides measurements and, when available, images for the next edit. Engineers can replay saved iterations in the browser. [Iteration loop](packages/harness/src/harness.ts) · [Review images](apps/web/src/entities/assembly/model/render-review.ts)
 

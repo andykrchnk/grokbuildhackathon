@@ -5,6 +5,7 @@ import { ExperimentProgramZod, type CompiledDesign } from '@repo/types';
 import { $$world } from '@repo/physics';
 
 import { $$program } from './program.ts';
+import { $$trial } from './trial.ts';
 
 const origin = { x: 0, y: 0, z: 0 };
 
@@ -223,4 +224,120 @@ test('invalid programs and unknown joints fail before a reused world', async () 
 
     $$world.dispose(world);
     assert.throws(() => $$world.step(world), /disposed/);
+});
+
+test('contact probes observe a spawned box landing on its support', async () => {
+
+    const { frames } = await $$program.run({
+        design,
+        environment: { ...environment, gravity: { x: 0, y: -9.81, z: 0 } },
+        program: {
+            timeStep: 1 / 120,
+            probes: [{ id: 'support', partA: 'base', partB: 'block' }],
+            operations: [
+                { type: 'wait', seconds: 0.1 },
+                { type: 'spawn', partId: 'block', size: { x: 0.05, y: 0.05, z: 0.05 }, position: { x: 0, y: 0.2, z: 0 }, density: 800, friction: 0.5 },
+                { type: 'wait', seconds: 0.5 },
+            ],
+        },
+    });
+
+    assert.equal(frames[0].forces?.support, undefined);
+    assert.equal(frames[12].forces?.support, 0);
+    assert.ok(frames[24].velocities!.block.y < -0.9);
+    assert.equal(frames[24].forces?.support, 0);
+    assert.ok(Math.abs(frames.at(-1)!.forces!.support - 0.981) < 0.1);
+});
+
+test('a servo holds its displacement until release and allows external loads afterwards', async () => {
+
+    const slider: CompiledDesign = { ...design, joints: [{ ...design.joints[0], type: 'prismatic', axis: { x: 1, y: 0, z: 0 } }] };
+
+    const { frames } = await $$program.run({
+        design: slider,
+        environment,
+        program: {
+            timeStep: 1 / 120,
+            operations: [
+                { type: 'servo', jointId: 'hinge', target: 0.05, gain: 1000, damping: 100, limit: 30 },
+                { type: 'wait', seconds: 1 },
+                { type: 'release', jointId: 'hinge' },
+                { type: 'force', partId: 'arm', force: { x: 2, y: 0, z: 0 }, seconds: 0.5 },
+            ],
+        },
+    });
+
+    assert.ok(Math.abs(frames[120].transforms.arm.position.x - 0.25) < 0.001);
+    assert.ok(frames.at(-1)!.transforms.arm.position.x > 0.32);
+});
+
+test('a torque pulse ends when its phase finishes', async () => {
+
+    const { frames } = await $$program.run({
+        design,
+        environment,
+        program: {
+            timeStep: 1 / 240,
+            operations: [
+                { type: 'torque', partId: 'arm', torque: { x: 0, y: 0, z: 1 }, seconds: 0.25 },
+                { type: 'wait', seconds: 0.25 },
+            ],
+        },
+    });
+
+    const angle = (i: number) => 2 * Math.asin(frames[i].transforms.arm.rotation.z);
+
+    assert.ok(angle(60) > 0.2);
+    assert.ok(Math.abs(angle(120) / angle(60) - 3) < 0.15);
+});
+
+test('invalid probes and unbounded servo effort fail validation', async () => {
+
+    const probe = { id: 'grip', partA: 'arm', partB: 'missing' };
+
+    const program = { timeStep: 1 / 60, operations: [{ type: 'wait' as const, seconds: 0.1 }] };
+
+    assert.equal(ExperimentProgramZod.safeParse({ ...program, probes: [probe, probe] }).success, false);
+    assert.equal(ExperimentProgramZod.safeParse({ ...program, probes: [{ ...probe, partB: 'arm' }] }).success, false);
+    assert.equal(
+        ExperimentProgramZod.safeParse({
+            ...program,
+            operations: [{ type: 'servo', jointId: 'hinge', target: 0.1, gain: 100, damping: 5, limit: Infinity }, ...program.operations],
+        }).success,
+        false,
+    );
+    await assert.rejects($$program.run({ design, environment, program: { ...program, probes: [probe] } }), /Unknown probe body/);
+});
+
+test('trial checks use the worst sample and detect an omitted second stroke', async () => {
+
+    const slider: CompiledDesign = { ...design, joints: [{ ...design.joints[0], type: 'prismatic', axis: { x: 1, y: 0, z: 0 } }] };
+
+    const stroke = (target: number) => ({ type: 'servo', jointId: 'hinge', target, gain: 1000, damping: 100, limit: 30 });
+
+    const wait = { type: 'wait', seconds: 1 };
+
+    const trial = $$trial.parse(
+        JSON.stringify({
+            environment,
+            program: { timeStep: 1 / 120, operations: [{ type: 'repeat', count: 2, operations: [stroke(0.05), wait, stroke(0), wait] }] },
+            checks: [0, 2].map((start) => ({ id: 'stroke' + start, metric: 'x', subject: 'arm', start: start + 0.8, end: start + 1, operator: 'atLeast', target: 0.24 })),
+        }),
+    );
+
+    assert.equal((await $$trial.run(slider, trial)).passed, true);
+    assert.deepEqual(
+        (await $$trial.challenge(slider, trial)).map((m) => m.failed),
+        [['stroke0', 'stroke2'], ['stroke2']],
+    );
+    trial.checks[0].start = 0;
+
+    const result = await $$trial.run(slider, trial);
+
+    assert.equal(result.passed, false);
+    assert.equal(result.results[0].time, 0);
+    trial.checks[0].subject = 'missing';
+    await assert.rejects($$trial.run(slider, trial), /Missing observation/);
+    trial.checks[0].end = 5;
+    await assert.rejects($$trial.run(slider, trial), /Outside recorded interval/);
 });

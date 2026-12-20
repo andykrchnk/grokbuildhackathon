@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 import { IdentifierZod } from './common.ts';
-import { TransformZod } from './geometry.ts';
+import { TransformZod, Vector3Zod } from './geometry.ts';
 
 export const TestBindingZod = z.strictObject({
     part: IdentifierZod,
@@ -17,6 +17,8 @@ export const PhysicalMeasurementZod = z.object({ metric: IdentifierZod, value: z
 export type PhysicalMeasurement = z.infer<typeof PhysicalMeasurementZod>;
 
 export const SimulationFrameZod = z.object({
+    forces: z.record(IdentifierZod, z.number().nonnegative()).optional(),
+    velocities: z.record(IdentifierZod, Vector3Zod).optional(),
     environmentContacts: z.array(IdentifierZod).optional(),
     step: z.int().nonnegative(),
     transforms: z.record(IdentifierZod, TransformZod),

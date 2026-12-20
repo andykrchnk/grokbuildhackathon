@@ -458,11 +458,11 @@ export function createSessions(store: ExperimentStore, provider: AgentProvider, 
 
         const compile: DesignSandbox['compile'] | undefined =
             sandbox &&
-            ((source) => {
+            ((source, _signal, objects) => {
 
                 store.emit?.({ type: 'agent.building', experimentId, sessionId, eventId: crypto.randomUUID(), timestamp: new Date().toISOString() });
 
-                return sandbox.compile(source, controller.signal);
+                return sandbox.compile(source, controller.signal, objects);
             });
 
         function publish(model: DesignPreview, requestId?: string) {

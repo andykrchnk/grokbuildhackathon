@@ -48,3 +48,22 @@ CAD_INTEGRATION=1 node --experimental-strip-types --test --test-name-pattern='ro
 - **[Four-bar wiper](../examples/wiper/)** checks at least three cycles and a 70° sweep over 4.8 seconds at 60 and 120 Hz. A deliberately frozen rocker must register zero cycles.
 
 These tests passed locally. The wiper values above are acceptance thresholds, not a claim about a new Grok generation.
+
+## Autonomous development trials
+
+Run the standalone experiment command with the server's Grok credentials and a running Docker engine. Build the current CAD image with `pnpm cad:setup`. The output directory must be new.
+
+```sh
+mkdir -p experiments
+bun --env-file=.env apps/server/src/autonomous.ts \
+  "Use one input to grip a free block under a 5 N lateral load, release it and repeat without resetting. Require at least 10 N per jaw and at most 1 mm slip." \
+  experiments/gripper
+```
+
+Append a directory containing `design.ts` and `assembly.json` to start with an existing mechanism. Append a fourth argument pointing to a trusted [trial JSON](../packages/types/src/trial.ts) to supply frozen acceptance checks. Use `-` for the seed if starting from scratch with a supplied trial.
+
+A read-only reviewer defines the acceptance trial before development. A separate planner writes a development program. Each trial runs in a fresh Rapier world. The program can spawn free boxes at the start, specify fixed box or sphere fixtures, drive revolute and prismatic joints, apply force or torque and repeat phases without resetting. Commands use SI units. Contact probes sample the final solver substep. Displacement is world-space distance from the start of the check interval. Each check evaluates its worst recorded sample.
+
+The designer receives development failures and a proposed diagnosis. It has up to three design attempts. A passing design must expose disabled actuation and, for supported repeated servo sequences, an omitted final stroke. Surviving mutations trigger development test revision. The independent trial stays fixed and its results are withheld from the designer. A pass establishes only the checks recorded in the verdict. Review generated criteria for omissions, especially when the requested behavior needs measurements outside the supported set.
+
+Open `replay.html` in a WebGL 2 browser to compare recorded attempts. The output also includes the brief, CAD candidates, frozen trial, worst observations, diagnoses, mutation outcomes and verdict. An interrupted provider call can leave a partial run without a verdict. The CLI uses the local agent provider and writes no database records.

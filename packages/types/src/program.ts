@@ -6,11 +6,26 @@ import { MotorZod } from './design.ts';
 
 const DriveOperationZod = z.strictObject({ type: z.literal('drive'), jointId: IdentifierZod, motor: MotorZod });
 
+const ServoOperationZod = z.strictObject({
+    type: z.literal('servo'),
+    jointId: IdentifierZod,
+    target: z.number(),
+    gain: z.number().positive(),
+    damping: z.number().nonnegative(),
+    limit: z.number().positive(),
+});
+
+const ProbeZod = z
+    .strictObject({ id: IdentifierZod, partA: IdentifierZod, partB: IdentifierZod })
+    .refine(({ partA, partB }) => partA !== partB, 'A contact probe needs two different bodies');
+
 const ReleaseOperationZod = z.strictObject({ type: z.literal('release'), jointId: IdentifierZod });
 
 const WaitOperationZod = z.strictObject({ type: z.literal('wait'), seconds: z.number().positive().max(30) });
 
 const ForceOperationZod = z.strictObject({ type: z.literal('force'), partId: IdentifierZod, force: Vector3Zod, seconds: z.number().positive().max(30) });
+
+const TorqueOperationZod = z.strictObject({ type: z.literal('torque'), partId: IdentifierZod, torque: Vector3Zod, seconds: z.number().positive().max(30) });
 
 const SpawnOperationZod = z.strictObject({
     type: z.literal('spawn'),
@@ -24,6 +39,8 @@ const SpawnOperationZod = z.strictObject({
 export const ExperimentOperationZod: z.ZodType<ExperimentOperation> = z.lazy(() =>
     z.discriminatedUnion('type', [
         DriveOperationZod,
+        ServoOperationZod,
+        TorqueOperationZod,
         ReleaseOperationZod,
         WaitOperationZod,
         ForceOperationZod,
@@ -34,6 +51,8 @@ export const ExperimentOperationZod: z.ZodType<ExperimentOperation> = z.lazy(() 
 
 export type ExperimentOperation =
     | z.infer<typeof DriveOperationZod>
+    | z.infer<typeof ServoOperationZod>
+    | z.infer<typeof TorqueOperationZod>
     | z.infer<typeof ReleaseOperationZod>
     | z.infer<typeof WaitOperationZod>
     | z.infer<typeof ForceOperationZod>
@@ -46,6 +65,11 @@ export const ExperimentProgramZod = z
             .number()
             .positive()
             .max(1 / 30),
+        probes: z
+            .array(ProbeZod)
+            .max(16)
+            .refine((items) => new Set(items.map((item) => item.id)).size === items.length, 'Duplicate probe ID')
+            .optional(),
         trackPartId: IdentifierZod.optional(),
         operations: z.array(ExperimentOperationZod).min(1).max(24),
     })
@@ -53,7 +77,7 @@ export const ExperimentProgramZod = z
 
         const seconds = duration(program.operations);
 
-        if (!(seconds > 0)) ctx.addIssue({ code: 'custom', message: 'Program needs a wait or force duration' });
+        if (!(seconds > 0)) ctx.addIssue({ code: 'custom', message: 'Program needs a wait, force or torque duration' });
 
         if (seconds > 30) ctx.addIssue({ code: 'custom', message: 'Program exceeds 30 seconds' });
 
@@ -67,7 +91,7 @@ export function duration(operations: ExperimentOperation[]): number {
 
     return operations.reduce((sum, operation) => {
 
-        if (operation.type === 'wait' || operation.type === 'force') return sum + operation.seconds;
+        if ('seconds' in operation) return sum + operation.seconds;
 
         if (operation.type === 'repeat') return sum + operation.count * duration(operation.operations);
 

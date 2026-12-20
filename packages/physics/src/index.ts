@@ -37,6 +37,7 @@ interface State {
     step: number;
     substeps: number;
     drives: Map<string, Drive>;
+    servos: Map<string, (dt: number) => void>;
     torque: number;
     work: number;
     contacts: number;
@@ -177,6 +178,7 @@ function createWorld(config: WorldConfig): PhysicsWorld {
             step: 0,
             substeps: 1,
             drives: new Map(),
+            servos: new Map(),
             torque: 0,
             work: 0,
             contacts: 0,
@@ -266,6 +268,7 @@ function step(world: PhysicsWorld) {
             state.torque = Math.max(state.torque, torque);
         }
 
+        for (const move of state.servos.values()) move(timeStep / state.substeps);
         state.engine.step();
     }
 
@@ -389,11 +392,99 @@ function configureMotor(world: PhysicsWorld, jointId: string, motor: Motor): voi
     state.drives.set(jointId, { a, b, axis: joint.axis, motor, loadImpulse: 0 });
 }
 
+function servo(world: PhysicsWorld, jointId: string, target: number, gain: number, damping: number, limit: number) {
+
+    const joint = world.config.design.joints.find((item) => item.id === jointId);
+
+    if (joint?.type !== 'prismatic') throw new Error('Servo requires a prismatic joint');
+
+    if (![target, gain, damping, limit].every(Number.isFinite) || gain <= 0 || damping < 0 || limit <= 0) throw new RangeError('Invalid servo settings');
+
+    const a = lookup(world, joint.partA);
+
+    const b = lookup(world, joint.partB);
+
+    const state = active(world);
+
+    const dt = world.config.config.timeStep;
+
+    if (dt > 1 / 8) throw new RangeError('Servo simulation requires a timestep of 1/8 s or smaller');
+    state.substeps = Math.max(state.substeps, Math.ceil(dt * 1920));
+    state.engine.timestep = dt / state.substeps;
+    state.engine.numSolverIterations = 1;
+    state.engine.numInternalPgsIterations = 32;
+
+    const initialA = world.config.design.parts.find((part) => part.id === joint.partA)?.transform;
+
+    const initialB = world.config.design.parts.find((part) => part.id === joint.partB)?.transform;
+
+    if (!initialA || !initialB) throw new Error('Missing servo body');
+
+    function project(axis: Vector3, from: Vector3, to: Vector3) {
+
+        return axis.x * (to.x - from.x) + axis.y * (to.y - from.y) + axis.z * (to.z - from.z);
+    }
+
+    function direction(q: Transform['rotation']) {
+
+        const { x, y, z } = jointAxis;
+
+        const u = 2 * (q.y * z - q.z * y),
+            v = 2 * (q.z * x - q.x * z),
+            w = 2 * (q.x * y - q.y * x);
+
+        return { x: x + q.w * u + q.y * w - q.z * v, y: y + q.w * v + q.z * u - q.x * w, z: z + q.w * w + q.x * v - q.y * u };
+    }
+
+    const jointAxis = joint.axis;
+
+    const origin = project(direction(initialA.rotation), initialA.position, initialB.position);
+
+    state.servos.set(jointId, (stepTime) => {
+
+        const axis = direction(a.rotation());
+
+        const travel = project(axis, a.translation(), b.translation()) - origin;
+
+        // Measure the carriage relative to the moving guide at the same point.
+        const center = b.worldCom();
+
+        const guide = a.worldCom();
+
+        const offset = { x: center.x - guide.x, y: center.y - guide.y, z: center.z - guide.z };
+
+        const omega = a.angvel();
+
+        const velocity = a.linvel();
+
+        const speed = project(
+            axis,
+            {
+                x: velocity.x + omega.y * offset.z - omega.z * offset.y,
+                y: velocity.y + omega.z * offset.x - omega.x * offset.z,
+                z: velocity.z + omega.x * offset.y - omega.y * offset.x,
+            },
+            b.linvel(),
+        );
+
+        const force = gain * (target - travel) - damping * speed;
+
+        const impulse = Math.min(limit, Math.max(-limit, force)) * stepTime;
+
+        const x = axis.x * impulse,
+            y = axis.y * impulse,
+            z = axis.z * impulse;
+
+        a.applyImpulseAtPoint({ x: -x, y: -y, z: -z }, center, true);
+        b.applyImpulse({ x, y, z }, true);
+    });
+}
+
 function releaseMotor(world: PhysicsWorld, jointId: string): void {
 
     const state = active(world);
 
-    if (!state.drives.delete(jointId)) throw new Error('No motor is driving ' + jointId);
+    if (!state.drives.delete(jointId) && !state.servos.delete(jointId)) throw new Error('No motor is driving ' + jointId);
 }
 
 function applyForce(world: PhysicsWorld, partId: string, force: Vector3): void {
@@ -411,6 +502,46 @@ function clearForce(world: PhysicsWorld, partId: string): void {
     lookup(world, partId).resetForces(true);
 }
 
+function applyTorque(world: PhysicsWorld, id: string, torque: Vector3) {
+
+    const body = lookup(world, id);
+
+    body.resetTorques(true);
+    body.addTorque(torque, true);
+}
+
+function clearTorque(world: PhysicsWorld, id: string) {
+
+    lookup(world, id).resetTorques(true);
+}
+
+function contactForce(world: PhysicsWorld, first: string, second: string) {
+
+    const { engine } = active(world);
+
+    const a = lookup(world, first);
+
+    const b = lookup(world, second);
+
+    if (a === b) throw new Error('Contact measurement requires distinct bodies');
+
+    let impulse = 0;
+
+    for (let i = 0; i < a.numColliders(); i++) {
+
+        for (let j = 0; j < b.numColliders(); j++) {
+
+            engine.contactPair(a.collider(i), b.collider(j), (manifold) => {
+
+                for (let k = 0; k < manifold.numContacts(); k++) impulse += manifold.contactImpulse(k);
+            });
+        }
+    }
+
+    // Rapier 0.12 reports the last solver substep's normal impulse.
+    return (impulse * engine.numSolverIterations) / engine.timestep;
+}
+
 export const $$world = { initialize, create: createWorld, step, simulate, stream, reset, dispose } as const;
-export const $$body = { create: createBody, getTransform, getVelocity, applyForce, clearForce } as const;
-export const $$joint = { create: createJoint, configureMotor, releaseMotor } as const;
+export const $$body = { create: createBody, getTransform, getVelocity, contactForce, applyForce, clearForce, applyTorque, clearTorque } as const;
+export const $$joint = { create: createJoint, configureMotor, servo, releaseMotor } as const;

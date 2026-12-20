@@ -154,7 +154,7 @@ async function run({ root, challengeId, fixtureId, sandbox }: BenchmarkRoot & { 
         assembly: await readJson(fixtureFile(root, directory, fixture.assembly)),
     });
 
-    const design = await sandbox.compile(source);
+    const design = await sandbox.compile(source, undefined, challenge.input.environment.objects);
 
     const config = configFor(challenge);
 

@@ -27,7 +27,7 @@ import { $$experiment, ReviewError, type InitialDraft, type Workspace } from './
 // Only serializable inputs cross this boundary. Never import design files into the host.
 export interface DesignSandbox {
     prewarm?(signal: AbortSignal): void;
-    compile(source: DesignSource, signal?: AbortSignal): Promise<CompiledDesign>;
+    compile(source: DesignSource, signal?: AbortSignal, objects?: Environment['objects']): Promise<CompiledDesign>;
 }
 export interface EngineeringRuntime {
     sandbox: DesignSandbox;
@@ -42,14 +42,14 @@ function createSandbox(): DesignSandbox {
 
     const runtime = $$cad.initialize();
 
-    return { prewarm: runtime.prewarm, compile: (source, signal) => $$cad.compileDesign(runtime, source, signal) };
+    return { prewarm: runtime.prewarm, compile: (source, signal, objects) => $$cad.compileDesign(runtime, source, signal, objects) };
 }
 
 async function build(context: HarnessContext, sandbox = context.runtime?.sandbox): Promise<CompiledDesign> {
 
     if (!sandbox) throw new NotImplementedError('Design build');
 
-    return sandbox.compile(await $$experiment.readSource(context));
+    return sandbox.compile(await $$experiment.readSource(context), undefined, (await $$experiment.get(context)).environment.objects);
 }
 
 async function inspect(context: HarnessContext, sandbox = context.runtime?.sandbox): Promise<DesignInspection> {
@@ -177,7 +177,7 @@ async function runIteration(context: HarnessContext, config: SimulationConfig, i
 
     const source = candidate?.source ?? (await $$experiment.readSource(context));
 
-    const design = candidate?.design ?? (await sandbox?.compile(source));
+    const design = candidate?.design ?? (await sandbox?.compile(source, undefined, environment.objects));
 
     if (!design) throw new NotImplementedError('Design build');
 
@@ -238,11 +238,11 @@ export interface Optimization {
 
 async function design(context: HarnessContext, options: Optimization) {
 
-    const { task, objectives } = await $$experiment.get(context);
+    const { task, objectives, environment } = await $$experiment.get(context);
 
     const compile: DesignSandbox['compile'] = async (source, signal) => {
 
-        const candidate = await options.compile(source, signal);
+        const candidate = await options.compile(source, signal, environment.objects);
 
         const { warnings } = $$cad.inspectDesign(candidate);
 
@@ -431,7 +431,7 @@ async function optimize(context: HarnessContext, options: Optimization) {
                     return options.edit(path, instructions, history.slice(-3), failed);
                 },
                 options.signal,
-                options.compile,
+                (source) => options.compile(source, options.signal, environment.objects),
                 options.preview,
                 async (source, design) => {
 

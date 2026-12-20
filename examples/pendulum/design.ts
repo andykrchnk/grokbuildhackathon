@@ -12,7 +12,14 @@ export function design() {
 
     const bob = makeSphere(75);
 
-    const rod = makeCylinder(9, 800, [0, 0, 0], [0, -1, 0]);
+    const eye = makeCylinder(30, 18, [0, 0, -9]);
+
+    const bore = makeCylinder(24.2, 20, [0, 0, -10]);
+
+    const rod = makeCylinder(9, 800, [0, 0, 0], [0, -1, 0])
+        .fuse(eye)
+        .cut(bore)
+        .cut(bob.clone().translate([0, -800, 0]));
 
     return { stand, bob, rod };
 }
