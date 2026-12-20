@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Plus, Search } from 'lucide-react';
+import { Link } from '@tanstack/react-router';
+import { Plus, Search, FolderOpen } from 'lucide-react';
 import { motion, useReducedMotion } from 'motion/react';
 
 import type { DesignRecord } from '@repo/types';
@@ -126,6 +127,10 @@ export function HomeScreen({ designs, status, onOpen, onCreate, onRetry, creatin
                     </span>
                 </Elevated>
                 <Elevated offset={2} shadowLevel={4} className="glass pointer-events-auto flex h-10 shrink-0 items-center rounded-xl p-1">
+                    <Link to="/" search={{ openTrial: true }} className="flex h-8 items-center gap-1.5 rounded-lg px-2 text-caption hover:bg-hover">
+                        <FolderOpen className="size-4" />
+                        Open trial
+                    </Link>
                     <Tool label="Switch theme (D)" aria-keyshortcuts="D" className="h-8 w-8 rounded-lg" onClick={toggle}>
                         <span className="grid size-4">
                             <motion.span className="col-start-1 row-start-1 flex" initial={false} animate={dark ? glyphShown : glyphHidden} transition={dark ? enter : leave}>

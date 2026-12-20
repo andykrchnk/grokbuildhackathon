@@ -45,6 +45,11 @@ async function compile(sandbox: DesignSandbox, source: DesignSource, trial: Tria
 
     if (new Set(ids).size !== ids.length) throw new DesignFormatError('Duplicate scene identifiers');
 
+    return inspect(sandbox, source, objects);
+}
+
+async function inspect(sandbox: DesignSandbox, source: DesignSource, objects: EnvironmentObject[] = []) {
+
     const design = await sandbox.compile(source, undefined, objects);
 
     const { warnings } = $$cad.inspectDesign(design);
@@ -136,4 +141,4 @@ async function challenge(design: CompiledDesign, trial: Trial) {
     return reports;
 }
 
-export const $$trial = { parse, compile, run, challenge } as const;
+export const $$trial = { parse, inspect, compile, run, challenge } as const;

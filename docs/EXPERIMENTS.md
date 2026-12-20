@@ -67,3 +67,11 @@ A read-only reviewer defines the acceptance trial before development. A separate
 The designer receives development failures and a proposed diagnosis. It has up to three design attempts. A passing design must expose disabled actuation and, for supported repeated servo sequences, an omitted final stroke. Surviving mutations trigger development test revision. The independent trial stays fixed and its results are withheld from the designer. A pass establishes only the checks recorded in the verdict. Review generated criteria for omissions, especially when the requested behavior needs measurements outside the supported set.
 
 Open `replay.html` in a WebGL 2 browser to compare recorded attempts. The output also includes the brief, CAD candidates, frozen trial, worst observations, diagnoses, mutation outcomes and verdict. An interrupted provider call can leave a partial run without a verdict. The CLI uses the local agent provider and writes no database records.
+
+## Investigating a trial in TendonAI
+
+Run the CLI into a new direct child of the server's `EXPERIMENTS_ROOT`. Choose **Open trial** in the app and enter the directory name. Use the recording selector to compare attempts. Select a check to seek to its worst sample. Refresh to load newly published results. The app reads `trial.json` (up to 64 MiB) and does not launch a new model session.
+
+After a baseline, the investigator has up to three decisions within a four-minute budget. It can inspect a frame, propose a replacement operating sequence or finish. The host validates each sequence and reruns it in isolation with the original development checks. Invalid requests count against the budget. The diagnosis receives these observations. Diagnostic failures under changed conditions do not override the baseline. See `investigation-*.json` for the decision history.
+
+The host fingerprints the parsed acceptance trial before development and the submitted CAD before evaluation. It reloads both files, checks their fingerprints and recompiles the submission. A passing result requires the frozen checks, negative controls and a second run with a different timestep. The second run halves the timestep where the 12,000-step limit allows it, otherwise it doubles it. Disagreement or a surviving control leaves the result inconclusive. The sensitivity check cannot establish physical accuracy.

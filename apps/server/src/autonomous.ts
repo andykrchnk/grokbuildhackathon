@@ -4,6 +4,9 @@ import { join } from 'node:path';
 import { $$harness, $$experiment, $$trial } from '@repo/harness';
 import { DesignFormatError, type Trial, type DesignSource } from '@repo/types';
 
+import { evaluateSubmission, fingerprint } from './evaluate-submission.ts';
+import { investigate } from './investigate.ts';
+import { recordTrial, saveRecording } from './trial-recording.ts';
 import { engineeringAgent } from './engineering-agent.ts';
 import { writeReplay } from './experiment-replay.ts';
 
@@ -19,11 +22,21 @@ export async function develop(requirements: string, output: string, initial?: De
 
     let feedback = 'Design the mechanism. Include operating directions and stable IDs. Do not write tests.';
 
-    let acceptance: Trial | undefined;
+    let acceptance: string | undefined;
 
     let development: Trial | undefined;
 
     const recordings: Parameters<typeof writeReplay>[1] = [];
+
+    const snapshots: ReturnType<typeof recordTrial>[] = [];
+
+    let proposal = 0;
+
+    async function publish() {
+
+        await saveRecording(output, requirements, snapshots);
+        await writeReplay(join(output, 'replay.html'), recordings);
+    }
 
     async function plan(role: 'planner' | 'reviewer', candidate: DesignSource, reason = '') {
 
@@ -42,8 +55,12 @@ export async function develop(requirements: string, output: string, initial?: De
                 return trial;
             } catch (error) {
 
+                const detail = String(error).slice(0, 1200);
+
+                await save('invalid-' + role + '-' + ++proposal, { retry, detail });
+
                 if (retry === 2) throw new Error('Unable to bind ' + role + ' experiment', { cause: error });
-                reason = ' Repair invalid test specification: ' + String(error).slice(0, 1200);
+                reason = ' Repair invalid test specification: ' + detail + ' Previous proposal: ' + response.slice(0, 12000);
             }
         }
 
@@ -64,13 +81,18 @@ export async function develop(requirements: string, output: string, initial?: De
                 source = draft;
             }
 
+            const candidate = fingerprint(source);
+
             await save('candidate-' + attempt, source);
-            await sandbox.compile(source);
+            await $$trial.inspect(sandbox, source);
 
             if (!acceptance) {
 
-                acceptance = await plan('reviewer', source);
-                await save('acceptance', acceptance);
+                const frozen = await plan('reviewer', source);
+
+                acceptance = fingerprint(frozen);
+                await save('acceptance', frozen);
+                await save('freeze', { acceptance });
             }
 
             development ??= await plan('planner', source);
@@ -108,58 +130,103 @@ export async function develop(requirements: string, output: string, initial?: De
                     continue;
                 }
 
+                const report = mutations.map((m) => m.name + ' failed ' + m.failed.length + ' checks').join('. ') || 'Awaiting diagnosis';
+
+                const index = snapshots.length;
+
+                snapshots.push(recordTrial(run, 'Development ' + attempt, summary, report));
+                recordings.push({ ...run, summary, diagnosis: report });
+                await publish();
+
+                const { history, probes } = await investigate(requirements, source, trial, run, ask, sandbox);
+
+                await save('investigation-' + attempt, history);
+
+                for (const [offset, probe] of probes.entries()) {
+
+                    const detail = probe.run.results.filter((r) => r.passed).length + ' / ' + probe.run.results.length + ' diagnostic checks passed';
+
+                    snapshots.push(recordTrial(probe.run, 'Probe ' + attempt + '.' + (offset + 1), detail, probe.hypothesis));
+                    recordings.push({ ...probe.run, summary: detail, diagnosis: probe.hypothesis });
+                }
+
+                if (probes.length) await publish();
+
                 if (failures.length) {
 
-                    const evidence = JSON.stringify({ program: trial.program, failures });
-
-                    recordings.push({ ...run, summary, diagnosis: 'Awaiting diagnosis' });
-                    await writeReplay(join(output, 'replay.html'), recordings);
+                    const evidence = JSON.stringify({ program: trial.program, failures, history });
 
                     const diagnosis = await ask(requirements, 'repair', evidence, source);
 
                     if (typeof diagnosis !== 'string') throw new Error('Missing diagnosis');
                     await save('diagnosis-' + attempt, { diagnosis });
-                    recordings[recordings.length - 1].diagnosis = diagnosis;
-                    await writeReplay(join(output, 'replay.html'), recordings);
+                    recordings[index].diagnosis = diagnosis;
+                    snapshots[index].diagnosis = diagnosis;
+                    await publish();
                     feedback = 'Repair the design. Keep all IDs and the operating protocol. ' + diagnosis + ' ' + evidence;
                     break;
                 }
 
-                recordings.push({ ...run, summary, diagnosis: mutations.map((m) => m.name + ' failed ' + m.failed.length + ' checks').join('. ') });
-                await writeReplay(join(output, 'replay.html'), recordings);
-
                 try {
 
-                    const final = await $$trial.run(await $$trial.compile(sandbox, source, acceptance), acceptance);
+                    const { final, sensitivity, verdict } = await evaluateSubmission(
+                        join(output, 'candidate-' + attempt + '.json'),
+                        join(output, 'acceptance.json'),
+                        { candidate, acceptance },
+                        sandbox,
+                    );
 
-                    const controls = final.passed ? await $$trial.challenge(final.design, acceptance) : [];
+                    const { passed, controls } = verdict;
 
-                    const passed = final.passed && controls.every((m) => m.failed.length > 0);
-
-                    await save('verdict', { attempt, passed, results: final.results, controls });
+                    await save('verdict', { attempt, ...verdict });
                     recordings.push({
                         ...final,
-                        summary: passed ? 'Frozen checks passed' : 'Frozen acceptance failed or inconclusive',
+                        summary: 'Frozen evaluation · ' + verdict.status,
                         diagnosis:
                             final.results
                                 .filter((r) => !r.passed)
                                 .map((r) => r.id + ' observed ' + r.observed + ' vs ' + r.target)
                                 .join(', ') || controls.map((m) => m.name + ' failed ' + m.failed.length + ' checks').join('. '),
                     });
-                    await writeReplay(join(output, 'replay.html'), recordings);
+
+                    const entry = recordings[recordings.length - 1];
+
+                    snapshots.push(recordTrial(final, 'Independent evaluation', entry.summary, entry.diagnosis));
+
+                    if (sensitivity) {
+
+                        const summary = 'Timestep sensitivity · ' + (sensitivity.passed ? 'passed' : 'failed');
+
+                        const diagnosis = 'Same frozen checks at ' + verdict.alternateTimeStep * 1000 + ' ms per step.';
+
+                        snapshots.push(recordTrial(sensitivity, 'Timestep sensitivity', summary, diagnosis));
+                        recordings.push({ ...sensitivity, summary, diagnosis });
+                    }
+
+                    await publish();
 
                     return passed;
                 } catch (error) {
 
                     if (!(error instanceof DesignFormatError)) throw error;
-                    await save('verdict', { attempt, passed: false, reason: 'Acceptance could not be evaluated', detail: error.message });
+                    await save('verdict', { attempt, passed: false, status: 'inconclusive', reason: 'Acceptance could not be evaluated', detail: error.message });
 
                     return false;
                 }
             }
         } catch (error) {
 
-            if (!(error instanceof DesignFormatError)) throw error;
+            if (!(error instanceof DesignFormatError)) {
+
+                await save('verdict', {
+                    passed: false,
+                    status: 'inconclusive',
+                    reason: 'Experiment could not complete',
+                    detail: error instanceof Error ? error.name : 'Unknown error',
+                });
+                throw error;
+            }
+
             feedback = 'Repair the CAD validation failure: ' + error.message;
             await save('validation-' + attempt, { feedback });
         }
@@ -180,11 +247,11 @@ if (import.meta.main) {
 
     if (frozenText !== undefined) $$trial.parse(frozenText);
 
-    const passed = await develop(requirements, output, seed && seed !== '-' ? await $$experiment.readDraft(seed) : undefined, async (brief, role, message, source) => {
+    const passed = await develop(requirements, output, seed && seed !== '-' ? await $$experiment.readDraft(seed) : undefined, async (brief, role, message, source, timeoutMs) => {
 
         if (role === 'reviewer' && frozenText !== undefined) return frozenText;
 
-        return engineeringAgent(brief, role, message, source);
+        return engineeringAgent(brief, role, message, source, timeoutMs);
     });
 
     console.log(passed ? 'Frozen checks passed' : 'No accepted candidate');

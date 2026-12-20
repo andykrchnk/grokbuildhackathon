@@ -160,7 +160,7 @@ export function SimulationTimeline({ experimentId, stacked = false }: { experime
     );
 }
 
-function PlaybackControls() {
+export function PlaybackControls() {
 
     const { playing, time, speed, duration } = useSimulation();
 

@@ -1,4 +1,4 @@
-import type { CompiledDesign, MeshData, Vector3, Transform } from '@repo/types';
+import type { CompiledDesign, Part, MeshData, Vector3, Transform } from '@repo/types';
 
 const add = (a: Vector3, b: Vector3) => ({ x: a.x + b.x, y: a.y + b.y, z: a.z + b.z });
 
@@ -101,6 +101,107 @@ function supported(mesh: MeshData, origin: Vector3) {
     );
 }
 
+// A prismatic datum can lie between two rails. Locate the nearest rail in
+// the anchor cross-section and require matching bores on both sides.
+function pairedGuide(guide: Part, anchor: Vector3, carriage: Part, axis: Vector3) {
+
+    const { mesh } = guide;
+
+    let nearest: Vector3 | undefined;
+
+    let distance = Infinity;
+
+    for (const face of mesh.triangles) {
+
+        for (let i = 0; i < 3; i++) {
+
+            const start = sub(mesh.vertices[face[i]], anchor);
+
+            const end = sub(mesh.vertices[face[(i + 1) % 3]], anchor);
+
+            const a = dot(start, axis),
+                b = dot(end, axis);
+
+            if (a > 0 || b <= 0) continue;
+
+            const offset = add(start, scale(sub(end, start), a / (a - b)));
+
+            const d = length(offset);
+
+            if (d < distance) {
+
+                nearest = offset;
+                distance = d;
+            }
+        }
+    }
+
+    if (!nearest || distance <= tolerance) return false;
+
+    const ray = scale(nearest, 1 / distance);
+
+    const inside = add(anchor, scale(ray, distance + 1e-8));
+
+    const far = hit(mesh, inside, ray);
+
+    if (!far.exit) return false;
+
+    // The nearest tessellated vertex can miss the exact diameter. Bisect
+    // a perpendicular chord to recover the rail center before sampling.
+    const middle = add(inside, scale(ray, far.distance / 2));
+
+    const normal = cross(axis, ray);
+
+    const forward = hit(mesh, middle, normal),
+        back = hit(mesh, middle, scale(normal, -1));
+
+    if (!forward.exit || !back.exit) return false;
+
+    const center = add(middle, scale(normal, (forward.distance - back.distance) / 2));
+
+    const offset = sub(center, anchor);
+
+    const worldAxis = rotate(guide.transform, axis);
+
+    if (dot(worldAxis, rotate(carriage.transform, axis)) < 0.99999) return false;
+
+    const q = carriage.transform.rotation;
+
+    const inverse = { position: carriage.transform.position, rotation: { x: -q.x, y: -q.y, z: -q.z, w: q.w } };
+
+    return [1, -1].every((sign) => {
+
+        const origin = add(anchor, scale(offset, sign));
+
+        const rail = bearing(mesh, origin, axis);
+
+        if (!rail?.exit) return false;
+
+        // A single circular section can also describe a ball or a boss.
+        // Check a short axial span and require a cylindrical fit throughout.
+        const radius = rail.distances[0];
+
+        return [-0.5, 0, 0.5].every((fraction) => {
+
+            const point = add(origin, scale(axis, fraction * radius));
+
+            const section = fraction === 0 ? rail : bearing(mesh, point, axis);
+
+            if (!section?.exit || Math.abs(section.distances[0] - radius) > radius * 0.04) return false;
+
+            const world = add(guide.transform.position, rotate(guide.transform, point));
+
+            const local = rotate(inverse, sub(world, carriage.transform.position));
+
+            const bore = bearing(carriage.mesh, local, axis);
+
+            if (!bore || bore.exit) return false;
+
+            return Math.min(...bore.distances) > Math.max(...section.distances) && Math.max(...bore.distances) - Math.min(...section.distances) <= tolerance;
+        });
+    });
+}
+
 // CAD faces duplicate rim vertices. Weld coincident points before finding
 // separate shells. An enclosed cavity has inward-facing triangles.
 function detachedSolid({ vertices, triangles }: MeshData) {
@@ -199,11 +300,12 @@ export function inspectDesign(design: CompiledDesign) {
             }
         } else {
 
-            for (const [part, anchor] of [
-                [a, left],
-                [b, right],
+            for (const [part, anchor, other] of [
+                [a, left, b],
+                [b, right, a],
             ] as const)
-                if (!supported(part.mesh, anchor)) warnings.push(label + part.id + ' has no material at its anchor.');
+                if (!supported(part.mesh, anchor) && !(joint.type === 'prismatic' && pairedGuide(part, anchor, other, joint.axis)))
+                    warnings.push(label + part.id + ' has no material at its anchor.');
         }
     }
 

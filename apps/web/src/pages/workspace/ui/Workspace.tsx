@@ -12,6 +12,7 @@ import { SimulationTimeline } from '@/widgets/simulation-timeline';
 import { CanvasTools, ProjectBar } from '@/widgets/toolbar';
 import { Viewport } from '@/widgets/viewport';
 
+import { TrialWorkspace } from './TrialWorkspace';
 import { DesignUnavailable } from './DesignUnavailable';
 
 // The canvas fills the screen and every tool floats over it:
@@ -87,9 +88,11 @@ function useRememberedFlag(key: string, fallback: boolean) {
 /** A design's workspace; the route shows the home page while no design is chosen. */
 export function Workspace() {
 
-    const { design: designId, experiment } = useSearch({ from: '/' });
+    const { design: designId, experiment, trial, openTrial } = useSearch({ from: '/' });
 
     const design = useDesign(designId);
+
+    if (trial || openTrial) return <TrialWorkspace key={trial} id={trial} />;
 
     if (!designId) return experiment ? <ReplayWorkspace experimentId={experiment} /> : null;
 
