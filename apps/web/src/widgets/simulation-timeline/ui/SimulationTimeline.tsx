@@ -79,7 +79,9 @@ export function SimulationTimeline({ experimentId, stacked = false }: { experime
 
     const checks = iteration || checksReady ? iterations.data : undefined;
 
-    const current = checks?.items.find((item) => item.id === iteration);
+    const index = checks?.items.findIndex((item) => item.id === iteration) ?? -1;
+
+    const current = checks?.items[index];
 
     if (!model && !checks?.objectives.length && !(checksReady && iterations.isError)) return null;
 
@@ -125,7 +127,16 @@ export function SimulationTimeline({ experimentId, stacked = false }: { experime
                         Checks unavailable · Retry
                     </button>
                 )}
-                {checks && experiment && checks.objectives.length > 0 && <Requirements key={stacked ? 'stacked' : 'wide'} objectives={checks.objectives} current={current} />}
+                {checks && experiment && checks.objectives.length > 0 && (
+                    <Requirements
+                        key={iteration ?? experiment}
+                        objectives={checks.objectives}
+                        current={current}
+                        previous={checks.items[index - 1]}
+                        live={liveTime !== undefined}
+                        playable={!!query.data && loaded === query.data && liveTime === undefined}
+                    />
+                )}
             </div>
             {iteration && experiment && checks && <IterationPicker experiment={experiment} iteration={iteration} {...checks} />}
             {model &&
@@ -209,11 +220,40 @@ function formatValue(value: number, unit: string) {
     return Number(value.toFixed(3)) + (unit === 'deg' ? '°' : ' ' + unit);
 }
 
-function Requirements({ objectives, current }: { objectives: readonly Objective[]; current?: Iteration }) {
+function revealFailure(node: HTMLDivElement | null) {
 
-    const evaluation = current?.evaluation;
+    node?.scrollIntoView({ block: 'nearest' });
+}
 
-    const [expanded, setExpanded] = useState(() => globalThis.matchMedia?.('(min-width: 1240px)').matches ?? true);
+function Requirements({
+    objectives,
+    current,
+    previous,
+    live,
+    playable,
+}: {
+    objectives: readonly Objective[];
+    current?: Iteration;
+    previous?: Iteration;
+    live: boolean;
+    playable: boolean;
+}) {
+
+    const [opened, setOpened] = useState<string>();
+
+    const [compare, setCompare] = useState(false);
+
+    const model = useAssembly((state) => state.model);
+
+    const result = useSimulation((state) => state.result);
+
+    const highlight = useAssembly((state) => state.select);
+
+    const evaluation = live ? undefined : current?.evaluation;
+
+    const [expanded, setExpanded] = useState(() => !current || (globalThis.matchMedia?.('(min-width: 1240px)').matches ?? true));
+
+    const status = evaluation ? 'Measured checks passed' : live ? 'Running…' : 'Target';
 
     const failed = evaluation && !evaluation.passed ? evaluation.failures.length : 0;
 
@@ -226,12 +266,22 @@ function Requirements({ objectives, current }: { objectives: readonly Objective[
                 className="flex items-center justify-between w-full rounded-sm text-muted-foreground hover:text-foreground focus-visible:ring-1 focus-visible:ring-(--focus-ring)"
             >
                 <span className="flex items-center gap-1">
-                    Requirements
+                    {evaluation ? 'Requirements' : 'Frozen checks'}
                     <ChevronDown className={expanded ? 'size-3.5 rotate-180' : 'size-3.5'} />
                 </span>
-                <span>{expanded ? (evaluation ? 'Measured' : 'Target') : failed ? failed + ' failed' : objectives.length + ' checks'}</span>
+                <span>{failed ? failed + ' failed' : expanded ? status : objectives.length + ' checks'}</span>
             </button>
             <div hidden={!expanded} className="mt-1.5 max-h-[min(22dvh,10rem)] overflow-auto">
+                {previous && evaluation && (
+                    <button
+                        type="button"
+                        aria-pressed={compare}
+                        className="mb-1 rounded px-1 py-1 text-muted-foreground hover:bg-hover aria-pressed:bg-hover aria-pressed:text-foreground"
+                        onClick={() => setCompare(!compare)}
+                    >
+                        {compare ? 'Hide comparison' : 'Compare with previous'}
+                    </button>
+                )}
                 {objectives.map((o) => {
 
                     const metric = evaluation?.metrics.find((m) => m.metric === o.metric && m.unit === o.unit);
@@ -242,8 +292,16 @@ function Requirements({ objectives, current }: { objectives: readonly Objective[
 
                     const target = (o.operator === 'atLeast' ? '≥ ' : '≤ ') + formatValue(o.target, o.unit);
 
-                    return (
-                        <div key={o.id} title={failure?.reason ?? name + ' ' + target} className="flex h-6 items-center gap-2 whitespace-nowrap tabular-nums">
+                    const prior = previous?.evaluation.metrics.find((m) => m.metric === o.metric && m.unit === o.unit);
+
+                    const time = failure?.time ?? (result ? result.config.steps * result.config.timeStep : undefined);
+
+                    const ids = failure?.parts?.length ? failure.parts : [result?.binding?.part ?? result?.config.trackPartId];
+
+                    const parts = ids.filter((id): id is string => !!id && !!model?.parts.some((p) => p.id === id));
+
+                    const row = (
+                        <>
                             <span className="truncate">{name}</span>
                             <span className={evaluation ? 'text-muted-foreground' : 'ml-auto'}>{target}</span>
                             {evaluation && (
@@ -255,6 +313,70 @@ function Requirements({ objectives, current }: { objectives: readonly Objective[
                                         metric && <Check aria-label="Passed" className="size-3.5" color={badgeColors.green} />
                                     )}
                                 </span>
+                            )}
+                        </>
+                    );
+
+                    return (
+                        <div key={o.id} className="tabular-nums">
+                            {failure ? (
+                                <button
+                                    type="button"
+                                    aria-expanded={opened === o.id}
+                                    className="flex min-h-7 w-full items-center gap-2 rounded text-left whitespace-nowrap hover:bg-hover"
+                                    onClick={() => {
+
+                                        if (opened === o.id) {
+
+                                            setOpened(undefined);
+
+                                            return;
+                                        }
+
+                                        setOpened(o.id);
+
+                                        if (playable && time !== undefined) {
+
+                                            playback.inspect(time);
+
+                                            if (parts[0]) highlight(parts[0]);
+                                        }
+                                    }}
+                                >
+                                    {row}
+                                    <ChevronDown className={opened === o.id ? 'size-3 rotate-180' : 'size-3'} />
+                                </button>
+                            ) : (
+                                <div className="flex min-h-7 items-center gap-2 whitespace-nowrap">{row}</div>
+                            )}
+                            {compare && evaluation && previous && (
+                                <div className="pb-1 text-right text-muted-foreground">
+                                    Previous {prior ? formatValue(prior.value, prior.unit) : '—'}
+                                    {prior && metric && (
+                                        <span className="ml-2">
+                                            Change {metric.value > prior.value ? '+' : ''}
+                                            {formatValue(metric.value - prior.value, o.unit)}
+                                        </span>
+                                    )}
+                                </div>
+                            )}
+                            {failure && opened === o.id && (
+                                <div ref={revealFailure} className="mb-1 rounded-lg bg-hover p-2 leading-relaxed">
+                                    <p className="break-words">{failure.reason}</p>
+                                    {playable && time !== undefined && (
+                                        <div className="mt-1 flex flex-wrap items-center gap-2">
+                                            <button type="button" className="underline underline-offset-2" onClick={() => playback.inspect(time)}>
+                                                {failure.time === undefined ? 'Replay end' : 'Checked at'} {time.toFixed(2)} s
+                                            </button>
+                                            {failure.phase && <span>{failure.phase}</span>}
+                                            {parts.map((id) => (
+                                                <button type="button" key={id} className="max-w-full truncate rounded border px-1.5 hover:bg-hover" onClick={() => highlight(id)}>
+                                                    {id}
+                                                </button>
+                                            ))}
+                                        </div>
+                                    )}
+                                </div>
                             )}
                         </div>
                     );
