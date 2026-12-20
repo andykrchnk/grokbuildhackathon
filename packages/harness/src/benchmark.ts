@@ -1,5 +1,5 @@
 import { readFile, readdir } from 'node:fs/promises';
-import { isAbsolute, join, resolve } from 'node:path';
+import { isAbsolute, join, resolve, sep } from 'node:path';
 
 import { $$cad } from '@repo/cad';
 import { $$evaluation, $$metrics } from '@repo/evaluation';
@@ -40,6 +40,19 @@ function challengeDirectory({ root }: BenchmarkRoot, challengeId: string) {
     if (!isAbsolute(root)) throw new Error('An absolute benchmarks root is required');
 
     return join(root, IdentifierZod.parse(challengeId));
+}
+
+function fixtureFile(root: string, directory: string, relative: string) {
+
+    if (isAbsolute(relative)) throw new BenchmarkInputError('Fixture paths must be relative');
+
+    const resolved = resolve(directory, relative);
+
+    const repo = resolve(root, '..');
+
+    if (resolved !== repo && !resolved.startsWith(repo + sep)) throw new BenchmarkInputError('Fixture path escapes the repository');
+
+    return resolved;
 }
 
 async function readJson(path: string): Promise<unknown> {
@@ -137,8 +150,8 @@ async function run({ root, challengeId, fixtureId, sandbox }: BenchmarkRoot & { 
     const directory = challengeDirectory({ root }, challengeId);
 
     const source = $$cad.validateSource({
-        design: await readFile(resolve(directory, fixture.design), 'utf8'),
-        assembly: await readJson(resolve(directory, fixture.assembly)),
+        design: await readFile(fixtureFile(root, directory, fixture.design), 'utf8'),
+        assembly: await readJson(fixtureFile(root, directory, fixture.assembly)),
     });
 
     const design = await sandbox.compile(source);
