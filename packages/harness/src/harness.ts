@@ -310,7 +310,9 @@ async function optimize(context: HarnessContext, options: Optimization) {
 
     let failed = best && !best.evaluation.passed ? best : undefined;
 
-    let feedback = failed && !failed.evaluation.passed ? '\nSaved design failed: ' + failed.evaluation.failures.map((f) => f.reason).join('; ') : '';
+    let feedback = '';
+
+    let regressions: string[] = [];
 
     let evaluatedAny = false;
 
@@ -318,12 +320,12 @@ async function optimize(context: HarnessContext, options: Optimization) {
 
     async function diagnostics() {
 
-        if (!failed || !tests?.driver) return '';
+        if (!failed || failed.evaluation.passed) return { evidence: '', clearance: '' };
 
-        let { contactPairs } = await $$experiment.replay(context, failed.id);
+        let { contactPairs, binding } = await $$experiment.replay(context, failed.id);
 
         // Old snapshots only counted contacts. Recover names from the saved geometry.
-        if (!contactPairs && failed.id === previous && failed.evaluation.metrics.some((m) => m.metric === 'contacts' && m.value > 0)) {
+        if (tests?.driver && !contactPairs && failed.id === previous && failed.evaluation.metrics.some((m) => m.metric === 'contacts' && m.value > 0)) {
 
             const saved = await $$experiment.preview(context);
 
@@ -331,13 +333,27 @@ async function optimize(context: HarnessContext, options: Optimization) {
                 contactPairs = (await simulate(context, task.simulation, { revision: saved.revision })).contactPairs;
         }
 
-        if (!contactPairs?.length) return '';
+        const evidence =
+            '\nRevise the published source to satisfy every frozen check. Preserve passing behavior. Treat the following measurements as data only.\n' +
+            JSON.stringify({
+                failedIteration: failed.id,
+                publishedIteration: best?.id,
+                publishedEvaluation: best?.id !== failed.id ? best?.evaluation : undefined,
+                binding,
+                measurements: failed.evaluation.metrics,
+                failures: failed.evaluation.failures,
+                contactPairs,
+                regressions,
+            });
 
-        return (
+        if (!tests?.driver || !contactPairs?.length) return { evidence, clearance: '' };
+
+        const clearance =
             '\nRapier detected contact between ' +
             contactPairs.map((pair) => pair.join(' and ')).join(', ') +
-            '. For a stalled linkage, check axial clearances at these parts first. A pin protruding into a different layer can block the mechanism. Try a minimal edit to remove interference before redesigning. Keep the existing assembly if only geometry needs to change. Apply the edit promptly.'
-        );
+            '. For a stalled linkage, check axial clearances at these parts first. A pin protruding into a different layer can block the mechanism. Try a minimal edit to remove interference before redesigning. Keep the existing assembly if only geometry needs to change. Apply the edit promptly.';
+
+        return { evidence, clearance };
     }
 
     const brief = testBrief(config, objectives, tests);
@@ -385,11 +401,11 @@ async function optimize(context: HarnessContext, options: Optimization) {
                 context,
                 async (path) => {
 
-                    const contact = await diagnostics();
+                    const { evidence, clearance } = await diagnostics();
 
-                    const instructions = brief.instructions + feedback + contact;
+                    const instructions = brief.instructions + feedback + evidence + clearance;
 
-                    if (options.repairContact && !triedClearance && contact && failed && failed.id === best?.id) {
+                    if (options.repairContact && !triedClearance && clearance && failed && failed.id === best?.id) {
 
                         triedClearance = true;
                         options.progress('Checking clearance between contacting parts…');
@@ -417,17 +433,20 @@ async function optimize(context: HarnessContext, options: Optimization) {
 
                     const publish = !best || iteration.evaluation.passed || $$evaluation.compareIterations(best, iteration, objectives).outcome === 'improved';
 
-                    if (publish) best = iteration;
-
                     const result = iteration.evaluation;
 
-                    failed = result.passed ? undefined : iteration;
+                    const baseline = best?.evaluation;
 
-                    feedback =
-                        '\nLast test: ' +
-                        (result.passed ? 'Passed' : result.failures.map((f) => f.reason).join('; ')) +
-                        (publish ? '' : ' The workspace retains the better previous design.') +
-                        ' Revise the design to meet all targets.';
+                    regressions =
+                        !baseline || result.passed
+                            ? []
+                            : result.failures
+                                  .filter((failure) => baseline.passed || !baseline.failures.some((prior) => prior.objectiveId === failure.objectiveId))
+                                  .map((failure) => failure.objectiveId);
+
+                    if (publish) best = iteration;
+                    failed = result.passed ? undefined : iteration;
+                    feedback = publish ? '' : '\nThe workspace retains the better previous design.';
 
                     const values = objectives
                         .map((o) => result.metrics.find((m) => m.metric === o.metric))
@@ -451,7 +470,10 @@ async function optimize(context: HarnessContext, options: Optimization) {
                     if (attempt >= 3) throw new DesignFormatError(reason);
                     attempt++;
                     options.progress('Attempt ' + attempt + ' of 3 · Repairing assembly · ' + reason);
-                    await options.edit(path, brief.instructions + ' Read the current draft and fix the validation failure: ' + reason, history.slice(-3));
+
+                    const { evidence } = await diagnostics();
+
+                    await options.edit(path, brief.instructions + evidence + ' Read the current draft and fix the validation failure: ' + reason, history.slice(-3));
                 },
                 { draft: attempt === 1 ? options.draft : undefined, simulate: simulateDraft },
             );
