@@ -3,6 +3,13 @@ import { z } from 'zod';
 import { IdentifierZod } from './common.ts';
 import { TransformZod } from './geometry.ts';
 
+export const TestBindingZod = z.strictObject({
+    part: IdentifierZod,
+    driver: IdentifierZod.nullable(),
+    covered: z.array(IdentifierZod).min(1).max(20),
+});
+export type TestBinding = z.infer<typeof TestBindingZod>;
+
 export const SimulationConfigZod = z.object({ timeStep: z.number().positive(), steps: z.int().positive(), trackPartId: IdentifierZod.optional() });
 export type SimulationConfig = z.infer<typeof SimulationConfigZod>;
 
@@ -27,6 +34,7 @@ export const SimulationResultZod = z
             .max(16)
             .optional(),
         config: SimulationConfigZod,
+        binding: TestBindingZod.optional(),
         frames: z.array(SimulationFrameZod),
         phases: z.array(SimulationPhaseZod).optional(),
     })

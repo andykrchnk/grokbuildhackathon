@@ -1172,3 +1172,29 @@ test('only the final edit is scored if a live simulation starts on an earlier dr
         [true],
     );
 });
+
+test('review bindings must cover every frozen check and cannot edit targets or invent parts', () => {
+
+    const plan = TestPlanZod.parse({
+        seconds: 1,
+        axis: 'x',
+        part: 'output',
+        driver: null,
+        unsupported: ['fatigue'],
+        checks: [
+            { metric: 'width', operator: 'atLeast', target: 100 },
+            { metric: 'height', operator: 'atMost', target: 30 },
+        ],
+    });
+
+    const design = { parts: [{ id: 'axle' }] };
+
+    const binding = { part: 'axle', driver: null, covered: ['test-0', 'test-1'] };
+
+    assert.deepEqual($$harness.validateBinding(plan, design, binding), binding);
+
+    for (const override of [{ part: 'missing' }, { covered: ['test-0'] }, { covered: ['test-0', 'test-0'] }, { target: 0 }, { driver: 'axle' }, { unsupported: [] }]) {
+
+        assert.throws(() => $$harness.validateBinding(plan, design, { ...binding, ...override }), DesignFormatError);
+    }
+});
