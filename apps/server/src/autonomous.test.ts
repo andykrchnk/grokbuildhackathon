@@ -42,11 +42,37 @@ test.skipIf(process.env.CAD_INTEGRATION !== '1')(
                 roles.push(role);
                 expect(message).not.toContain('privateCheck');
 
+                if (role === 'investigator') {
+
+                    const count = roles.filter((r) => r === 'investigator').length;
+
+                    if (count === 1) return '{"action":"run","hypothesis":"invalid","operations":[]}';
+
+                    if (count === 2) {
+
+                        expect(message).toContain('invalid');
+
+                        return JSON.stringify({
+                            action: 'run',
+                            hypothesis: 'Try negative input',
+                            operations: [
+                                { type: 'servo', jointId: 'input', target: -0.03, gain: 800, damping: 10, limit: 10 },
+                                { type: 'wait', seconds: 0.5 },
+                            ],
+                        });
+                    }
+
+                    if (count === 3) expect(message).toContain('Try negative input');
+
+                    return '{"action":"finish","reason":"Measured motion"}';
+                }
+
                 if (role === 'designer') return source(1);
 
                 if (role === 'repair') {
 
                     expect(message).toContain('publicCheck');
+                    expect(message).toContain('Try negative input');
 
                     return 'Reverse the guide axis.';
                 }
@@ -73,7 +99,7 @@ test.skipIf(process.env.CAD_INTEGRATION !== '1')(
                 });
             });
 
-            expect(roles).toEqual(['reviewer', 'planner', 'planner', 'repair', 'designer']);
+            expect(roles).toEqual(['reviewer', 'planner', 'planner', 'investigator', 'investigator', 'investigator', 'repair', 'designer', 'investigator']);
             expect(passed).toBe(true);
             expect(await readFile(join(output, 'invalid-planner-1.json'), 'utf8')).toContain('24');
             expect(await readFile(join(output, 'trial.json'), 'utf8')).toContain('Independent evaluation');

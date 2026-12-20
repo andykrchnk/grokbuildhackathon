@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { $$harness, $$experiment, $$trial } from '@repo/harness';
 import { DesignFormatError, type Trial, type DesignSource } from '@repo/types';
 
+import { investigate } from './investigate.ts';
 import { recordTrial, saveRecording } from './trial-recording.ts';
 import { engineeringAgent } from './engineering-agent.ts';
 import { writeReplay } from './experiment-replay.ts';
@@ -123,28 +124,42 @@ export async function develop(requirements: string, output: string, initial?: De
                     continue;
                 }
 
+                const report = mutations.map((m) => m.name + ' failed ' + m.failed.length + ' checks').join('. ') || 'Awaiting diagnosis';
+
+                const index = snapshots.length;
+
+                snapshots.push(recordTrial(run, 'Development ' + attempt, summary, report));
+                recordings.push({ ...run, summary, diagnosis: report });
+                await publish();
+
+                const { history, probes } = await investigate(requirements, source, trial, run, ask, sandbox);
+
+                await save('investigation-' + attempt, history);
+
+                for (const [offset, probe] of probes.entries()) {
+
+                    const detail = probe.run.results.filter((r) => r.passed).length + ' / ' + probe.run.results.length + ' diagnostic checks passed';
+
+                    snapshots.push(recordTrial(probe.run, 'Probe ' + attempt + '.' + (offset + 1), detail, probe.hypothesis));
+                    recordings.push({ ...probe.run, summary: detail, diagnosis: probe.hypothesis });
+                }
+
+                if (probes.length) await publish();
+
                 if (failures.length) {
 
-                    const evidence = JSON.stringify({ program: trial.program, failures });
-
-                    snapshots.push(recordTrial(run, 'Development ' + attempt, summary, 'Awaiting diagnosis'));
-                    recordings.push({ ...run, summary, diagnosis: 'Awaiting diagnosis' });
-                    await publish();
+                    const evidence = JSON.stringify({ program: trial.program, failures, history });
 
                     const diagnosis = await ask(requirements, 'repair', evidence, source);
 
                     if (typeof diagnosis !== 'string') throw new Error('Missing diagnosis');
                     await save('diagnosis-' + attempt, { diagnosis });
-                    recordings[recordings.length - 1].diagnosis = diagnosis;
-                    snapshots[snapshots.length - 1].diagnosis = diagnosis;
+                    recordings[index].diagnosis = diagnosis;
+                    snapshots[index].diagnosis = diagnosis;
                     await publish();
                     feedback = 'Repair the design. Keep all IDs and the operating protocol. ' + diagnosis + ' ' + evidence;
                     break;
                 }
-
-                snapshots.push(recordTrial(run, 'Development ' + attempt, summary, mutations.map((m) => m.name + ' failed ' + m.failed.length + ' checks').join('. ')));
-                recordings.push({ ...run, summary, diagnosis: mutations.map((m) => m.name + ' failed ' + m.failed.length + ' checks').join('. ') });
-                await publish();
 
                 try {
 
@@ -212,11 +227,11 @@ if (import.meta.main) {
 
     if (frozenText !== undefined) $$trial.parse(frozenText);
 
-    const passed = await develop(requirements, output, seed && seed !== '-' ? await $$experiment.readDraft(seed) : undefined, async (brief, role, message, source) => {
+    const passed = await develop(requirements, output, seed && seed !== '-' ? await $$experiment.readDraft(seed) : undefined, async (brief, role, message, source, timeoutMs) => {
 
         if (role === 'reviewer' && frozenText !== undefined) return frozenText;
 
-        return engineeringAgent(brief, role, message, source);
+        return engineeringAgent(brief, role, message, source, timeoutMs);
     });
 
     console.log(passed ? 'Frozen checks passed' : 'No accepted candidate');
