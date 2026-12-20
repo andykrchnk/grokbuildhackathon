@@ -17,12 +17,32 @@ export const SimulationFrameZod = z.object({
 });
 export type SimulationFrame = z.infer<typeof SimulationFrameZod>;
 
-export const SimulationResultZod = z.object({
-    contactPairs: z
-        .array(z.tuple([IdentifierZod, IdentifierZod]))
-        .max(16)
-        .optional(),
-    config: SimulationConfigZod,
-    frames: z.array(SimulationFrameZod),
-});
+export const SimulationPhaseZod = z.object({ id: IdentifierZod, startStep: z.int().nonnegative(), endStep: z.int().nonnegative() });
+export type SimulationPhase = z.infer<typeof SimulationPhaseZod>;
+
+export const SimulationResultZod = z
+    .object({
+        contactPairs: z
+            .array(z.tuple([IdentifierZod, IdentifierZod]))
+            .max(16)
+            .optional(),
+        config: SimulationConfigZod,
+        frames: z.array(SimulationFrameZod),
+        phases: z.array(SimulationPhaseZod).optional(),
+    })
+    .superRefine((result, ctx) => {
+
+        if (!result.phases) return;
+
+        if (result.frames.length !== result.config.steps + 1 || result.frames.some((frame, index) => frame.step !== index))
+            ctx.addIssue({ code: 'custom', message: 'Incomplete simulation' });
+
+        if (result.config.trackPartId && result.frames.some((frame) => !frame.transforms[result.config.trackPartId!]))
+            ctx.addIssue({ code: 'custom', message: 'Tracked body missing' });
+
+        for (const phase of result.phases) {
+
+            if (phase.endStep < phase.startStep || phase.endStep >= result.frames.length) ctx.addIssue({ code: 'custom', message: 'Invalid phase bounds' });
+        }
+    });
 export type SimulationResult = z.infer<typeof SimulationResultZod>;

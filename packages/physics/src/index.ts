@@ -43,6 +43,7 @@ interface State {
     environmentIds: Map<number, string>;
     environmentContacts: Set<string>;
     contactPairs: Map<string, [string, string]>;
+    forces: Map<string, Vector3>;
     speed: number;
     acceleration: number;
 }
@@ -182,6 +183,7 @@ function createWorld(config: WorldConfig): PhysicsWorld {
             environmentIds: new Map(),
             environmentContacts: new Set(),
             contactPairs: new Map(),
+            forces: new Map(),
             speed: 0,
             acceleration: 0,
         },
@@ -387,6 +389,28 @@ function configureMotor(world: PhysicsWorld, jointId: string, motor: Motor): voi
     state.drives.set(jointId, { a, b, axis: joint.axis, motor, loadImpulse: 0 });
 }
 
+function releaseMotor(world: PhysicsWorld, jointId: string): void {
+
+    const state = active(world);
+
+    if (!state.drives.delete(jointId)) throw new Error('No motor is driving ' + jointId);
+}
+
+function applyForce(world: PhysicsWorld, partId: string, force: Vector3): void {
+
+    const body = lookup(world, partId);
+
+    active(world).forces.set(partId, { ...force });
+    body.resetForces(true);
+    body.addForce(force, true);
+}
+
+function clearForce(world: PhysicsWorld, partId: string): void {
+
+    active(world).forces.delete(partId);
+    lookup(world, partId).resetForces(true);
+}
+
 export const $$world = { initialize, create: createWorld, step, simulate, stream, reset, dispose } as const;
-export const $$body = { create: createBody, getTransform, getVelocity } as const;
-export const $$joint = { create: createJoint, configureMotor } as const;
+export const $$body = { create: createBody, getTransform, getVelocity, applyForce, clearForce } as const;
+export const $$joint = { create: createJoint, configureMotor, releaseMotor } as const;
