@@ -187,7 +187,9 @@ async function run({ root, challengeId, fixtureId, sandbox }: BenchmarkRoot & { 
 
         if (challenge.tests) simulation.frames[simulation.frames.length - 1].measurements.push(...$$metrics.measure(design, simulation, challenge.tests));
 
-        const evaluation = $$evaluation.evaluate(simulation, objectivesFor(challenge));
+        const evaluation = $$evaluation.evaluate(simulation, objectivesFor(challenge), {
+            tests: challenge.tests,
+        });
 
         return BenchmarkRunZod.parse({
             challengeId: challenge.id,
