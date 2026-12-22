@@ -52,20 +52,13 @@ export function useDesign(designId: string | undefined) {
     });
 }
 
-/** Creates a design from a raw name, which may be blank; rejects over-long names without a request. */
+/** Creates a design that takes its name from the first prompt. */
 export function useCreateDesign() {
 
     const client = useQueryClient();
 
     return useMutation({
-        mutationFn: async (name: string) => {
-
-            const check = checkDesignName(name);
-
-            if (!check.ok) throw new DesignError('invalid', check.message);
-
-            return createDesign({ name: check.name });
-        },
+        mutationFn: () => createDesign({}),
         retry: false,
         onSuccess: (design) => {
 

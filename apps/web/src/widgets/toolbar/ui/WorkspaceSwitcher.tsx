@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useNavigate, useSearch } from '@tanstack/react-router';
 import { ChevronsUpDown, LayoutGrid, Pencil, Plus, Trash2 } from 'lucide-react';
 
-import { useDesign, useDesigns } from '@/entities/workspace';
+import { useCreateDesign, useDesign, useDesigns } from '@/entities/workspace';
 import { useConversation } from '@/features/send-prompt';
 import { useShape } from '@/shared/lib/shape-context';
 import { typeClass } from '@/shared/lib/size-context';
@@ -11,9 +11,8 @@ import { DropdownContent, DropdownLabel, DropdownMenu, DropdownSeparator, Dropdo
 import { MenuItem } from '@/shared/ui/menu-item';
 
 import { ManageProjectDialogs, type ProjectAction } from './ManageProjectDialogs';
-import { NewProjectDialog } from './NewProjectDialog';
 
-/** The open project's name in the project bar, as a switcher: every project, Rename and Delete for the open one, New project and All projects. */
+/** The open project's name in the project bar, as a switcher: every project, Rename and Delete for the open one, Create project and All projects. */
 export function WorkspaceSwitcher() {
 
     const { design: designId } = useSearch({ from: '/' });
@@ -24,9 +23,10 @@ export function WorkspaceSwitcher() {
 
     const current = useDesign(designId);
 
+    // The open project belongs to its run until that ends; leaving it does not stop the run.
     const live = useConversation((state) => state.phase === 'submitted' || state.phase === 'streaming');
 
-    const [creating, setCreating] = useState(false);
+    const create = useCreateDesign();
 
     const [action, setAction] = useState<ProjectAction | null>(null);
 
@@ -73,7 +73,6 @@ export function WorkspaceSwitcher() {
                             index={index}
                             label={design.name}
                             checked={design.id === designId}
-                            disabled={live && design.id !== designId}
                             onSelect={() => {
 
                                 if (design.id !== designId) open(design.id);
@@ -96,11 +95,21 @@ export function WorkspaceSwitcher() {
                         </>
                     )}
                     <DropdownSeparator />
-                    <MenuItem index={rest} icon={Plus} label="New project…" disabled={live} onSelect={() => setCreating(true)} />
-                    <MenuItem index={rest + 1} icon={LayoutGrid} label="All projects" disabled={live} onSelect={() => void navigate({ search: {} })} />
+                    <MenuItem
+                        index={rest}
+                        icon={Plus}
+                        label="Create project"
+                        disabled={create.isPending}
+                        onSelect={() => create.mutate(undefined, { onSuccess: (design) => open(design.id) })}
+                    />
+                    <MenuItem index={rest + 1} icon={LayoutGrid} label="All projects" onSelect={() => void navigate({ search: {} })} />
                 </DropdownContent>
             </DropdownMenu>
-            <NewProjectDialog open={creating} onOpenChange={setCreating} onCreated={(design) => open(design.id)} />
+            {create.error && (
+                <p role="alert" className="absolute left-3 top-14 rounded-lg bg-panel px-3 py-2 text-caption">
+                    {create.error.message}
+                </p>
+            )}
             {/* Replaced, so Back does not lead to the project that is gone. */}
             <ManageProjectDialogs action={action} onClose={() => setAction(null)} onDeleted={() => void navigate({ search: {}, replace: true })} />
         </>

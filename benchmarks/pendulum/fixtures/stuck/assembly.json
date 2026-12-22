@@ -1,0 +1,149 @@
+{
+    "version": 1,
+    "name": "Simple pendulum",
+    "parts": [
+        {
+            "id": "stand",
+            "name": "Stand and pivot",
+            "geometry": "stand",
+            "motion": "fixed",
+            "material": {
+                "name": "Steel",
+                "density": 7850,
+                "friction": 0.3
+            },
+            "transform": {
+                "position": {
+                    "x": 0,
+                    "y": 1.04,
+                    "z": 0
+                },
+                "rotation": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0.0,
+                    "w": 1.0
+                }
+            }
+        },
+        {
+            "id": "bob",
+            "name": "Pendulum bob",
+            "geometry": "bob",
+            "motion": "fixed",
+            "material": {
+                "name": "Steel",
+                "density": 7850,
+                "friction": 0.3
+            },
+            "transform": {
+                "position": {
+                    "x": 0.4,
+                    "y": 0.347179676972449,
+                    "z": 0
+                },
+                "rotation": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0.25881904510252074,
+                    "w": 0.9659258262890683
+                }
+            }
+        },
+        {
+            "id": "rod",
+            "name": "Suspension rod",
+            "geometry": "rod",
+            "motion": "fixed",
+            "material": {
+                "name": "Aluminum",
+                "density": 2700,
+                "friction": 0.3
+            },
+            "transform": {
+                "position": {
+                    "x": 0,
+                    "y": 1.04,
+                    "z": 0
+                },
+                "rotation": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0.25881904510252074,
+                    "w": 0.9659258262890683
+                }
+            }
+        }
+    ],
+    "joints": [
+        {
+            "id": "pivot",
+            "type": "revolute",
+            "partA": "stand",
+            "partB": "rod",
+            "frameA": {
+                "position": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "rotation": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0.0,
+                    "w": 1.0
+                }
+            },
+            "frameB": {
+                "position": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "rotation": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0.0,
+                    "w": 1.0
+                }
+            },
+            "axis": {
+                "x": 0,
+                "y": 0,
+                "z": 1
+            }
+        },
+        {
+            "id": "mount",
+            "type": "fixed",
+            "partA": "rod",
+            "partB": "bob",
+            "frameA": {
+                "position": {
+                    "x": 0,
+                    "y": -0.8,
+                    "z": 0
+                },
+                "rotation": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0.0,
+                    "w": 1.0
+                }
+            },
+            "frameB": {
+                "position": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "rotation": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0.0,
+                    "w": 1.0
+                }
+            }
+        }
+    ]
+}

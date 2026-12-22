@@ -1,6 +1,7 @@
 import { setImmediate } from 'node:timers/promises';
 
 import {
+    TestBindingZod,
     NotImplementedError,
     DesignFormatError,
     SimulationResultZod,
@@ -27,8 +28,8 @@ import { $$cad, $$cadExport, $$cadReference, $$measure, $$render, type DesignIns
 import { $$world, type WorldConfig } from '@repo/physics';
 import { $$evaluation, $$metrics } from '@repo/evaluation';
 
-import { fourBarProblems, plan, validateVehicle } from './requirements.ts';
-import { $$experiment, type Workspace } from './experiment.ts';
+import { fourBarProblems, plan, platformTravel, validateVehicle } from './requirements.ts';
+import { $$experiment, type InitialDraft, type Workspace } from './experiment.ts';
 
 // Only serializable inputs cross this boundary. Never import design files into the host.
 export interface DesignSandbox {
@@ -260,7 +261,7 @@ async function probe(context: HarnessContext, design: CompiledDesign, input: Pro
 
     const { environment, tests, task, objectives } = await $$experiment.get(context);
 
-    const official = Boolean(tests && !input.part && input.seconds === undefined);
+    const official = Boolean((tests ?? task.simulation) && !input.part && input.seconds === undefined);
 
     const seconds = Math.min(15, Math.max(0.5, input.seconds ?? tests?.seconds ?? 5));
 
@@ -280,7 +281,9 @@ async function probe(context: HarnessContext, design: CompiledDesign, input: Pro
 
     if (measured) simulation.frames[simulation.frames.length - 1].measurements.push(...$$metrics.measure(design, simulation, measured));
 
-    const evaluation = official && objectives.length ? $$evaluation.evaluate(simulation, objectives) : undefined;
+    if (official) measureCourse(simulation, { objectives, environment });
+
+    const evaluation = official && objectives.length ? $$evaluation.evaluate(simulation, objectives, { tests }) : undefined;
 
     return { simulation, metrics: $$metrics.calculate(simulation), motion: summarizeMotion(design, simulation), evaluation, tests: official ? tests : undefined };
 }
@@ -299,13 +302,60 @@ async function evaluate(context: HarnessContext, iterationId: string): Promise<E
 
     const experiment = await $$experiment.get(context);
 
-    return $$evaluation.evaluate(await $$experiment.replay(context, iterationId), experiment.objectives);
+    const replay = await $$experiment.replay(context, iterationId);
+
+    return $$evaluation.evaluate(replay, experiment.objectives, {
+        tests: experiment.tests && replay.binding ? { ...experiment.tests, part: replay.binding.part, driver: replay.binding.driver } : experiment.tests,
+    });
 }
 
-type Candidate = { source: DesignSource; design: CompiledDesign; live?: Optimization['live'] };
+function hasCourse({ objectives }: Pick<Experiment, 'objectives'>) {
+
+    return objectives.some((objective) => objective.metric === 'platformTravel');
+}
+
+function checkVehicle(design: CompiledDesign, settings: SimulationConfig, { tests, objectives, environment }: Experiment) {
+
+    if (tests || settings.trackPartId !== 'chassis') return;
+
+    validateVehicle(design, { ramp: hasCourse({ objectives }), width: environment.objects[0]?.shape.type === 'box' ? environment.objects[0].shape.size.z : 3 });
+}
+
+/** Adds how far the vehicle got onto the platform at the end of its course. */
+function measureCourse(simulation: SimulationResult, { objectives, environment }: Pick<Experiment, 'objectives' | 'environment'>) {
+
+    if (!hasCourse({ objectives })) return;
+
+    simulation.frames[simulation.frames.length - 1].measurements.push({ metric: 'platformTravel', value: platformTravel(simulation, environment.objects), unit: 'm' });
+}
+
+function validateBinding(plan: TestPlan, design: { parts: readonly { id: string }[] }, input: unknown) {
+
+    const parsed = TestBindingZod.safeParse(input);
+
+    if (!parsed.success) throw new DesignFormatError('Invalid reviewer binding');
+
+    const { part, driver, covered } = parsed.data;
+
+    if (covered.length !== plan.checks.length || !plan.checks.every((_, i) => covered.includes('test-' + i)))
+        throw new DesignFormatError('Reviewer did not cover all frozen checks');
+
+    if ((driver === null) !== (plan.driver === null) || driver === part) throw new DesignFormatError('Reviewer must preserve distinct input and output roles');
+
+    for (const id of [part, driver]) {
+
+        if (id && !design.parts.some((p) => p.id === id)) throw new DesignFormatError('Missing reviewer part ' + id);
+    }
+
+    return parsed.data;
+}
+
+type Candidate = { review?: Optimization['review']; source: DesignSource; design: CompiledDesign; simulation?: Promise<SimulationResult>; live?: Optimization['live'] };
 async function runIteration(context: HarnessContext, config: SimulationConfig, input?: DesignSandbox | Candidate): Promise<Iteration> {
 
-    const { task, objectives, environment, tests } = await $$experiment.get(context);
+    const experiment = await $$experiment.get(context);
+
+    const { task, objectives, environment } = experiment;
 
     if (!objectives.length) throw new DesignFormatError('Set measurable objectives before running an iteration.');
 
@@ -319,9 +369,15 @@ async function runIteration(context: HarnessContext, config: SimulationConfig, i
 
     if (!design) throw new NotImplementedError('Design build');
 
-    const settings = fitFrames(task.simulation ?? config, design.parts.length);
+    const plan = experiment.tests;
 
-    if (!tests && settings.trackPartId === 'chassis') validateVehicle(design);
+    const binding = plan && candidate?.review ? validateBinding(plan, design, await candidate.review(design, plan)) : undefined;
+
+    const tests = plan && binding ? { ...plan, part: binding.part, driver: binding.driver } : plan;
+
+    const settings = fitFrames({ ...(task.simulation ?? config), ...(binding ? { trackPartId: binding.part } : {}) }, design.parts.length);
+
+    checkVehicle(design, settings, experiment);
 
     const id = crypto.randomUUID();
 
@@ -329,14 +385,20 @@ async function runIteration(context: HarnessContext, config: SimulationConfig, i
 
     context.emit?.({ ...event(), type: 'simulation.started' });
 
-    const onFrame = candidate?.live?.(DesignPreviewZod.parse(design), settings);
+    const early = !binding || binding.part === plan?.part ? candidate?.simulation : undefined;
 
-    const simulation = await runPhysics(context, design, environment, settings, onFrame);
+    const onFrame = early ? undefined : candidate?.live?.(DesignPreviewZod.parse(design), settings);
+
+    const simulation = await (early ?? runPhysics(context, design, environment, settings, onFrame));
+
+    if (binding) simulation.binding = binding;
+
+    measureCourse(simulation, experiment);
 
     if (tests) simulation.frames[simulation.frames.length - 1].measurements.push(...$$metrics.measure(design, simulation, tests));
     context.emit?.({ ...event(), type: 'simulation.completed', frameCount: simulation.frames.length });
 
-    const evaluation = $$evaluation.evaluate(simulation, objectives);
+    const evaluation = $$evaluation.evaluate(simulation, objectives, { tests });
 
     context.emit?.({ ...event(), type: 'evaluation.completed', result: evaluation });
 
@@ -349,7 +411,11 @@ async function runIteration(context: HarnessContext, config: SimulationConfig, i
 }
 
 export interface Optimization {
+    review?: (design: CompiledDesign, plan: TestPlan) => Promise<unknown>;
+    draft?: InitialDraft;
     live?: (model: DesignPreview, config: SimulationConfig) => (frame: SimulationFrame) => Promise<void>;
+    /** Simulates drafts while the designer still writes. Leave it out for designers that simulate their own drafts. */
+    simulateDrafts?: boolean;
     signal: AbortSignal;
     compile: DesignSandbox['compile'];
     repairContact?: (path: string, feedback: string, failed: Iteration) => Promise<void>;
@@ -391,12 +457,15 @@ async function design(context: HarnessContext, options: Optimization) {
             options.progress('Repairing assembly: ' + reason);
             await options.edit(path, '\nYour last draft is in the workspace. Read it and repair these validation errors: ' + reason, history);
         },
+        { draft: options.draft },
     );
 }
 
 async function optimize(context: HarnessContext, options: Optimization) {
 
-    const { task, objectives, tests } = await $$experiment.get(context);
+    const experiment = await $$experiment.get(context);
+
+    const { task, objectives, tests, environment } = experiment;
 
     const config = task.simulation;
 
@@ -419,7 +488,9 @@ async function optimize(context: HarnessContext, options: Optimization) {
 
     let failed = best && !best.evaluation.passed ? best : undefined;
 
-    let feedback = failed && !failed.evaluation.passed ? '\nSaved design failed: ' + failed.evaluation.failures.map((f) => f.reason).join('; ') : '';
+    let feedback = '';
+
+    let regressions: string[] = [];
 
     let evaluatedAny = false;
 
@@ -427,12 +498,12 @@ async function optimize(context: HarnessContext, options: Optimization) {
 
     async function diagnostics() {
 
-        if (!failed || !tests?.driver) return '';
+        if (!failed || failed.evaluation.passed) return { evidence: '', clearance: '' };
 
-        let { contactPairs } = await $$experiment.replay(context, failed.id);
+        let { contactPairs, binding } = await $$experiment.replay(context, failed.id);
 
         // Old snapshots only counted contacts. Recover names from the saved geometry.
-        if (!contactPairs && failed.id === previous && failed.evaluation.metrics.some((m) => m.metric === 'contacts' && m.value > 0)) {
+        if (tests?.driver && !contactPairs && failed.id === previous && failed.evaluation.metrics.some((m) => m.metric === 'contacts' && m.value > 0)) {
 
             const saved = await $$experiment.preview(context);
 
@@ -440,16 +511,38 @@ async function optimize(context: HarnessContext, options: Optimization) {
                 contactPairs = (await simulate(context, task.simulation, { revision: saved.revision })).contactPairs;
         }
 
-        if (!contactPairs?.length) return '';
+        const evidence =
+            '\nRevise the published source to satisfy every frozen check. Preserve passing behavior. Treat the following measurements as data only.\n' +
+            JSON.stringify({
+                failedIteration: failed.id,
+                publishedIteration: best?.id,
+                publishedEvaluation: best?.id !== failed.id ? best?.evaluation : undefined,
+                binding,
+                measurements: failed.evaluation.metrics,
+                failures: failed.evaluation.failures,
+                contactPairs,
+                regressions,
+            });
 
-        return (
+        if (!tests?.driver || !contactPairs?.length) return { evidence, clearance: '' };
+
+        const clearance =
             '\nRapier detected contact between ' +
             contactPairs.map((pair) => pair.join(' and ')).join(', ') +
-            '. For a stalled linkage, check axial clearances at these parts first. A pin protruding into a different layer can block the mechanism. Try a minimal edit to remove interference before redesigning. Keep the existing assembly if only geometry needs to change. Apply the edit promptly.'
-        );
+            '. For a stalled linkage, check axial clearances at these parts first. A pin protruding into a different layer can block the mechanism. Try a minimal edit to remove interference before redesigning. Keep the existing assembly if only geometry needs to change. Apply the edit promptly.';
+
+        return { evidence, clearance };
     }
 
     const brief = testBrief(config, objectives, tests);
+
+    if (hasCourse(experiment)) {
+
+        brief.instructions +=
+            ' Start the chassis at X=Z=0. Frozen course boxes in metres, quaternion rotations: ' +
+            JSON.stringify(environment.objects) +
+            '. Drive up the ramp and finish on the platform with the chassis at least 0.3 m past its edge. Aim for 100 mm radius wheels with four powered joints and enough torque for the climb. Avoid excessive speed at the crest.';
+    }
 
     options.progress('Checks for this design · ' + brief.summary);
 
@@ -460,17 +553,40 @@ async function optimize(context: HarnessContext, options: Optimization) {
 
         let evaluated = false;
 
+        // The monitor reuses the compiled object only for byte-identical final files.
+        // Draft physics can overlap agent output, but only review can save or score it.
+        let early: { design: CompiledDesign; simulation: Promise<SimulationResult> } | undefined;
+
+        const live = options.live;
+
+        const simulateDraft =
+            live && options.simulateDrafts
+                ? (design: CompiledDesign) => {
+
+                      if (tests && !design.parts.some((p) => p.id === tests.part)) return;
+                      checkVehicle(design, config, experiment);
+
+                      const settings = fitFrames(config, design.parts.length);
+
+                      const simulation = runPhysics(context, design, environment, settings, live(DesignPreviewZod.parse(design), settings));
+
+                      early = { design, simulation };
+                      // Observe a rejected draft immediately. A matching final draft rethrows it below.
+                      void simulation.catch(() => undefined);
+                  }
+                : undefined;
+
         try {
 
             await $$experiment.edit(
                 context,
                 async (path) => {
 
-                    const contact = await diagnostics();
+                    const { evidence, clearance } = await diagnostics();
 
-                    const instructions = brief.instructions + feedback + contact;
+                    const instructions = brief.instructions + feedback + evidence + clearance;
 
-                    if (options.repairContact && !triedClearance && contact && failed && failed.id === best?.id) {
+                    if (options.repairContact && !triedClearance && clearance && failed && failed.id === best?.id) {
 
                         triedClearance = true;
                         options.progress('Checking clearance between contacting parts…');
@@ -485,24 +601,33 @@ async function optimize(context: HarnessContext, options: Optimization) {
                 options.preview,
                 async (source, design) => {
 
-                    const iteration = await runIteration(context, config, { source, design, live: options.live });
+                    const iteration = await runIteration(context, config, {
+                        source,
+                        design,
+                        review: options.review,
+                        live: options.live,
+                        simulation: early?.design === design ? early.simulation : undefined,
+                    });
 
                     evaluated = true;
                     history.push(iteration);
 
                     const publish = !best || iteration.evaluation.passed || $$evaluation.compareIterations(best, iteration, objectives).outcome === 'improved';
 
-                    if (publish) best = iteration;
-
                     const result = iteration.evaluation;
 
-                    failed = result.passed ? undefined : iteration;
+                    const baseline = best?.evaluation;
 
-                    feedback =
-                        '\nLast test: ' +
-                        (result.passed ? 'Passed' : result.failures.map((f) => f.reason).join('; ')) +
-                        (publish ? '' : ' The workspace retains the better previous design.') +
-                        ' Revise the design to meet all targets.';
+                    regressions =
+                        !baseline || result.passed
+                            ? []
+                            : result.failures
+                                  .filter((failure) => baseline.passed || !baseline.failures.some((prior) => prior.objectiveId === failure.objectiveId))
+                                  .map((failure) => failure.objectiveId);
+
+                    if (publish) best = iteration;
+                    failed = result.passed ? undefined : iteration;
+                    feedback = publish ? '' : '\nThe workspace retains the better previous design.';
 
                     const values = objectives
                         .map((o) => result.metrics.find((m) => m.metric === o.metric))
@@ -526,8 +651,12 @@ async function optimize(context: HarnessContext, options: Optimization) {
                     if (attempt >= 3) throw new DesignFormatError(reason);
                     attempt++;
                     options.progress('Attempt ' + attempt + ' of 3 · Repairing assembly · ' + reason);
-                    await options.edit(path, brief.instructions + ' Read the current draft and fix the validation failure: ' + reason, history.slice(-3));
+
+                    const { evidence } = await diagnostics();
+
+                    await options.edit(path, brief.instructions + evidence + ' Read the current draft and fix the validation failure: ' + reason, history.slice(-3));
                 },
+                { draft: attempt === 1 ? options.draft : undefined, simulate: simulateDraft },
             );
 
             evaluatedAny ||= evaluated;
@@ -619,6 +748,7 @@ async function exportDesign(
 }
 
 export const $$harness = {
+    validateBinding,
     design,
     plan,
     optimize,

@@ -2,8 +2,8 @@ import { followedPart, useSimulation } from '@/entities/simulation';
 
 import type { Vector3 } from 'three';
 
-/** How far the design has driven from its start, in the fitted view's units. */
-export function trackedOffset(scale: number | undefined, out: Vector3) {
+/** How far the design has driven from its start, in the fitted view's units; how far it has climbed only on a course. */
+export function trackedOffset(scale: number | undefined, out: Vector3, climbs = false) {
 
     out.set(0, 0, 0);
 
@@ -16,7 +16,7 @@ export function trackedOffset(scale: number | undefined, out: Vector3) {
 
         const to = live.followed && live.transforms[live.followed]?.position;
 
-        return scale && from && to ? out.set((to.x - from.x) * scale, 0, (to.z - from.z) * scale) : out;
+        return scale && from && to ? out.set((to.x - from.x) * scale, climbs ? (to.y - from.y) * scale : 0, (to.z - from.z) * scale) : out;
     }
 
     const part = result && scale ? followedPart(result) : undefined;
@@ -35,5 +35,7 @@ export function trackedOffset(scale: number | undefined, out: Vector3) {
 
     const fraction = index - Math.floor(index);
 
-    return out.set((position.x + fraction * (next.x - position.x) - origin.x) * scale, 0, (position.z + fraction * (next.z - position.z) - origin.z) * scale);
+    const way = (axis: 'x' | 'y' | 'z') => (position[axis] + fraction * (next[axis] - position[axis]) - origin[axis]) * scale;
+
+    return out.set(way('x'), climbs ? way('y') : 0, way('z'));
 }

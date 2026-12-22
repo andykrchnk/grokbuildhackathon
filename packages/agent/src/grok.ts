@@ -27,7 +27,7 @@ function create({ executable, model, effort, loginHome, apiKey, timeoutMs = 300_
 
     async function* run(request: AgentRequest): AsyncGenerator<AgentEvent> {
 
-        const { sessionId, experimentId, workspace, instructions, task, commands, previousIterations, message } = request;
+        const { sessionId, experimentId, workspace, instructions, task, previousIterations, message } = request;
 
         if (active.has(sessionId)) throw new Error('Duplicate Grok session');
 
@@ -53,7 +53,6 @@ function create({ executable, model, effort, loginHome, apiKey, timeoutMs = 300_
                     task,
                     message: message === task.requirements ? undefined : message,
                     previousIterations: previousIterations.length ? previousIterations : undefined,
-                    commands,
                 }),
                 { mode: 0o600 },
             );
@@ -67,7 +66,7 @@ function create({ executable, model, effort, loginHome, apiKey, timeoutMs = 300_
                     ...(model ? ['--model', model] : []),
                     ...(effort ? ['--reasoning-effort', effort] : []),
                     '--rules',
-                    request.role === 'planner' || request.role === 'repair'
+                    request.role === 'reviewer' || request.role === 'planner' || request.role === 'repair' || request.role === 'sketch'
                         ? instructions
                         : request.role === 'observer'
                           ? instructions + ' Read ' + join(cwd, 'preview.png') + ' first.'

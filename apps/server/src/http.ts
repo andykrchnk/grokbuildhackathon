@@ -11,6 +11,7 @@ import { createPasskeys, type Passkeys } from './passkeys.ts';
 
 import type { Db } from 'mongodb';
 import type { AgentAuth } from './agent-auth.ts';
+import type { Snapshots } from './snapshots.ts';
 
 // Everything the production server (main.ts) and the local development server (local.ts)
 // have in common: the app, the routes, the headers and starting up. Neither the database
@@ -24,6 +25,7 @@ export type ExtraSignIn = (request: Request, peer: string | undefined) => Respon
 export interface HttpOptions {
     app: { fetch(request: Request): Response | Promise<Response> };
     root: string;
+    snapshots?: Snapshots;
     sandbox: DesignSandbox;
     auth?: Auth;
     passkeys?: Passkeys;
@@ -150,7 +152,7 @@ export function whileSignedIn(request: Request, auth: Auth, every = SESSION_CHEC
 }
 
 /** Routes one request. `peer` is the address the connection came from. */
-export async function createHttpHandler({ app, root, sandbox, auth, passkeys, extraSignIn, webDist, production }: HttpOptions) {
+export async function createHttpHandler({ app, root, snapshots, sandbox, auth, passkeys, extraSignIn, webDist, production }: HttpOptions) {
 
     const headers = production ? Object.entries(await securityHeaders(webDist)) : [];
 
@@ -207,7 +209,7 @@ export async function createHttpHandler({ app, root, sandbox, auth, passkeys, ex
 
             if (auth && !auth.readSession(request)) return Response.json({ error: 'Not signed in' }, { status: 401 });
 
-            return exportResponse(request, { root, sandbox });
+            return exportResponse(request, { store: { root }, snapshots, sandbox });
         }
 
         return serveWeb(request, webDist);
@@ -283,15 +285,17 @@ export interface StartOptions {
     port: number;
     provider?: AgentProvider;
     agentAuth: AgentAuth;
+    /** Shares experiment files through the database; without it they stay in `root`. */
+    snapshots?: Snapshots;
     /** Makes the extra sign-in route once sign-in is set up. The production entry point never passes it. */
     extraSignIn?: (auth: Auth) => ExtraSignIn;
 }
 
 /** Prepares sign-in, designs and the CAD sandbox, then listens until SIGINT or SIGTERM. */
-export async function startServer({ env, db, closeDb, root, hostname, port, provider, agentAuth, extraSignIn }: StartOptions) {
+export async function startServer({ env, db, closeDb, root, hostname, port, provider, agentAuth, snapshots, extraSignIn }: StartOptions) {
 
     // Runs that the last server left unfinished keep the version the user saw last.
-    const recovered = await $$experiment.recoverDrafts({ root }).catch((error: unknown) => {
+    const recovered = await (snapshots ? snapshots.recoverDrafts() : $$experiment.recoverDrafts({ root })).catch((error: unknown) => {
 
         console.error('Could not look for unfinished designs', error instanceof Error ? error.name : 'unknown error');
 
@@ -305,7 +309,7 @@ export async function startServer({ env, db, closeDb, root, hostname, port, prov
 
     let auth: Auth | undefined;
 
-    const app = createApp({ ...createContext(root, provider, sandbox, agentAuth), db }, (request) => auth?.readSession(request)?.username);
+    const app = createApp({ ...createContext(root, provider, sandbox, agentAuth, snapshots), db }, (request) => auth?.readSession(request)?.username);
 
     try {
 
@@ -320,6 +324,7 @@ export async function startServer({ env, db, closeDb, root, hostname, port, prov
     const handle = await createHttpHandler({
         app,
         root,
+        snapshots,
         sandbox,
         auth,
         passkeys: auth && createPasskeys({ auth, db, rpName: env.VITE_APP_NAME?.trim() || undefined }),

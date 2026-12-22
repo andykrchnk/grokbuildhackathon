@@ -1,8 +1,8 @@
-import { useLayoutEffect } from 'react';
+import { useLayoutEffect, useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { Play, Pause, RotateCcw } from 'lucide-react';
+import { Check, ChevronDown, Pause, Play, RotateCcw, X } from 'lucide-react';
 
-import { useConversation } from '@/features/send-prompt';
+import { useConversation, type Review } from '@/features/send-prompt';
 import type { Iteration, Objective } from '@repo/types';
 import { useAssembly } from '@/entities/assembly';
 import { useSimulation, playback, history, replay, revisionPreview, simulate, StalePreviewError, speeds } from '@/entities/simulation';
@@ -10,6 +10,7 @@ import { Tool } from '@/shared/components/tool';
 import { Elevated } from '@/shared/lib/elevated';
 import { typeClass } from '@/shared/lib/size-context';
 import { cn } from '@/shared/lib/utils';
+import { badgeColors } from '@/shared/ui/badge';
 import { Button } from '@/shared/ui/button';
 import { TooltipGroup } from '@/shared/ui/tooltip';
 import { Select, SelectTrigger, SelectItem, SelectContent } from '@/shared/ui/select';
@@ -29,21 +30,33 @@ const item = 'rounded-md';
  * The simulation as one floating card over the canvas. Before a run is loaded
  * it is a single status row (CAD preview, live sketch or live simulation, with
  * Retry or Reload when the run cannot load). Once loaded it holds the design
- * iteration picker over the transport. Narrow (the 336px bottom-left card) the
+ * iteration picker over the transport. Above them stand what the reviewer looks at
+ * and the design's requirements, as soon as there are any. Narrow (the 336px bottom-left card) the
  * transport stacks into two rows on shared edges; from 520px it is one row.
  */
-export function SimulationTimeline({ className }: { className?: string }) {
+export function SimulationTimeline({ experimentId, stacked = false, className }: { experimentId?: string; stacked?: boolean; className?: string }) {
 
     const model = useAssembly((state) => state.model);
 
-    const experiment = useConversation((state) => state.experimentId);
+    const experiment = useConversation((state) => experimentId ?? state.experimentId);
+
+    const checksReady = useConversation((state) => state.progress.checksReady);
+
+    const review = useConversation((state) => state.progress.review);
+
+    const reviewing = useConversation((state) => state.progress.stage === 'Reviewing');
 
     const iteration = model?.iterationId;
+
+    const shownReview = review && review.iterationId === iteration ? review : undefined;
+
+    // The reviewer judges the motion, so it plays while they do.
+    const autoReplay = reviewing && shownReview?.iterationId ? shownReview.requestId : undefined;
 
     const saved = useAssembly((state) => state.latest);
 
     const iterations = useQuery({
-        queryKey: ['iterations', experiment, saved?.iterationId],
+        queryKey: ['iterations', experiment, saved?.iterationId, Boolean(checksReady)],
         enabled: Boolean(experiment),
         queryFn: ({ signal }) => history(experiment ?? '', signal),
         retry: false,
@@ -59,7 +72,7 @@ export function SimulationTimeline({ className }: { className?: string }) {
 
     const query = useQuery({
         queryKey: ['simulation', experiment, revision, iteration],
-        enabled: ready,
+        enabled: ready && liveTime === undefined,
         queryFn: ({ signal }) => {
 
             if (experiment && iteration) return replay(experiment, iteration, signal);
@@ -79,15 +92,50 @@ export function SimulationTimeline({ className }: { className?: string }) {
         return () => playback.load(null);
     }, [query.data]);
 
-    if (!model) return null;
+    useLayoutEffect(() => {
 
-    const playable = query.data && loaded === query.data;
+        if (autoReplay && query.data && !window.matchMedia('(prefers-reduced-motion: reduce)').matches && !useSimulation.getState().playing) playback.toggle();
+    }, [autoReplay, query.data]);
+
+    const checks = iteration || checksReady ? iterations.data : undefined;
+
+    const at = checks?.items.findIndex((entry) => entry.id === iteration) ?? -1;
+
+    const unavailable = iterations.isError && Boolean(iteration || checksReady);
+
+    if (!model && !checks?.objectives.length && !unavailable) return null;
+
+    const playable = query.data && loaded === query.data && liveTime === undefined;
 
     return (
         <section aria-label="Simulation" className={cn('select-none tabular-nums', className)}>
             <h2 className="sr-only">Simulation timeline</h2>
             <Elevated offset={2} shadowLevel={4} className="glass @container rounded-xl p-1.5">
-                {playable ? (
+                {(shownReview || unavailable || (checks && checks.objectives.length > 0)) && (
+                    <div className={cn('-mx-1.5 max-h-[max(6rem,calc(100dvh-17rem))] overflow-y-auto px-1.5', model && 'mb-1.5 border-b pb-1.5')}>
+                        {shownReview && <AgentVision review={shownReview} reviewing={reviewing} stacked={stacked} />}
+                        {unavailable && (
+                            <div className={cn('flex h-7 items-center justify-between gap-3 pl-1.5', typeClass('caption'))}>
+                                <span className="text-muted-foreground">Checks unavailable</span>
+                                <Button size="compact" variant="secondary" className={item} onClick={() => void iterations.refetch()}>
+                                    Retry
+                                </Button>
+                            </div>
+                        )}
+                        {checks && checks.objectives.length > 0 && (
+                            <Requirements
+                                key={iteration ?? experiment}
+                                objectives={checks.objectives}
+                                current={checks.items[at]}
+                                previous={checks.items[at - 1]}
+                                live={liveTime !== undefined}
+                                playable={Boolean(playable)}
+                                stacked={stacked}
+                            />
+                        )}
+                    </div>
+                )}
+                {!model ? null : playable ? (
                     <>
                         {experiment && iterations.data && <IterationPicker experiment={experiment} iteration={iteration} {...iterations.data} />}
                         <PlaybackControls />
@@ -117,6 +165,47 @@ export function SimulationTimeline({ className }: { className?: string }) {
                     </div>
                 )}
             </Elevated>
+        </section>
+    );
+}
+
+/** The picture the reviewing agent looks at, with what it says about it. */
+function AgentVision({ review, reviewing, stacked }: { review: Review; reviewing: boolean; stacked: boolean }) {
+
+    const [open, setOpen] = useState(!stacked);
+
+    return (
+        <section aria-label="Agent vision" className={cn('px-1.5 pb-1.5', typeClass('caption'))}>
+            <div className="flex h-7 items-center gap-2">
+                <button
+                    type="button"
+                    aria-expanded={open}
+                    onClick={() => setOpen(!open)}
+                    className="flex items-center gap-1 rounded-sm outline-none focus-visible:ring-1 focus-visible:ring-(--focus-ring)"
+                >
+                    Agent vision
+                    <ChevronDown aria-hidden className={cn('size-3.5', open && 'rotate-180')} />
+                </button>
+                <span className="text-muted-foreground">{reviewing ? (review.observing ? 'Reviewing motion…' : 'Reviewing…') : 'Reviewed'}</span>
+                <Tool
+                    label="Dismiss agent vision"
+                    size="icon-compact"
+                    className={cn(item, 'ml-auto')}
+                    onClick={() => useConversation.setState((state) => ({ progress: { ...state.progress, review: undefined } }))}
+                >
+                    <X />
+                </Tool>
+            </div>
+            <div hidden={!open}>
+                <img
+                    className="mx-auto mt-1 aspect-[2/1] max-h-[20dvh] w-full rounded-md object-contain"
+                    width={1024}
+                    height={512}
+                    src={'data:image/png;base64,' + review.png}
+                    alt={review.iterationId ? 'Eight simulation frames sent for review in chronological order' : 'Two views of the design sent for review'}
+                />
+                {review.iterationId && <p className="mt-1.5 h-[min(10dvh,4rem)] overflow-auto break-words text-pretty">{review.findings || 'Waiting for observations…'}</p>}
+            </div>
         </section>
     );
 }
@@ -180,32 +269,193 @@ function PlaybackControls() {
     );
 }
 
-function measurement(item: Iteration, objective?: Objective) {
+function formatValue(value: number, unit: string) {
 
-    if (!objective) return '';
-
-    const metric = item.evaluation.metrics.find((m) => m.metric === objective.metric && m.unit === objective.unit);
-
-    const name = objective.metric.replace(/([A-Z])/g, ' $1').toLowerCase();
-
-    if (!metric) return name + ' unavailable';
-
-    return (name === metric.unit ? '' : name + ' ') + Number(metric.value.toFixed(3)) + (metric.unit === 'deg' ? '°' : ' ' + metric.unit);
+    return Number(value.toFixed(3)) + (unit === 'deg' ? '°' : ' ' + unit);
 }
 
-// The design iteration and its secondary measurements, as the card's top row
-// over a hairline. The picker keeps its natural width and the measurements
-// truncate into the rest, with the full text in their title.
+/** Brings the reason of a failed check into view when it opens. */
+function revealFailure(node: HTMLDivElement | null) {
+
+    node?.scrollIntoView({ block: 'nearest' });
+}
+
+/** What the design has to meet: the targets before a run, then what was measured. A failed check opens with its reason and moment. */
+function Requirements({
+    objectives,
+    current,
+    previous,
+    live,
+    playable,
+    stacked,
+}: {
+    objectives: readonly Objective[];
+    current?: Iteration;
+    previous?: Iteration;
+    live: boolean;
+    playable: boolean;
+    stacked: boolean;
+}) {
+
+    const [opened, setOpened] = useState<string>();
+
+    const [compare, setCompare] = useState(false);
+
+    const model = useAssembly((state) => state.model);
+
+    const result = useSimulation((state) => state.result);
+
+    const highlight = useAssembly((state) => state.select);
+
+    const evaluation = live ? undefined : current?.evaluation;
+
+    const [expanded, setExpanded] = useState(() => !current || !stacked);
+
+    const status = evaluation ? 'Measured checks passed' : live ? 'Running…' : 'Target';
+
+    const failed = evaluation && !evaluation.passed ? evaluation.failures.length : 0;
+
+    return (
+        <section aria-label="Requirements" className={cn('px-1.5 py-1', typeClass('caption'))}>
+            <button
+                type="button"
+                aria-expanded={expanded}
+                onClick={() => setExpanded(!expanded)}
+                className="flex items-center justify-between w-full rounded-sm text-muted-foreground hover:text-foreground focus-visible:ring-1 focus-visible:ring-(--focus-ring)"
+            >
+                <span className="flex items-center gap-1">
+                    Requirements
+                    <ChevronDown className={expanded ? 'size-3.5 rotate-180' : 'size-3.5'} />
+                </span>
+                <span>{failed ? failed + ' failed' : expanded ? status : objectives.length + ' checks'}</span>
+            </button>
+            <div hidden={!expanded} className="mt-1.5 max-h-[min(22dvh,10rem)] overflow-auto">
+                {previous && evaluation && (
+                    <button
+                        type="button"
+                        aria-pressed={compare}
+                        className="mb-1 rounded px-1 py-1 text-muted-foreground hover:bg-hover aria-pressed:bg-hover aria-pressed:text-foreground"
+                        onClick={() => setCompare(!compare)}
+                    >
+                        {compare ? 'Hide comparison' : 'Compare with previous'}
+                    </button>
+                )}
+                {objectives.map((o) => {
+
+                    const metric = evaluation?.metrics.find((m) => m.metric === o.metric && m.unit === o.unit);
+
+                    const failure = evaluation && !evaluation.passed ? evaluation.failures.find((f) => f.objectiveId === o.id) : undefined;
+
+                    const name = o.metric.replace(/([A-Z])/g, ' $1').replace(/^./, (c) => c.toUpperCase());
+
+                    const target = (o.operator === 'atLeast' ? '≥ ' : '≤ ') + formatValue(o.target, o.unit);
+
+                    const prior = previous?.evaluation.metrics.find((m) => m.metric === o.metric && m.unit === o.unit);
+
+                    const time = failure?.time ?? (result ? result.config.steps * result.config.timeStep : undefined);
+
+                    const ids = failure?.parts?.length ? failure.parts : [result?.binding?.part ?? result?.config.trackPartId];
+
+                    const parts = ids.filter((id): id is string => !!id && !!model?.parts.some((p) => p.id === id));
+
+                    const row = (
+                        <>
+                            <span className="truncate">{name}</span>
+                            <span className={evaluation ? 'text-muted-foreground' : 'ml-auto'}>{target}</span>
+                            {evaluation && (
+                                <span className="ml-auto flex items-center gap-1">
+                                    {metric ? formatValue(metric.value, metric.unit) : '—'}
+                                    {failure ? (
+                                        <X aria-label="Failed" className="size-3.5" color={badgeColors.red} />
+                                    ) : (
+                                        metric && <Check aria-label="Passed" className="size-3.5" color={badgeColors.green} />
+                                    )}
+                                </span>
+                            )}
+                        </>
+                    );
+
+                    return (
+                        <div key={o.id} className="tabular-nums">
+                            {failure ? (
+                                <button
+                                    type="button"
+                                    aria-expanded={opened === o.id}
+                                    className="flex min-h-7 w-full items-center gap-2 rounded text-left whitespace-nowrap hover:bg-hover"
+                                    onClick={() => {
+
+                                        if (opened === o.id) {
+
+                                            setOpened(undefined);
+
+                                            return;
+                                        }
+
+                                        setOpened(o.id);
+
+                                        if (playable && time !== undefined) {
+
+                                            playback.inspect(time);
+
+                                            if (parts[0]) highlight(parts[0]);
+                                        }
+                                    }}
+                                >
+                                    {row}
+                                    <ChevronDown className={opened === o.id ? 'size-3 rotate-180' : 'size-3'} />
+                                </button>
+                            ) : (
+                                <div className="flex min-h-7 items-center gap-2 whitespace-nowrap">{row}</div>
+                            )}
+                            {compare && evaluation && previous && (
+                                <div className="pb-1 text-right text-muted-foreground">
+                                    Previous {prior ? formatValue(prior.value, prior.unit) : '—'}
+                                    {prior && metric && (
+                                        <span className="ml-2">
+                                            Change {metric.value > prior.value ? '+' : ''}
+                                            {formatValue(metric.value - prior.value, o.unit)}
+                                        </span>
+                                    )}
+                                </div>
+                            )}
+                            {failure && opened === o.id && (
+                                <div ref={revealFailure} className="mb-1 rounded-lg bg-hover p-2 leading-relaxed">
+                                    <p className="break-words">{failure.reason}</p>
+                                    {playable && time !== undefined && (
+                                        <div className="mt-1 flex flex-wrap items-center gap-2">
+                                            <button type="button" className="underline underline-offset-2" onClick={() => playback.inspect(time)}>
+                                                {failure.time === undefined ? 'Replay end' : 'Checked at'} {time.toFixed(2)} s
+                                            </button>
+                                            {failure.phase && <span>{failure.phase}</span>}
+                                            {parts.map((id) => (
+                                                <button type="button" key={id} className="max-w-full truncate rounded border px-1.5 hover:bg-hover" onClick={() => highlight(id)}>
+                                                    {id}
+                                                </button>
+                                            ))}
+                                        </div>
+                                    )}
+                                </div>
+                            )}
+                        </div>
+                    );
+                })}
+            </div>
+        </section>
+    );
+}
+
 /** Stands for the design as it is now when it differs from every iteration. */
 const EDITED = 'edited';
 
-function IterationPicker({ experiment, iteration, items, objectives, partial }: { experiment: string; iteration: string | undefined } & Awaited<ReturnType<typeof history>>) {
+// The iteration on screen, as a row over a hairline above the transport.
+
+function IterationPicker({ experiment, iteration, items, partial }: { experiment: string; iteration: string | undefined } & Awaited<ReturnType<typeof history>>) {
 
     function label(entry: Iteration, index: number) {
 
         const outcome = entry.evaluation.passed ? (partial ? 'Partial' : 'Passed') : 'Failed';
 
-        return ['Iteration ' + String(index + 1).padStart(2, '0'), outcome, measurement(entry, objectives[0])].filter(Boolean).join(' · ');
+        return 'Iteration ' + String(index + 1).padStart(2, '0') + ' · ' + outcome;
     }
 
     const latest = useAssembly((state) => state.latest);
@@ -224,12 +474,6 @@ function IterationPicker({ experiment, iteration, items, objectives, partial }: 
     });
 
     if (!items.length || (!current && !edited)) return null;
-
-    const summary = objectives
-        .slice(1)
-        .map((o) => current && measurement(current, o))
-        .filter(Boolean)
-        .join(' · ');
 
     return (
         <div className="-mx-1.5 mb-1.5 border-b px-1.5 pb-1.5">
@@ -259,9 +503,11 @@ function IterationPicker({ experiment, iteration, items, objectives, partial }: 
                         </SelectContent>
                     </Select>
                 </div>
-                <span title={summary} className="min-w-0 flex-1 truncate pr-1.5 text-right text-muted-foreground">
-                    {change.isError ? 'Could not load iteration' : summary}
-                </span>
+                {change.isError && (
+                    <span role="alert" className="min-w-0 flex-1 truncate pr-1.5 text-right text-muted-foreground">
+                        Could not load iteration
+                    </span>
+                )}
             </div>
         </div>
     );

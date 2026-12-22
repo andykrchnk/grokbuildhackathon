@@ -1,0 +1,256 @@
+{
+    "version": 1,
+    "name": "Windshield Wiper Four Bar",
+    "parts": [
+        {
+            "id": "base",
+            "name": "Base",
+            "geometry": "base",
+            "motion": "fixed",
+            "material": {
+                "name": "Steel",
+                "density": 7800,
+                "friction": 0.3
+            },
+            "transform": {
+                "position": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "rotation": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0,
+                    "w": 1
+                }
+            }
+        },
+        {
+            "id": "crank",
+            "name": "Crank",
+            "geometry": "crank",
+            "motion": "dynamic",
+            "material": {
+                "name": "Aluminum",
+                "density": 2700,
+                "friction": 0.3
+            },
+            "transform": {
+                "position": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "rotation": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0,
+                    "w": 1
+                }
+            }
+        },
+        {
+            "id": "coupler",
+            "name": "Coupler",
+            "geometry": "coupler",
+            "motion": "dynamic",
+            "material": {
+                "name": "Aluminum",
+                "density": 2700,
+                "friction": 0.3
+            },
+            "transform": {
+                "position": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "rotation": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0,
+                    "w": 1
+                }
+            }
+        },
+        {
+            "id": "rocker",
+            "name": "Rocker",
+            "geometry": "rocker",
+            "motion": "dynamic",
+            "material": {
+                "name": "Aluminum",
+                "density": 2700,
+                "friction": 0.3
+            },
+            "transform": {
+                "position": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                },
+                "rotation": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0,
+                    "w": 1
+                }
+            }
+        }
+    ],
+    "joints": [
+        {
+            "id": "pivot_crank",
+            "type": "revolute",
+            "partA": "base",
+            "partB": "crank",
+            "axis": {
+                "x": 0,
+                "y": 0,
+                "z": 1
+            },
+            "frameA": {
+                "position": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0.015
+                },
+                "rotation": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0,
+                    "w": 1
+                }
+            },
+            "frameB": {
+                "position": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0.015
+                },
+                "rotation": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0,
+                    "w": 1
+                }
+            },
+            "motor": {
+                "targetVelocity": 0,
+                "maxTorque": 0.3
+            }
+        },
+        {
+            "id": "pivot_coupler",
+            "type": "revolute",
+            "partA": "crank",
+            "partB": "coupler",
+            "axis": {
+                "x": 0,
+                "y": 0,
+                "z": 1
+            },
+            "frameA": {
+                "position": {
+                    "x": -0.010704062,
+                    "y": 0.034371839,
+                    "z": 0.025
+                },
+                "rotation": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0,
+                    "w": 1
+                }
+            },
+            "frameB": {
+                "position": {
+                    "x": -0.010704062,
+                    "y": 0.034371839,
+                    "z": 0.025
+                },
+                "rotation": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0,
+                    "w": 1
+                }
+            }
+        },
+        {
+            "id": "pivot_rocker",
+            "type": "revolute",
+            "partA": "coupler",
+            "partB": "rocker",
+            "axis": {
+                "x": 0,
+                "y": 0,
+                "z": 1
+            },
+            "frameA": {
+                "position": {
+                    "x": 0.080814612,
+                    "y": 0.059853843,
+                    "z": 0.035
+                },
+                "rotation": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0,
+                    "w": 1
+                }
+            },
+            "frameB": {
+                "position": {
+                    "x": 0.080814612,
+                    "y": 0.059853843,
+                    "z": 0.035
+                },
+                "rotation": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0,
+                    "w": 1
+                }
+            }
+        },
+        {
+            "id": "pivot_output",
+            "type": "revolute",
+            "partA": "base",
+            "partB": "rocker",
+            "axis": {
+                "x": 0,
+                "y": 0,
+                "z": 1
+            },
+            "frameA": {
+                "position": {
+                    "x": 0.085,
+                    "y": 0,
+                    "z": 0.035
+                },
+                "rotation": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0,
+                    "w": 1
+                }
+            },
+            "frameB": {
+                "position": {
+                    "x": 0.085,
+                    "y": 0,
+                    "z": 0.035
+                },
+                "rotation": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0,
+                    "w": 1
+                }
+            }
+        }
+    ]
+}

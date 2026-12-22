@@ -5,3 +5,4 @@ export { createSurfaces, type Surfaces } from './model/surface';
 export { createStudio, lamps, studioToneMapping } from './model/studio';
 export { useMaterialTrial } from './model/trial';
 export { MaterialSample } from './ui/MaterialSample';
+export { buildCourse, type Course } from './model/course';

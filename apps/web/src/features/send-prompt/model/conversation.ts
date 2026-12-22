@@ -12,8 +12,10 @@ import { ChatError, cancel, loadDraft, loadHistory, loadPreview, sendMessage, wa
 import { isWaiting } from './activity.ts';
 import { liveTail, mergeTurns, toTurn, toTurns } from './messages.ts';
 import { useModelChoice } from './models.ts';
+import { advanceProgress, type RunProgress } from './progress.ts';
 import { createRun, receive, replyText, replyTools, rebase, startSession, type RunState } from './reconcile.ts';
 import { applyViewport, resultForIteration, rewindTo, noteEngineering, type DesignResult } from './results.ts';
+import { sketchQueue } from './sketches.ts';
 
 import type { ChatTurn } from './turns.ts';
 
@@ -45,13 +47,25 @@ interface Conversation {
     startedAt?: number;
     session?: Session;
     seenIterations: number;
+    progress: RunProgress;
     /** A prompt the server never accepted; retrying reuses its id. */
     failed?: { text: string; clientMessageId: string; /** Messages from before it, which may say the same. */ known: readonly string[] };
     /** The live view broke off while the run may still go on; its stored reply tells how it ends. */
     lost?: boolean;
 }
 
-const initial: Conversation = { ready: false, loadError: '', turns: [], phase: 'idle', notice: '', seenIterations: 0 };
+const initial: Conversation = {
+    ready: false,
+    loadError: '',
+    turns: [],
+    phase: 'idle',
+    notice: '',
+    seenIterations: 0,
+    progress: {},
+    session: undefined,
+    experimentId: undefined,
+    failed: undefined,
+};
 
 export const useConversation = create<Conversation>(() => initial);
 
@@ -92,6 +106,8 @@ type Active = {
     reconnecting?: boolean;
     /** Stop was pressed before the server named the run. */
     stopping?: boolean;
+    sketches: ReturnType<typeof sketchQueue>;
+    revision?: number;
     showingDraft: boolean;
     saved: DesignPreview | null;
 };
@@ -108,6 +124,7 @@ function isCurrent(run: Active) {
 
 function stopWatching() {
 
+    active?.sketches.clear();
     active?.draft?.abort();
     active?.controller.abort(new ChatError('Closed'));
     active = undefined;
@@ -173,7 +190,58 @@ function finishTurn(current: Active, event: { timestamp: string; preview?: boole
     }));
 }
 
+/** Puts a version of the design into the viewport once it has loaded, unless a newer one came meanwhile. */
+async function showDraft(
+    current: Active,
+    load: (signal: AbortSignal) => Promise<DesignPreview | null>,
+    { revision, quiet }: { /** Only motion of this draft may play on it. */ revision?: number; quiet?: boolean } = {},
+) {
+
+    current.sketches.clear();
+    current.draft?.abort();
+    current.revision = undefined;
+    playback.live(null);
+
+    const request = new AbortController();
+
+    current.draft = request;
+
+    try {
+
+        const draft = await load(request.signal);
+
+        if (!draft || request.signal.aborted || !isCurrent(current)) return;
+
+        current.showingDraft = true;
+        current.revision = revision;
+        useAssembly.getState().display(draft);
+
+        if (get().notice === 'Building 3D model…') say('Preview updated. Still designing…');
+    } catch {
+
+        if (!request.signal.aborted && isCurrent(current) && !quiet) say('Waiting for the next preview…');
+    }
+}
+
+/** Shows a tested version, which the timeline can replay. */
+function showIteration(current: Active, experimentId: string, iterationId: string) {
+
+    if (useAssembly.getState().model?.iterationId !== iterationId) void showDraft(current, () => revisionPreview(experimentId, iterationId));
+}
+
 function effect(current: Active, event: Parameters<typeof noteEngineering>[0]) {
+
+    const progress = advanceProgress(get().progress, event);
+
+    if (progress !== get().progress) update({ progress });
+
+    if (event.type === 'agent.motion') {
+
+        // The model it belongs to may still be loading.
+        if (event.revision === current.revision) applyViewport(event);
+
+        return;
+    }
 
     const turn = get().turns.find((item) => item.id === current.assistantId);
 
@@ -198,6 +266,11 @@ function effect(current: Active, event: Parameters<typeof noteEngineering>[0]) {
             update({ phase: 'streaming' });
 
             if (!aside && event.kind !== 'note') say(event.message);
+
+            if (event.iteration) showIteration(current, event.experimentId, event.iteration.id);
+            break;
+        case 'agent.review':
+            if (event.iterationId) showIteration(current, event.experimentId, event.iterationId);
             break;
         case 'agent.message':
             if (!event.message) break;
@@ -215,31 +288,15 @@ function effect(current: Active, event: Parameters<typeof noteEngineering>[0]) {
         case 'agent.building':
             if (!aside) say('Building 3D model…');
             break;
-        case 'agent.preview': {
-
-            const { experimentId } = current.run;
-
-            if (!experimentId) break;
-            current.draft?.abort();
-
-            const request = new AbortController();
-
-            current.draft = request;
-            void loadDraft({ experimentId, sessionId: event.sessionId, revision: event.revision }, request.signal)
-                .then((draft) => {
-
-                    if (!draft || request.signal.aborted || !isCurrent(current)) return;
-                    current.showingDraft = true;
-                    useAssembly.getState().display(draft);
-
-                    if (get().notice === 'Building 3D model…') say('Preview updated. Still designing…');
-                })
-                .catch(() => {
-
-                    if (!request.signal.aborted && isCurrent(current) && !aside) say('Waiting for the next preview…');
-                });
+        case 'agent.sketch':
+            if (!current.saved && !current.draft) current.sketches.add(event.part);
             break;
-        }
+        case 'agent.preview':
+            void showDraft(current, (signal) => loadDraft({ experimentId: event.experimentId, sessionId: event.sessionId, revision: event.revision }, signal), {
+                revision: event.revision,
+                quiet: aside,
+            });
+            break;
 
         case 'agent.completed':
             finishTurn(current, event, 'complete');
@@ -276,7 +333,8 @@ function handlers(current: Active) {
             current.lastEvent = Date.now();
 
             for (const item of accepted) effect(current, item);
-            render(current);
+
+            if (event.type !== 'agent.motion') render(current);
 
             if (run.status !== 'running') current.finished.resolve();
         },
@@ -293,7 +351,7 @@ function listen(current: Active, experimentId: string) {
     current.stream?.abort();
     current.stream = new AbortController();
 
-    return watchEvents(experimentId, handlers(current), AbortSignal.any([current.controller.signal, current.stream.signal]));
+    return watchEvents(experimentId, handlers(current), AbortSignal.any([current.controller.signal, current.stream.signal]), current.run.sessionId);
 }
 
 /** Pauses before each new attempt, long enough together for a laptop to find its network after sleep. */
@@ -370,11 +428,21 @@ function begin(run: RunState, assistantId: string): Active {
         lastEvent: Date.now(),
         showingDraft: false,
         saved: useAssembly.getState().latest,
+        sketches: sketchQueue((part) => {
+
+            if (!isCurrent(current)) return;
+            current.showingDraft = true;
+            useAssembly.getState().sketch(part);
+            say('Sketching ' + part.name + '…');
+        }),
     };
 
     current.finished.promise.catch(() => {});
     controller.signal.addEventListener('abort', () => current.finished.reject(controller.signal.reason), { once: true });
     active = current;
+    update({ progress: {} });
+
+    if (current.saved && current.saved !== useAssembly.getState().model) useAssembly.getState().display(current.saved);
 
     return current;
 }
@@ -431,6 +499,7 @@ async function settle(current: Active, error?: unknown) {
 
     if (!isCurrent(current)) return;
 
+    current.sketches.clear();
     playback.live(null);
 
     if (error !== undefined)
@@ -463,12 +532,19 @@ async function settle(current: Active, error?: unknown) {
 
     if (current.showingDraft && !built) useAssembly.getState().display(current.saved);
 
-    active = undefined;
+    stopWatching();
 
     const phase = get().phase === 'error' || status === 'failed' ? 'error' : 'idle';
 
+    const review = get().progress.review;
+
     // Without a last event nothing replaced the line about the work.
-    update({ phase, session: undefined, ...(phase === 'idle' && status === 'running' ? { notice: '' } : {}) });
+    update({
+        phase,
+        session: undefined,
+        progress: built && phase === 'idle' && review?.findings ? { review } : {},
+        ...(phase === 'idle' && status === 'running' ? { notice: '' } : {}),
+    });
     refreshServer(current.run.designId);
 }
 
@@ -542,7 +618,9 @@ function hydrate(designId: string, messages: ChatMessage[], experimentId: string
     if (failed && !messages.some((message) => message.role === 'user' && message.content === failed.text && !failed.known.includes(message.id)))
         turns = [...turns, { id: failed.clientMessageId, role: 'user', text: failed.text, tools: [] }];
 
-    update({ turns, ready: true, loadError: '', experimentId: state.experimentId ?? experimentId });
+    const seenIterations = turns.reduce((count, turn) => Math.max(count, (turn.result?.iterationIndex ?? -1) + 1), 0);
+
+    update({ turns, seenIterations, ready: true, loadError: '', experimentId: state.experimentId ?? experimentId });
 
     const last = messages.at(-1);
 
@@ -632,7 +710,13 @@ async function send(text: string, clientMessageId: string) {
 
         sent = true;
 
-        if (!isCurrent(current)) return;
+        if (!isCurrent(current)) {
+
+            // The user may have reopened this project before the server assigned its session.
+            refreshServer(designId);
+
+            return;
+        }
 
         current.assistantId = result.assistantMessage.id;
         update({
@@ -646,9 +730,6 @@ async function send(text: string, clientMessageId: string) {
         if (current.stopping) void stopPrompt();
         else say(current.saved ? 'Reviewing the current design…' : 'Reading your request…');
 
-        // The first message links the experiment and gives an unnamed project its name.
-        if (!state.experimentId) refreshServer(designId);
-
         const started = startSession(current.run, result, designId);
 
         current.run = started.run;
@@ -657,6 +738,9 @@ async function send(text: string, clientMessageId: string) {
         render(current);
 
         if (!state.experimentId) {
+
+            // The first message links the experiment and gives an unnamed project its name.
+            refreshServer(designId);
 
             // First message: the experiment exists only now. Anything emitted
             // before the stream connected is recovered from stored history.
@@ -792,13 +876,14 @@ export function useDesignConversation(design: DesignRecord | undefined) {
         refetchInterval: lost ? 10_000 : false,
     });
 
-    const { data, dataUpdatedAt, error, isError } = history;
+    const { data, dataUpdatedAt, error, isError, isFetchedAfterMount } = history;
 
     useEffect(() => {
 
-        if (designId && data) hydrate(designId, data, design?.experimentId);
+        // A cached streaming turn may have finished while another project was open.
+        if (designId && data && (isFetchedAfterMount || !liveTail(data))) hydrate(designId, data, design?.experimentId);
         // An unchanged answer is news as well: the panel may have skipped it while a run was live.
-    }, [data, dataUpdatedAt, designId, design?.experimentId]);
+    }, [data, dataUpdatedAt, designId, design?.experimentId, isFetchedAfterMount]);
 
     useEffect(() => {
 

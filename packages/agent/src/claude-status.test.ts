@@ -72,7 +72,6 @@ test('a run reports what Claude thinks about and which files it writes before an
             workspace,
             message: 'Make a car',
             instructions: 'Design rules',
-            commands: ['engine history --json'],
             task: { requirements: 'Make a car' },
             previousIterations: [],
         }))

@@ -155,7 +155,7 @@ test('the export route answers with a named attachment and rejects bad requests'
 
     const target = await experiment();
 
-    const call = (query: string, method = 'GET') => exportResponse(new Request('http://localhost/export?' + query, { method }), { root });
+    const call = (query: string, method = 'GET') => exportResponse(new Request('http://localhost/export?' + query, { method }), { store: { root } });
 
     const ok = await call(`experimentId=${target.experimentId}&format=stl`);
 
@@ -217,7 +217,7 @@ test('an earlier iteration is exported as it was saved, not as the design is now
         },
     };
 
-    const call = (query: string) => exportResponse(new Request(`http://localhost/export?experimentId=${target.experimentId}&${query}`), { root, sandbox });
+    const call = (query: string) => exportResponse(new Request(`http://localhost/export?experimentId=${target.experimentId}&${query}`), { store: { root }, sandbox });
 
     const earlier = await call(`format=stl&iterationId=${iterationId}`);
 

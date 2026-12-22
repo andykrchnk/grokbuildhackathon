@@ -1,5 +1,6 @@
 import { resolve } from 'node:path';
 
+import { createSnapshots } from './snapshots.ts';
 import { createAgentAuth } from './agent-auth.ts';
 import { createAgentProvider } from './agent-provider.ts';
 import { ConfigError, parseServerConfig } from './config.ts';
@@ -24,11 +25,14 @@ const database = await connectDatabase({ uri: config.MONGODB_URI, dbName: config
     exitWith(`Could not connect to MongoDB (${error instanceof Error ? error.name : 'unknown error'}). Check MONGODB_URI and MONGODB_DB_NAME.`),
 );
 
+const root = resolve(config.EXPERIMENTS_ROOT);
+
 await startServer({
     env: process.env,
     db: database.db,
     closeDb: database.close,
-    root: resolve(config.EXPERIMENTS_ROOT),
+    root,
+    snapshots: createSnapshots(database.db, root),
     hostname: process.env.HOST ?? '127.0.0.1',
     port: config.PORT,
     provider: createAgentProvider(process.env),

@@ -10,6 +10,7 @@ import {
     EnvironmentSpecZod,
     IdentifierZod,
     JointZod,
+    expandLinkage,
     type CompiledDesign,
     type DesignPreview,
     type DesignSource,
@@ -175,11 +176,12 @@ function applyEdits(files: { design: string; json: string }, input: EditInput) {
 
     if (input.name || input.parts?.length || input.joints?.length || input.remove?.length) {
 
-        let assembly;
+        let assembly: { version?: number; name?: string; parts?: NonNullable<EditInput['parts']>; joints?: NonNullable<EditInput['joints']> };
 
         try {
 
-            assembly = JSON.parse(json) ?? { version: 1, name: input.name ?? 'Design', parts: [], joints: [] };
+            // A linkage in shorthand has no parts or joints to add to until it is written in full.
+            assembly = expandLinkage(JSON.parse(json)) ?? { version: 1, name: input.name ?? 'Design', parts: [], joints: [] };
         } catch {
 
             throw new DesignFormatError('assembly.json: expected valid JSON');

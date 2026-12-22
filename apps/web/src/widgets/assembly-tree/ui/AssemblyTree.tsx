@@ -53,6 +53,7 @@ function PartRow({ part, index, register }: { part: Component; index: number; re
         >
             <button
                 type="button"
+                title={part.name + ' · ' + part.material}
                 aria-pressed={isSelected}
                 className={cn('flex h-full min-w-0 flex-1 items-center gap-2 rounded-lg pl-2 text-left transition-[color,font-variation-settings] duration-80', rowText)}
                 style={{ fontVariationSettings: isSelected ? fontWeights.semibold : fontWeights.normal }}
@@ -62,6 +63,11 @@ function PartRow({ part, index, register }: { part: Component; index: number; re
                 <Box size={14} className={cn('shrink-0', isSelected ? 'text-fluid-accent' : 'text-muted-foreground')} />
                 <span className="truncate">{part.name}</span>
             </button>
+            {isSelected && (
+                <Tool label="Focus part" size="icon-compact" onClick={() => focusCamera(part.id)}>
+                    <Focus />
+                </Tool>
+            )}
             <Tool
                 className={isHidden ? '' : 'pointer-fine:opacity-0 group-hover/part:opacity-100 group-focus-within/part:opacity-100 focus-visible:opacity-100'}
                 label={(isHidden ? 'Show ' : 'Hide ') + part.name}
@@ -114,14 +120,7 @@ function Branch({ group, index, register }: { group: Group; index: number; regis
 
 function EmptyAssembly() {
 
-    return (
-        <div className="grid gap-0.5 px-3 pt-1 pb-4">
-            <p className={cn('text-foreground', typeClass('body'))} style={{ fontVariationSettings: fontWeights.semibold }}>
-                No parts yet
-            </p>
-            <p className={cn('text-pretty text-muted-foreground', typeClass('caption'))}>Parts appear here when a run builds the design.</p>
-        </div>
-    );
+    return <p className="px-3 pb-3 text-caption text-muted-foreground">No parts yet</p>;
 }
 
 function Tree({ groups }: { groups: Group[] }) {
@@ -148,11 +147,10 @@ function Tree({ groups }: { groups: Group[] }) {
         <>
             <div ref={ref} {...hover.handlers} className="relative min-h-0 flex-1 overflow-auto p-1">
                 <FluidHoverHighlight hover={hover} className="rounded-lg" />
-                {groups.map((group, i) => (
-                    <Branch key={group.name} group={group} index={starts[i]} register={hover.registerItem} />
-                ))}
+                {groups.length === 1 && groups[0].name === 'Parts'
+                    ? groups[0].components.map((part, index) => <PartRow key={part.id} part={part} index={index} register={hover.registerItem} />)
+                    : groups.map((group, i) => <Branch key={group.name} group={group} index={starts[i]} register={hover.registerItem} />)}
             </div>
-            <PartDetails />
         </>
     );
 }

@@ -1,5 +1,5 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState, type KeyboardEvent } from 'react';
-import { Ellipsis, Pencil, Plus, Trash2 } from 'lucide-react';
+import { Ellipsis, Pencil, Trash2 } from 'lucide-react';
 
 import type { DesignRecord } from '@repo/types';
 import { useExperimentPreview } from '@/entities/workspace';
@@ -7,7 +7,6 @@ import { FluidHoverHighlight } from '@/shared/components/fluid-hover-highlight';
 import { useFluidHover } from '@/shared/hooks/use-fluid-hover';
 import { Elevated } from '@/shared/lib/elevated';
 import { fontWeights } from '@/shared/lib/font-weight';
-import { KeyCap } from '@/shared/lib/key-cap';
 import { typeClass } from '@/shared/lib/size-context';
 import { cn } from '@/shared/lib/utils';
 import { Badge } from '@/shared/ui/badge';
@@ -231,10 +230,9 @@ const MOVES: Record<string, (index: number, last: number, columns: number) => nu
 };
 
 /**
- * Projects as cards, newest edit first, then a New project tile. One card is
- * a tab stop, its menu the next: arrows move between cards in two dimensions,
- * Home and End jump, Enter opens. A ring glides from card to card under the
- * pointer and follows focus.
+ * Projects as cards, newest edit first. One card is a tab stop, its menu the
+ * next: arrows move between cards in two dimensions, Home and End jump, Enter
+ * opens. A ring glides from card to card under the pointer and follows focus.
  */
 export const ProjectGrid = forwardRef<
     ProjectGridHandle,
@@ -243,9 +241,8 @@ export const ProjectGrid = forwardRef<
         onOpen: (designId: string) => void;
         onRename: (design: DesignRecord) => void;
         onDelete: (design: DesignRecord) => void;
-        onCreate?: () => void;
     }
->(function ProjectGrid({ designs, onOpen, onRename, onDelete, onCreate }, handle) {
+>(function ProjectGrid({ designs, onOpen, onRename, onDelete }, handle) {
 
     const now = useNow();
 
@@ -257,7 +254,7 @@ export const ProjectGrid = forwardRef<
 
     const [current, setCurrent] = useState(0);
 
-    const count = designs.length + (onCreate ? 1 : 0);
+    const count = designs.length;
 
     const last = count - 1;
 
@@ -279,7 +276,7 @@ export const ProjectGrid = forwardRef<
         const move = MOVES[event.key];
 
         // A card's menu button keeps its own arrow keys.
-        if (!move || event.altKey || event.ctrlKey || event.metaKey || !cards.current.some((card) => card === event.target)) return;
+        if (event.defaultPrevented || !move || event.altKey || event.ctrlKey || event.metaKey || !cards.current.some((card) => card === event.target)) return;
 
         event.preventDefault();
 
@@ -325,35 +322,6 @@ export const ProjectGrid = forwardRef<
                     />
                 </li>
             ))}
-            {onCreate && (
-                <li ref={(element) => hover.registerItem(designs.length, element)} className="min-w-0">
-                    <button
-                        ref={(element) => {
-
-                            cards.current[designs.length] = element;
-                        }}
-                        type="button"
-                        tabIndex={designs.length === tabStop ? 0 : -1}
-                        aria-keyshortcuts="N"
-                        className="group/new flex h-full min-h-40 w-full scroll-mt-16 scroll-mb-3 flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-[color-mix(in_oklab,var(--foreground)_18%,transparent)] text-muted-foreground outline-none transition-colors duration-150 hover:text-foreground focus-visible:ring-[1.5px] focus-visible:ring-(--focus-ring)"
-                        onFocus={focus(designs.length)}
-                        onClick={onCreate}
-                    >
-                        <span
-                            aria-hidden
-                            className="flex size-10 items-center justify-center rounded-full border bg-panel transition-colors duration-150 group-hover/new:text-foreground"
-                        >
-                            <Plus className="size-4" />
-                        </span>
-                        <span className="flex items-center gap-2">
-                            <span className={typeClass('subtitle')}>New project</span>
-                            <KeyCap aria-hidden className="pointer-coarse:hidden">
-                                N
-                            </KeyCap>
-                        </span>
-                    </button>
-                </li>
-            )}
         </ul>
     );
 });

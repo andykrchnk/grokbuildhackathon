@@ -167,7 +167,7 @@ function systemPrompt(request: AgentRequest) {
 
     const { instructions, role, visualReview } = request;
 
-    if (role === 'planner' || role === 'repair' || role === 'specialist') return instructions;
+    if (role && role !== 'observer') return instructions;
 
     if (role === 'observer') return instructions + ' Read preview.png first.';
 
@@ -344,7 +344,7 @@ function create({ apiKey, model = 'claude-opus-5-6', effort = 'medium', stallMs 
 
     async function* run(request: AgentRequest, hostTools: readonly HostTool[] = [], { inbox, standby }: RunOptions = {}): AsyncGenerator<AgentEvent> {
 
-        const { sessionId, experimentId, workspace, task, commands, previousIterations, message, role } = request;
+        const { sessionId, experimentId, workspace, task, previousIterations, message, role } = request;
 
         const chosen = pick(request.model);
 
@@ -381,7 +381,6 @@ function create({ apiKey, model = 'claude-opus-5-6', effort = 'medium', stallMs 
                                 task,
                                 message: message === task.requirements ? undefined : message,
                                 previousIterations: previousIterations.length ? previousIterations : undefined,
-                                commands,
                             }),
                         },
                     ],

@@ -160,3 +160,39 @@ test('set_environment rejects out-of-range specs and keeps the saved world', asy
     expect((await call('set_environment', { features: [{ type: 'ramp', angleDeg: 89 }] })).text).toContain('features.0.angleDeg');
     expect((await $$experiment.get(target)).environment).toEqual(saved);
 });
+
+test('apply_edits adds a part to a linkage that is saved in shorthand', async () => {
+
+    const { workspace, call } = await setup();
+
+    const steel = { name: 'Steel', density: 7800, friction: 0.3 };
+
+    await writeFile(
+        join(workspace, 'design.ts'),
+        "import { makeBox } from 'replicad';\nexport function design() {\n    const base = makeBox([0, 0, 0], [40, 20, 5]);\n    const arm = makeBox([0, 0, 6], [40, 8, 10]);\n    const foot = makeBox([0, 0, -6], [10, 10, -1]);\n    return { base, arm, foot };\n}\n",
+    );
+    await writeFile(
+        join(workspace, 'assembly.json'),
+        JSON.stringify({
+            version: 1,
+            name: 'Lever',
+            links: [
+                ['base', 'Base', 'fixed', steel],
+                ['arm', 'Arm', 'dynamic', steel],
+            ],
+            hinges: [['pivot', 'base', 'arm', [4, 4, 5], 'z']],
+        }),
+    );
+
+    const transform = { position: { x: 0, y: 0, z: 0 }, rotation: { x: 0, y: 0, z: 0, w: 1 } };
+
+    const result = await call('apply_edits', { summary: 'Add a foot', parts: [{ id: 'foot', name: 'Foot', geometry: 'foot', motion: 'fixed', material: steel, transform }] });
+
+    expect(result.text).not.toContain('unchanged');
+
+    const saved = JSON.parse(await readFile(join(workspace, 'assembly.json'), 'utf8'));
+
+    expect(saved.parts.map((part: { id: string }) => part.id)).toEqual(['base', 'arm', 'foot']);
+    expect(saved.joints.map((joint: { id: string }) => joint.id)).toEqual(['pivot']);
+    expect(saved.links).toBeUndefined();
+}, 60000);

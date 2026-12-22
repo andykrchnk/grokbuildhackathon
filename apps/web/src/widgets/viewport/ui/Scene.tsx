@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import { CameraControls, CameraControlsImpl, GizmoHelper, GizmoViewport, Grid } from '@react-three/drei';
 import { useReducedMotion } from 'motion/react';
 import { Box3, type Group, type PerspectiveCamera, Vector3 } from 'three';
 
-import { useSimulation } from '@/entities/simulation';
-import { studioToneMapping, useAssembly } from '@/entities/assembly';
+import { loadCourse, useSimulation } from '@/entities/simulation';
+import { buildCourse, studioToneMapping, useAssembly } from '@/entities/assembly';
 import { useEnvironment } from '@/entities/environment';
 import { focusCamera, useCameraCommand, useCameraSensitivity } from '@/features/control-camera';
 import { useConversation } from '@/features/send-prompt';
@@ -46,6 +47,9 @@ export interface StageInset {
 // The distance that frames a whole model on a landscape canvas.
 const OVERVIEW = 14;
 
+// A course is seen from behind its start and farther away, with the way ahead in the picture.
+const course = { overview: 26, ahead: 1.75, from: new Vector3(-5, 4, 10) };
+
 // The part of the canvas's height that a model at that distance needs with room around it:
 // as wide as its whole diagonal, but never as tall, because it is seen from above.
 const span = { width: 0.88, height: 0.76 };
@@ -69,7 +73,7 @@ function trackpadScroll(event: WheelEvent) {
     return legacy ? legacy === -3 * event.deltaY : event.deltaMode === 0;
 }
 
-function Controls({ prepared, inset }: { prepared: ReturnType<typeof usePreparedModel>; inset: StageInset }) {
+function Controls({ prepared, inset, onCourse }: { prepared: ReturnType<typeof usePreparedModel>; inset: StageInset; onCourse: boolean }) {
 
     const ref = useRef<CameraControlsImpl>(null);
 
@@ -130,17 +134,17 @@ function Controls({ prepared, inset }: { prepared: ReturnType<typeof usePrepared
 
         if (!controls) return;
 
-        const { x, z } = trackedOffset(prepared?.scale, scratch.offset);
+        const { x, y, z } = trackedOffset(prepared?.scale, scratch.offset, onCourse);
 
-        if (x === followed.current.x && z === followed.current.z) return;
+        if (followed.current.equals(scratch.offset)) return;
 
         // The stage bounds the orbit point only while the model stays home. Setting it moves a
         // point outside back to the edge, so the camera has to be home first.
         controls.setBoundary(undefined);
-        shift(new Vector3(x - followed.current.x, 0, z - followed.current.z));
-        followed.current.set(x, 0, z);
+        shift(new Vector3(x, y, z).sub(followed.current));
+        followed.current.set(x, y, z);
 
-        if (x === 0 && z === 0) controls.setBoundary(stage);
+        if (x === 0 && y === 0 && z === 0) controls.setBoundary(stage);
     });
 
     // Keep the user's orbit, pan and relative zoom when the canvas is resized or partly
@@ -449,14 +453,18 @@ function Controls({ prepared, inset }: { prepared: ReturnType<typeof usePrepared
 
             const look = (sphere?.center ?? prepared?.center ?? new Vector3()).clone().add(followed.current);
 
-            const distance = previousScale.current * (sphere ? Math.max(0.5, sphere.radius * 4) : OVERVIEW);
+            const way = onCourse && !sphere;
 
-            const eye = new Vector3(4, 7, 10).setLength(Math.min(limits.max, distance)).add(look);
+            if (way) look.x += course.ahead;
+
+            const distance = previousScale.current * (sphere ? Math.max(0.5, sphere.radius * 4) : way ? course.overview : OVERVIEW);
+
+            const eye = (way ? course.from.clone() : new Vector3(4, 7, 10)).setLength(Math.min(limits.max, distance)).add(look);
 
             void controls.setLookAt(eye.x, eye.y, eye.z, look.x, look.y, look.z, animate && !reduced);
         }
 
-        // Fit once when the first model arrives, unless the user already moved the camera.
+        // Fit when the first model or its course arrives, unless the user already moved the camera.
         if (!interacted.current) frame({ target: null }, false);
 
         return useCameraCommand.subscribe((command) => {
@@ -464,7 +472,7 @@ function Controls({ prepared, inset }: { prepared: ReturnType<typeof usePrepared
             interacted.current = true;
             frame(command, true);
         });
-    }, [prepared, reduced]);
+    }, [onCourse, prepared, reduced]);
 
     return (
         <CameraControls
@@ -510,19 +518,38 @@ const renderer = { toneMapping: studioToneMapping() };
 /** Phones get lighter surfaces, smaller shadows and fewer pixels. */
 const simple = typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse) and (max-width: 1023px)').matches;
 
-export default function Scene({ grid, gizmo, inset }: { grid: boolean; gizmo: GizmoPlacement; inset: StageInset }) {
+export default function Scene({ experimentId, grid, gizmo, inset }: { experimentId?: string; grid: boolean; gizmo: GizmoPlacement; inset: StageInset }) {
 
     const prepared = usePreparedModel();
 
     // Read outside the Canvas: the query client lives in the DOM tree.
-    const experimentId = useConversation((state) => state.experimentId);
+    const version = useEnvironmentVersion();
 
-    const { data: environment } = useEnvironment(experimentId, useEnvironmentVersion());
+    const { data: environment } = useEnvironment(experimentId, version);
+
+    const { dark } = useTheme();
+
+    const start = prepared?.parts.find((part) => part.id === 'chassis')?.transform.position.x;
+
+    // A rover's test course is drawn as a marked track with its finish line.
+    const { data: frozen } = useQuery({
+        queryKey: ['course', experimentId, version],
+        queryFn: ({ signal }) => (experimentId ? loadCourse(experimentId, signal) : null),
+        enabled: Boolean(start !== undefined && environment?.objects.some((object) => object.id === 'platform')),
+        placeholderData: (previous, query) => (query?.queryKey[1] === experimentId ? previous : undefined),
+        staleTime: Infinity,
+        retry: 1,
+    });
+
+    const track = useMemo(() => (frozen && start !== undefined ? buildCourse(frozen, start, dark) : null), [dark, frozen, start]);
+
+    useEffect(() => () => track?.dispose(), [track]);
+
+    // Where the ground under the start of the course is, below the raised track.
+    const ground = useMemo(() => (track && prepared ? prepared.offset.y + new Box3().setFromObject(track.group).min.y * prepared.scale - 0.03 : 0), [prepared, track]);
 
     // A floor's top sits on the model's base (y = 0); lift the grid and shadows just above it.
     const floor = Boolean(prepared && environment?.objects.length);
-
-    const { dark } = useTheme();
 
     const moving = useSimulation((state) => Boolean(state.result || state.live));
 
@@ -549,12 +576,12 @@ export default function Scene({ grid, gizmo, inset }: { grid: boolean; gizmo: Gi
                 onPointerMissed={() => useAssembly.getState().select(null)}
                 fallback={<p>WebGL is unavailable. Enable hardware acceleration and reload.</p>}
             >
-                <Controls prepared={prepared} inset={inset} />
+                <Controls prepared={prepared} inset={inset} onCourse={Boolean(track)} />
                 <Studio dark={dark} simple={simple} scale={prepared?.scale} />
                 {prepared && (
                     <>
                         <Model prepared={prepared} group={parts} simple={simple}>
-                            {environment?.objects.length ? <TestEnvironment environment={environment} dark={dark} /> : null}
+                            {track ? <primitive object={track.group} /> : environment?.objects.length ? <TestEnvironment environment={environment} dark={dark} /> : null}
                         </Model>
                         <AgentPresence prepared={prepared} gizmo={gizmo} />
                         {grounded && (
@@ -572,7 +599,7 @@ export default function Scene({ grid, gizmo, inset }: { grid: boolean; gizmo: Gi
                 )}
                 {grid && (
                     <Grid
-                        position-y={floor ? 0.012 : -0.03}
+                        position-y={track ? ground : floor ? 0.012 : -0.03}
                         followCamera
                         infiniteGrid
                         cellSize={0.5}

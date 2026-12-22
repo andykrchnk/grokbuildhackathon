@@ -4,41 +4,40 @@
 
 ## Platform
 
-web
+Web
 
 ## Users
 
-Primary audience for now: hackathon judges watching a live demo. They see the product for a few minutes, on a projector or a laptop, and must understand the agent loop at a glance. Secondary (future): mechanical and hardware engineers who iterate on parts.
+Mechanical engineers and hardware teams exploring a mechanism before building a physical prototype. They need to see what the agent changed, how the mechanism moved and which requirements it met.
 
 ## Product Purpose
 
-TendonAI is an engineering workspace where a design agent (Grok Build) edits a mechanical assembly, runs a headless physics simulation, and reports each design iteration against frozen objectives. Success: a viewer sees a prompt turn into a new, simulated iteration they can open in the 3D viewport.
+TendonAI lets engineers build hardware like software. Describe a goal, freeze measurable checks, run the design and inspect failures before the next revision.
 
 ## Positioning
 
-The agent does not just chat about CAD: it changes the assembly, simulates it, and links every result back to a concrete iteration, camera focus and recording.
+Grok Build edits CAD geometry and assembly data. The engineering harness evaluates recorded motion independently. The [rover experiment](../../docs/EXPERIMENTS.md) demonstrates why a convincing shape alone is insufficient.
 
 ## Operating Context
 
-Single-screen workspace: assembly tree (parts, visibility, selection), 3D viewport (grid, focus, reset), simulation timeline (play, seek, speed, iteration), and the design agent chat (streamed replies, tool steps, result cards, stop, queue).
+A project opens into a 3D workspace. A new project starts empty. Use the assembly tree to inspect parts, the chat to direct changes and the timeline to compare saved runs. Keep the current model visible during edits.
 
 ## Capabilities and Constraints
 
-- Demo assembly: spur gear reducer (pinion, driven gear, shafts, base plate, bearing seats, bolts) with three iterations.
-- Agent events stream over SSE from the local Bun server; tool calls, results and iteration events are real when the server runs.
-- Stack: React 19, TanStack Start/Router, Tailwind 4, Base UI ("Fluid" component registry), react-three-fiber, Zustand.
+- A live sketch shows approximate geometry. A validated CAD preview and a scored simulation have different meanings.
+- Stream agent activity through the local Bun server. Preserve the distinction between an invalid design, a failed check and an unverified requirement.
+- Motion tests use rigid bodies. A passing result says nothing about structural strength or manufacturing readiness.
 
 ## Brand Commitments
 
-- The product name is "TendonAI" (renamed from Axial). Logo, typeface and palette may change.
-- No generic "AI" visual cues (sparkles, gradient orbs, glowing chat bubbles).
+Use TendonAI consistently. Give the mechanism the most room on screen. Avoid decorative AI imagery and keep status changes readable without moving controls.
 
 ## Evidence on Hand
 
-Demo data in `src/entities/assembly` and `src/entities/simulation`. No customer, benchmark or performance claims exist; none may be invented.
+Use [recorded inputs and outputs](../../docs/evidence/) and the [demo walkthrough](../../docs/DEMO.md). Label scripted comparisons. Do not invent benchmarks or customer claims.
 
 ## Product Principles
 
-- Show the loop: prompt → work → iteration → viewport.
-- The model and its simulation are the hero; chrome recedes.
-- Every agent result is traceable to an iteration.
+- Make the path from prompt to measured result visible.
+- Keep test thresholds beside the observed values.
+- Preserve the link between an iteration and its replay.

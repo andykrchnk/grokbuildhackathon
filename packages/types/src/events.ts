@@ -34,13 +34,12 @@ export const AgentRequestZod = z
         experimentId: IdentifierZod,
         workspace: z.string().min(1),
         /** A specialist works through host tools only; the other roles just read and answer. */
-        role: z.enum(['planner', 'observer', 'repair', 'specialist']).optional(),
+        role: z.enum(['planner', 'reviewer', 'observer', 'repair', 'sketch', 'specialist']).optional(),
         /** The provider's model for this session; absent means its default. */
         model: ModelIdZod.optional(),
         visualReview: z.boolean().optional(),
         message: z.string().trim().min(1).optional(),
         instructions: z.string().min(1),
-        commands: z.array(z.string().min(1)).min(1),
         task: TaskZod,
         previousIterations: z.array(IterationZod),
     })
@@ -92,6 +91,8 @@ export const ExperimentEventZod = z.discriminatedUnion('type', [
     // The whole team as it is now, lead first; sent whenever anyone in it changes.
     z.object({ ...agent, type: z.literal('agent.team'), members: z.array(TeamMemberZod).max(20) }),
     z.object({ ...agent, type: z.literal('agent.preview'), revision: z.int().positive() }),
+    // The picture a reviewer is about to judge, as base64: two views of the design, or eight frames of its iteration's simulation.
+    z.object({ ...agent, type: z.literal('agent.review'), iterationId: IdentifierZod.optional(), png: z.base64() }),
     z.object({ ...agent, type: z.literal('agent.completed'), preview: z.boolean().optional() }),
     // `preview` says the latest version that builds was saved, so viewers should load it.
     z.object({ ...agent, type: z.literal('agent.cancelled'), preview: z.boolean().optional() }),

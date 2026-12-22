@@ -5,5 +5,6 @@ export * from './model/conversation';
 export * from './model/enhance';
 export * from './model/models';
 export * from './model/markdown';
+export type { Review } from './model/progress';
 export * from './model/suggest';
 export * from './model/suggestions';

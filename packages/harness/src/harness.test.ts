@@ -649,6 +649,128 @@ test('vehicle tests require a deadline and measure displacement and transient ti
     assert.throws(() => $$metrics.calculate({ ...result, frames: frames.slice(1) }), /Incomplete/);
 });
 
+test('only explicit 15-degree courses create the joined launch pad, incline and deck', () => {
+
+    const prompt = 'Design a rover that travels 5 metres within 10 seconds';
+
+    assert.deepEqual(
+        vehiclePlan(prompt).environment.objects.map((o) => o.id),
+        ['ground'],
+    );
+    assert.deepEqual(vehiclePlan(prompt + ' up a 20° ramp with tilt below 15°').objectives, []);
+
+    const plan = vehiclePlan(prompt + ' up a 15-degree ramp');
+
+    assert.deepEqual(vehiclePlan(prompt + ' up a 15° incline').environment, plan.environment);
+    assert.deepEqual(
+        plan.environment.objects.map((o) => o.id),
+        ['ground', 'ramp', 'platform'],
+    );
+    assert.equal($$harness.plan(plan), plan);
+
+    const [ground, incline, platform] = plan.environment.objects;
+
+    function edge(object: typeof ground, side: number) {
+
+        const { position, rotation } = object.transform;
+
+        assert.equal(object.shape.type, 'box');
+
+        const { x, y } = object.shape.size;
+
+        const angle = 2 * Math.atan2(rotation.z, rotation.w);
+
+        return {
+            x: position.x + (side * x * Math.cos(angle) - y * Math.sin(angle)) / 2,
+            y: position.y + (side * x * Math.sin(angle) + y * Math.cos(angle)) / 2,
+        };
+    }
+
+    const start = edge(incline, -1);
+
+    const end = edge(incline, 1);
+
+    const left = edge(ground, 1);
+
+    const right = edge(platform, -1);
+
+    assert.ok(Math.hypot(start.x - left.x, start.y - left.y) < 1e-10);
+    assert.ok(Math.hypot(end.x - right.x, end.y - right.y) < 1e-10);
+    assert.ok(Math.abs(Math.atan2(end.y - start.y, end.x - start.x) - Math.PI / 12) < 1e-10);
+});
+
+test('rover must climb the ramp and finish in contact with the platform', { skip: process.env.CAD_INTEGRATION !== '1', timeout: 45000 }, async (t) => {
+
+    const root = await mkdtemp(join(tmpdir(), 'rover-'));
+
+    t.after(() => rm(root, { recursive: true, force: true }));
+
+    const plan = vehiclePlan('Drive a rover 5 m in 10 s up a 15° ramp');
+
+    const targets = await Promise.all(
+        [60, 120, 240].map(async (hz) => {
+
+            const target = { root, experimentId: 'rover-' + hz, runtime: null };
+
+            const config = { steps: hz * 10, timeStep: 1 / hz, trackPartId: 'chassis' };
+
+            await $$experiment.create(target, { ...plan, task: { ...plan.task, simulation: config } });
+
+            return { target, config };
+        }),
+    );
+
+    const example = new URL('../../../examples/vehicle/', import.meta.url);
+
+    const assembly = AssemblyDefinitionZod.parse(JSON.parse(await readFile(new URL('assembly.json', example), 'utf8')));
+
+    const design = await readFile(new URL('../ramp-rover/design.ts', example), 'utf8');
+
+    const sandbox = $$harness.createSandbox();
+
+    for (const speed of [-2, -10]) {
+
+        for (const joint of assembly.joints) if (joint.type === 'revolute' && joint.motor) joint.motor.targetVelocity = speed;
+
+        const source = $$cad.validateSource({ design, assembly });
+
+        const candidate = await sandbox.compile(source);
+
+        assert.deepEqual($$cad.inspectDesign(candidate).warnings, []);
+
+        const distances: number[] = [];
+
+        for (const { target, config } of targets) {
+
+            const iteration = await $$harness.runIteration(target, config, { source, design: candidate });
+
+            assert.equal(iteration.evaluation.passed, speed === -10);
+            assert.deepEqual(await $$harness.evaluate(target, iteration.id), iteration.evaluation);
+
+            const { frames } = await $$experiment.replay(target, iteration.id);
+
+            assert.ok(frames.some((f) => f.environmentContacts?.includes('ramp')));
+            assert.equal(Boolean(frames.at(-1)?.environmentContacts?.includes('platform')), speed === -10);
+
+            const tilt = iteration.evaluation.metrics.find((m) => m.metric === 'maximumTilt');
+
+            assert.ok(tilt && tilt.value > 14 && tilt.value < 30);
+
+            const travel = iteration.evaluation.metrics.find((m) => m.metric === 'platformTravel');
+
+            assert.ok(travel && (speed === -10 ? travel.value > 2 : travel.value === 0));
+
+            const distance = iteration.evaluation.metrics.find((m) => m.metric === 'forwardDistance');
+
+            assert.ok(distance);
+            distances.push(distance.value);
+            assert.deepEqual((await $$experiment.get(target)).environment, plan.environment);
+        }
+
+        assert.ok(Math.max(...distances) - Math.min(...distances) < 0.02);
+    }
+});
+
 test('vehicle optimization retains the better source and replays each measured attempt', { skip: process.env.CAD_INTEGRATION !== '1', timeout: 45000 }, async (t) => {
 
     const root = await mkdtemp(join(tmpdir(), 'vehicle-'));
@@ -1018,4 +1140,123 @@ test('draft sketches accept bounded geometry and ignore broken, linked or unrela
     await writeFile(join(dir, 'preview-4.json'), '{');
     await writeFile(join(dir, 'preview-99.json'), JSON.stringify(part));
     assert.deepEqual(await $$experiment.sketches(dir), [part]);
+});
+
+test('linkage shorthand expands millimetre hinges and optional motors into validated SI frames', async () => {
+
+    const design = await readFile(new URL('../../../examples/wheel/design.ts', import.meta.url), 'utf8');
+
+    const material = { name: 'Al', density: 2700, friction: 0.3 };
+
+    const links = [
+        ['axle', 'Axle', 'fixed', material],
+        ['wheel', 'Wheel', 'dynamic', material],
+    ];
+
+    const hinge = ['drive', 'axle', 'wheel', [10, 0, -5], 'z'];
+
+    const source = (joint: unknown[]) => $$cad.validateSource({ design, assembly: { version: 1, name: 'Wheel', links, hinges: [joint] } });
+
+    const joint = source([...hinge, [3, 0.2]]).assembly.joints[0];
+
+    assert.equal(joint.type, 'revolute');
+    assert.deepEqual(joint.frameA.position, { x: 0.01, y: 0, z: -0.005 });
+    assert.deepEqual(joint.frameA, joint.frameB);
+    assert.deepEqual(joint.axis, { x: 0, y: 0, z: 1 });
+    assert.deepEqual(joint.motor, { targetVelocity: 3, maxTorque: 0.2 });
+    assert.equal('motor' in source(hinge).assembly.joints[0], false);
+    assert.throws(() => source([...hinge, [1, -1]]), DesignFormatError);
+    assert.throws(() => source(['bad', 'axle', 'missing', [0, 0, 0], 'z']), DesignFormatError);
+});
+
+test('only the final edit is scored if a live simulation starts on an earlier draft', { timeout: 8000 }, async (t) => {
+
+    const root = await mkdtemp(join(tmpdir(), 'draft-physics-'));
+
+    t.after(() => rm(root, { recursive: true, force: true }));
+
+    const target = { root, experimentId: 'changes', runtime: null };
+
+    await $$experiment.create(target, { ...input, objectives: [] });
+    await $$experiment.freeze(target, { part: 'axle', axis: 'x', driver: null, seconds: 0.1, checks: [{ metric: 'width', operator: 'atLeast', target: 100 }], unsupported: [] });
+
+    const design = await readFile(new URL('../../../examples/wheel/design.ts', import.meta.url), 'utf8');
+
+    const json = await readFile(new URL('../../../examples/wheel/assembly.json', import.meta.url), 'utf8');
+
+    const started = Promise.withResolvers<void>();
+
+    let simulations = 0;
+
+    await $$harness.optimize(target, {
+        signal: new AbortController().signal,
+        simulateDrafts: true,
+        preview: () => {},
+        progress: () => {},
+        live: () => {
+
+            simulations++;
+
+            return async () => {
+
+                started.resolve();
+            };
+        },
+        async edit(dir) {
+
+            await writeFile(join(dir, 'design.ts'), design);
+            await writeFile(join(dir, 'assembly.json'), json);
+            await started.promise;
+            await writeFile(join(dir, 'design.ts'), design + '\n// wider');
+        },
+        async compile(source) {
+
+            const width = source.design.includes('wider') ? 120 : 50;
+
+            const raw = { vertices: [0, 0, 0, width, 0, 0, 0, 12, 0], triangles: [0, 1, 2] };
+
+            const compiled = await $$cad.compileDesign({ run: async () => [raw, raw] }, source);
+
+            return {
+                ...compiled,
+                joints: [],
+                parts: compiled.parts.slice(0, 1),
+                assembly: { name: 'Axle', groups: [{ name: 'Parts', components: [{ id: 'axle', name: 'Axle', material: 'Steel' }] }] },
+            };
+        },
+    });
+
+    const iterations = await $$experiment.getIterations(target);
+
+    assert.equal(simulations, 2);
+    assert.deepEqual(
+        iterations.map((item) => item.evaluation.passed),
+        [true],
+    );
+});
+
+test('review bindings must cover every frozen check and cannot edit targets or invent parts', () => {
+
+    const plan = TestPlanZod.parse({
+        seconds: 1,
+        axis: 'x',
+        part: 'output',
+        driver: null,
+        unsupported: ['fatigue'],
+        checks: [
+            { metric: 'width', operator: 'atLeast', target: 100 },
+            { metric: 'height', operator: 'atMost', target: 30 },
+        ],
+    });
+
+    const design = { parts: [{ id: 'axle' }] };
+
+    const binding = { part: 'axle', driver: null, covered: ['test-0', 'test-1'] };
+
+    assert.deepEqual($$harness.validateBinding(plan, design, binding), binding);
+
+    for (const override of [{ part: 'missing' }, { covered: ['test-0'] }, { covered: ['test-0', 'test-0'] }, { target: 0 }, { driver: 'axle' }, { unsupported: [] }]) {
+
+        assert.throws(() => $$harness.validateBinding(plan, design, { ...binding, ...override }), DesignFormatError);
+    }
 });

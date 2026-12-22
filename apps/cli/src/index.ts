@@ -2,7 +2,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { resolve, dirname, basename, join } from 'node:path';
 import { parseArgs } from 'node:util';
 
-import { $$experiment, $$harness, $$viewport, type Viewport, type DesignSandbox, type EngineeringRuntime } from '@repo/harness';
+import { $$benchmark, $$experiment, $$harness, $$viewport, BenchmarkInputError, type Viewport, type DesignSandbox, type EngineeringRuntime } from '@repo/harness';
 import { DesignFormatError, ExperimentInputZod, IdentifierZod, NotImplementedError, SimulationConfigZod } from '@repo/types';
 
 const commands = [
@@ -16,9 +16,11 @@ const commands = [
     'export --format step|stl [--output <file>]',
     'viewport focus <partId>',
     'viewport highlight <partId>',
+    'bench [challenge] --fixture <id>',
+    'bench --all --fixtures',
 ];
 
-const usage = 'engine <command> --workspace <experiment-directory> [--json]';
+const usage = 'engine <command> [--workspace <experiment-directory>] [--json]';
 
 interface Dependencies {
     runtime?: EngineeringRuntime;
@@ -58,6 +60,10 @@ async function execute(args: string[], dependencies: Dependencies) {
             iteration: { type: 'string' },
             format: { type: 'string' },
             output: { type: 'string' },
+            fixture: { type: 'string' },
+            root: { type: 'string' },
+            all: { type: 'boolean' },
+            fixtures: { type: 'boolean' },
             help: { type: 'boolean', short: 'h' },
         },
     });
@@ -65,6 +71,49 @@ async function execute(args: string[], dependencies: Dependencies) {
     const [command, action, id] = positionals;
 
     if (values.help || !command || command === 'help') return { usage, commands };
+
+    if (command === 'bench') {
+
+        if (positionals.length > 2) throw new UsageError('Unknown command or arguments. Run engine --help');
+
+        const sandbox = dependencies.sandbox ?? $$harness.createSandbox();
+
+        const root = resolve(values.root ?? 'benchmarks');
+
+        try {
+
+            if (values.all) {
+
+                if (!values.fixtures) throw new UsageError('bench --all requires --fixtures');
+
+                if (action || values.fixture) throw new UsageError('bench --all cannot be combined with a challenge or --fixture');
+
+                return await $$benchmark.runAll({ root, sandbox });
+            }
+
+            if (values.fixture && values.fixtures) throw new UsageError('Use either --fixture or --fixtures');
+
+            const challengeId = IdentifierZod.parse(required(action, 'challenge'));
+
+            if (values.fixtures) {
+
+                const challenge = await $$benchmark.load({ root }, challengeId);
+
+                const results = [];
+
+                for (const fixture of challenge.fixtures) results.push(await $$benchmark.run({ root, challengeId, fixtureId: fixture.id, sandbox }));
+
+                return results;
+            }
+
+            return await $$benchmark.run({ root, challengeId, fixtureId: IdentifierZod.parse(required(values.fixture, '--fixture')), sandbox });
+        } catch (error) {
+
+            if (error instanceof BenchmarkInputError) throw new UsageError(error.message);
+
+            throw error;
+        }
+    }
 
     if (!commands.some((line) => line.split(' ')[0] === command) || positionals.length > (command === 'viewport' ? 3 : 1))
         throw new UsageError('Unknown command or arguments. Run engine --help');
@@ -137,9 +186,13 @@ async function run(args: string[], dependencies: Dependencies = {}) {
 
         const result = await execute(args, dependencies);
 
+        const runs = Array.isArray(result) ? result : result && typeof result === 'object' && 'matched' in result ? [result] : [];
+
+        const mismatched = runs.some((run) => run && typeof run === 'object' && 'matched' in run && run.matched === false);
+
         const output = !json && result && 'usage' in result ? [usage, ...commands].join('\n') : JSON.stringify(result ?? null, null, json ? 0 : 2);
 
-        return { code: 0, output };
+        return { code: mismatched ? 1 : 0, output };
     } catch (error) {
 
         const invalid =

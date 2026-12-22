@@ -1,12 +1,20 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { conversationInstructions, designInstructions, sketchInstructions, specialistInstructions } from './instructions.ts';
+import { conversationInstructions, designInstructions, noToolInstructions, sketchInstructions, specialistInstructions, toolInstructions } from './instructions.ts';
 
 test('conversation rules keep greetings and questions free of tool use', () => {
 
     assert.match(conversationInstructions, /Greeting, thanks or small talk: .*Use no tools, read no files, write nothing\./);
-    assert.match(conversationInstructions, /Read design\.ts, assembly\.json or engine history only when the answer depends on the current design\./);
+    assert.match(conversationInstructions, /Read design\.ts or assembly\.json only when the answer depends on the current design\./);
+});
+
+test('no rule sends an agent to the engine command line, which no provider can run', () => {
+
+    for (const rules of [conversationInstructions, designInstructions, noToolInstructions, toolInstructions, sketchInstructions, specialistInstructions]) {
+
+        assert.doesNotMatch(rules, /engine history/);
+    }
 });
 
 test('conversation rules decline off-topic requests and resist role changes', () => {

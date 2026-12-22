@@ -1,6 +1,6 @@
 import { TRPCError } from '@trpc/server';
 
-import { $$experiment } from '@repo/harness';
+import { $$experiment, $$harness } from '@repo/harness';
 import {
     ExperimentEventZod,
     NotImplementedError,
@@ -13,8 +13,10 @@ import {
     type SendMessageResult,
 } from '@repo/types';
 
+import { needsTerrain } from './terrain.ts';
 import { composePrompt, createRunState, decideSend, isFinished, isInterrupted, reduceRunEvent } from './chat-run.ts';
 import { $$designs, requireDb } from './designs.ts';
+import { locate } from './locate.ts';
 import { $$messages, type MessageDocument } from './messages.ts';
 
 import type { Db } from 'mongodb';
@@ -70,6 +72,7 @@ async function createLinkedExperiment({ ctx, db, designId, input }: { ctx: Serve
 
         // A concurrent send may already have created the files for the reserved link.
         await $$experiment.ensure({ ...ctx.store, experimentId }, input);
+        await ctx.snapshots?.save(experimentId);
 
         return experimentId;
     } catch (error) {
@@ -79,10 +82,13 @@ async function createLinkedExperiment({ ctx, db, designId, input }: { ctx: Serve
     }
 }
 
-/** The brief the web client used for a first message: no environment objects and no objectives. */
+/** The brief of a first message. Its targets are only the ones the message states outright. */
 function briefFromPrompt(requirements: string): ExperimentInput {
 
-    return { task: { requirements }, environment: { gravity: { x: 0, y: -9.81, z: 0 }, objects: [] }, objectives: [] };
+    const input = { task: { requirements }, environment: { gravity: { x: 0, y: -9.81, z: 0 }, objects: [] }, objectives: [] };
+
+    // A distance and a deadline are targets already. A course is generated when the run starts.
+    return needsTerrain(requirements) ? input : $$harness.plan(input);
 }
 
 function recordRun({ ctx, db, experimentId, messageId, intervalMs }: { ctx: ServerContext; db: Db; experimentId: string; messageId: string; intervalMs: number }) {
@@ -107,7 +113,9 @@ function recordRun({ ctx, db, experimentId, messageId, intervalMs }: { ctx: Serv
 
         if (!iterationId) return undefined;
 
-        const iterations = await $$experiment.getIterations({ ...ctx.store, experimentId }).catch(() => []);
+        const iterations = await locate(ctx, experimentId)
+            .then($$experiment.getIterations)
+            .catch(() => []);
 
         const index = iterations.findIndex((iteration) => iteration.id === iterationId);
 
@@ -144,7 +152,7 @@ function recordRun({ ctx, db, experimentId, messageId, intervalMs }: { ctx: Serv
 
     function apply(event: ExperimentEvent) {
 
-        if (!sessionId) return;
+        if (!sessionId || event.type === 'agent.motion' || event.type === 'agent.sketch' || event.type === 'agent.review') return;
 
         const next = reduceRunEvent({ state, event, sessionId });
 
@@ -288,14 +296,16 @@ async function send({ ctx, input, intervalMs = CHAT_WRITE_INTERVAL_MS }: { ctx: 
 
         const history = (await $$messages.list({ db, designId: design.id })).filter((message) => message.seq < user.seq);
 
-        // Servers share the database but each keeps its own experiment files. When this one has none for
-        // the design, start over from the original brief under the same ID: relinking would detach the
-        // design from its model on the server that still has it.
+        // Servers share the database, and the experiment files too once they were stored there. When neither
+        // this server nor the database has them, start over from the original brief under the same ID:
+        // relinking would detach the design from its model on the server that still has it.
         const brief = history.find((message) => message.role === 'user') ?? user;
 
-        const restarted = await $$experiment.ensure({ ...ctx.store, experimentId }, briefFromPrompt(brief.content));
+        const workspace = await locate(ctx, experimentId);
 
-        const modelName = await $$experiment.preview({ ...ctx.store, experimentId }).then(
+        const restarted = await $$experiment.ensure(workspace, briefFromPrompt(brief.content));
+
+        const modelName = await $$experiment.preview(workspace).then(
             (preview) => preview.assembly.name,
             () => undefined,
         );
@@ -306,17 +316,26 @@ async function send({ ctx, input, intervalMs = CHAT_WRITE_INTERVAL_MS }: { ctx: 
 
         try {
 
-            // Same run options the experiment-scoped client sent: live part sketches
-            // (they make the agent start writing at once), visual review and the
-            // build-and-evaluate loop. Without them the agent never builds a model.
-            ({ sessionId } = await sessions.sendMessage(experimentId, composePrompt({ history, text: user.content, modelName, restarted }), true, true, true, input.model));
+            // Live part sketches make the agent start writing at once; without the build-and-evaluate
+            // loop it never builds a model. Only a first design is sketched ahead of the designer.
+            ({ sessionId } = await sessions.sendMessage(experimentId, composePrompt({ history, text: user.content, modelName, restarted }), {
+                visualReview: true,
+                autoEvaluate: true,
+                live: true,
+                quickSketch: user.seq === 1 && !modelName,
+                model: input.model,
+            }));
         } catch (error) {
 
             recorder?.stop();
             throw error;
         }
 
-        const stored = await $$messages.update({ db, id: replyId, patch: { sessionId, status: 'streaming' } });
+        const stored = await $$messages.update({ db, id: replyId, patch: { sessionId, status: 'streaming' } }).catch((error: unknown) => {
+
+            recorder?.stop();
+            throw error;
+        });
 
         // The run is on its way; the name arrives a moment later.
         if (design.unnamed) void ctx.assistant?.name({ ctx, designId: design.id, prompt: user.content });
@@ -371,10 +390,12 @@ async function settle({ ctx, db, design }: { ctx: ServerContext; db: Db; design:
 
             const saved =
                 Boolean(design.experimentId) &&
-                (await $$experiment.preview({ ...ctx.store, experimentId: design.experimentId! }).then(
-                    () => true,
-                    () => false,
-                ));
+                (await locate(ctx, design.experimentId!)
+                    .then((workspace) => $$experiment.preview(workspace))
+                    .then(
+                        () => true,
+                        () => false,
+                    ));
 
             const reason =
                 INTERRUPTED + (saved ? ' The last saved version is still here, so you can continue from it.' : ' No version was finished yet, so send your request again.');

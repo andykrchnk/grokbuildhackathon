@@ -40,6 +40,7 @@ import {
 
 import { isFinished } from './chat-run.ts';
 import { $$designs, requireDb } from './designs.ts';
+import { locate } from './locate.ts';
 import { $$messages, type MessageDocument } from './messages.ts';
 
 import type { Db } from 'mongodb';
@@ -49,7 +50,7 @@ import type { ServerContext } from './router.ts';
 // Enhance. All of it reads one description of the whole prototype, so nothing is guessed
 // from the last message alone, and all of it is optional: a failure returns nothing.
 
-type Host = Pick<ServerContext, 'store' | 'db' | 'sessions' | 'user'>;
+type Host = Pick<ServerContext, 'store' | 'snapshots' | 'db' | 'sessions' | 'user'>;
 
 // Two people who type or talk about the same design must not cut each other off.
 const ownKey = (ctx: Host, designId: string) => designId + '|' + (ctx.user ?? '');
@@ -479,10 +480,17 @@ function parseJson(answer: string): unknown {
     return JSON.parse(answer.trim().replace(/^```(?:json)?\s*|\s*```$/gi, ''));
 }
 
-/** A name from the prompt's own first words, for when the model cannot give one. */
+/** A name from the prompt's own first words, for when the model cannot give one: the thing itself, without "please design a" and what it must do. */
 export function nameFromPrompt(prompt: string) {
 
-    const words = line(prompt.split(/[\n.!?]/).find((part) => part.trim()) ?? '').split(' ');
+    const text = line(prompt.split(/[\n.!?]/).find((part) => part.trim()) ?? '');
+
+    const subject = text.replace(
+        /^(?:(?:please|can you|could you|i want|i need|i'd like|help me|let's)\s+)*(?:(?:to\s+)?(?:design|build|create|generate|make|model|simulate|draw|construct|develop)\s+)?(?:me\s+)?(?:(?:an?|the)\s+)?/iu,
+        '',
+    );
+
+    const words = (subject.split(/[,;:]\s|\s+(?:that|which|with|using|capable of|to|so that|and then)\s+/iu)[0]?.trim() || text).split(' ');
 
     let name = '';
 
@@ -698,7 +706,7 @@ export function createAssistant(provider: AgentProvider, timeouts = TIMEOUTS) {
 
     async function describe({ ctx, db, design, messages }: { ctx: Host; db: Db; design: DesignRecord; messages?: MessageDocument[] }) {
 
-        const target = design.experimentId ? { root: ctx.store.root, experimentId: design.experimentId } : undefined;
+        const target = design.experimentId ? await locate(ctx, design.experimentId) : undefined;
 
         const files = target ? target.experimentId + ' ' + (await fileTimes(target)).join(' ') : '';
 
@@ -806,7 +814,7 @@ export function createAssistant(provider: AgentProvider, timeouts = TIMEOUTS) {
             if (stored.length) {
 
                 // Storing suggestions moved updatedAt; a later material or environment change makes them old.
-                const [preview, environment] = design.experimentId ? await fileTimes({ root: ctx.store.root, experimentId: design.experimentId }) : [0, 0];
+                const [preview, environment] = design.experimentId ? await fileTimes(await locate(ctx, design.experimentId)) : [0, 0];
 
                 if (Math.max(preview, environment) <= reply.updatedAt.getTime()) return { suggestions: stored };
             }

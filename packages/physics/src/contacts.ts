@@ -14,6 +14,8 @@ export interface Separation {
     /** Parts that never collide because Rapier cannot describe how they fit together. */
     passThrough: [string, string][];
     owner: (collider: R.Collider) => string | undefined;
+    /** Makes a part known that joined a running world. It collides with every other part. */
+    adopt: (solid: Solid) => void;
 }
 
 // In solver units: rounding between touching shapes, and the overlap Rapier resolves without a kick.
@@ -140,6 +142,7 @@ export function separate({ engine, solids, joints, surface }: { engine: R.World;
     return {
         passThrough,
         owner: (collider) => owners.get(collider.handle),
+        adopt: ({ part, collider }) => void owners.set(collider.handle, part.id),
         hooks: {
             filterContactPair(a, b) {
 

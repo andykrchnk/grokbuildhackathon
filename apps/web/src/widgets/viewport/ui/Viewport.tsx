@@ -14,6 +14,8 @@ const Scene = lazy(() => import('./Scene'));
 const uncovered: StageInset = {};
 
 export interface ViewportProps {
+    /** Whose test course and surroundings to show. */
+    experimentId?: string;
     grid: boolean;
     gizmo?: GizmoPlacement;
     /** What large panels cover; the model moves to the middle of the rest. */
@@ -48,13 +50,13 @@ function StageFailed({ error }: ErrorComponentProps) {
 }
 
 /** The 3D stage. It fills its positioned parent; the page floats its tools over it. */
-export function Viewport({ grid, gizmo = 'bottom-right', inset = uncovered }: ViewportProps) {
+export function Viewport({ experimentId, grid, gizmo = 'bottom-right', inset = uncovered }: ViewportProps) {
 
     return (
         <section className="absolute inset-0 overflow-hidden bg-(--stage)">
             <CatchBoundary getResetKey={() => 'stage'} errorComponent={StageFailed}>
                 <Suspense fallback={<p className={cn('absolute inset-0 grid place-items-center text-muted-foreground', typeClass('caption'))}>Loading viewport…</p>}>
-                    <Scene grid={grid} gizmo={gizmo} inset={inset} />
+                    <Scene experimentId={experimentId} grid={grid} gizmo={gizmo} inset={inset} />
                 </Suspense>
             </CatchBoundary>
         </section>

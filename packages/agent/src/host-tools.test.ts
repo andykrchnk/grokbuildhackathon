@@ -11,7 +11,6 @@ const request: AgentRequest = {
     task: { requirements: 'Spin a wheel' },
     previousIterations: [],
     instructions: 'Design it.',
-    commands: ['engine history --json'],
 };
 
 const tool = (name: string): HostTool => ({ name, description: 'Test tool', inputSchema: { type: 'object', properties: {} }, run: async () => ({ text: 'ok' }) });

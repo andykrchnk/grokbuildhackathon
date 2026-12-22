@@ -45,6 +45,9 @@ const DRAFT = 'draft.json';
 // Prefix of the directory a draft moves to while it becomes the saved design.
 const KEEPING = '.keep-';
 
+// A course the experiment is judged on, with the targets that belong to it. Frozen once, it replaces the brief's own.
+const TERRAIN = 'terrain.json';
+
 // Where removed experiments wait in the store. The dot keeps it from being an experiment ID.
 const TRASH = '.trash';
 
@@ -173,18 +176,28 @@ async function restore(workspace: Workspace): Promise<boolean> {
 
 async function freeze(workspace: Workspace, tests: TestPlan) {
 
+    await freezeFile(workspace, 'tests.json', TestPlanZod.parse(tests));
+}
+
+async function freezeTerrain(workspace: Workspace, input: ExperimentInput) {
+
+    await freezeFile(workspace, TERRAIN, ExperimentZod.parse({ ...input, id: workspace.experimentId }));
+}
+
+async function freezeFile(workspace: Workspace, file: string, value: unknown) {
+
     const dir = directory(workspace);
 
     await ensureDirectory(dir);
 
     const stage = join(dir, '.tests-' + crypto.randomUUID());
 
-    await writeFile(stage, JSON.stringify(TestPlanZod.parse(tests), null, 2), { flag: 'wx', mode: 0o444 });
+    await writeFile(stage, JSON.stringify(value, null, 2), { flag: 'wx', mode: 0o444 });
 
     try {
 
         // Atomic and exclusive even if two planners finish together.
-        await link(stage, join(dir, 'tests.json'));
+        await link(stage, join(dir, file));
     } finally {
 
         await rm(stage, { force: true });
@@ -196,6 +209,8 @@ async function get(workspace: Workspace): Promise<Experiment> {
     const dir = directory(workspace);
 
     await ensureDirectory(dir);
+
+    if ((await readdir(dir)).includes(TERRAIN)) return ExperimentZod.parse(await readJson(join(dir, TERRAIN)));
 
     const experiment = ExperimentZod.parse({
         id: workspace.experimentId,
@@ -466,7 +481,14 @@ function same(a: SourcePair, b: SourcePair) {
 
 // One build at a time. Sample both files together so atomic renames and rapid edits
 // coalesce, and a half-written pair never replaces the most recent good preview.
-async function monitor(dir: string, original: SourcePair, compile: Compile, onPreview: (model: DesignPreview) => void, signal: AbortSignal) {
+async function monitor(
+    dir: string,
+    original: SourcePair,
+    compile: Compile,
+    onPreview: (model: DesignPreview) => void,
+    signal: AbortSignal,
+    onCandidate?: (design: CompiledDesign) => void,
+) {
 
     let previous = original;
 
@@ -500,7 +522,11 @@ async function monitor(dir: string, original: SourcePair, compile: Compile, onPr
             if (!same(pair, await readPair(dir))) continue;
             valid = { pair, design };
 
-            if (!signal.aborted) onPreview(model);
+            if (!signal.aborted) {
+
+                if (onCandidate) onCandidate(design);
+                else onPreview(model);
+            }
         } catch (error) {
 
             if (signal.aborted) break;
@@ -514,6 +540,42 @@ async function monitor(dir: string, original: SourcePair, compile: Compile, onPr
     return valid;
 }
 
+// Start a blank first draft while independent criteria are being planned.
+// Only this handle owns the disposable directory. Failed planning never publishes it.
+async function startDraft(workspace: Workspace, run: (path: string) => Promise<void>) {
+
+    await ensureDirectory(directory(workspace));
+
+    const original = await readPair(join(directory(workspace), 'workspace'));
+
+    if (original.design.trim() || original.json.trim() !== 'null') return;
+
+    const path = await mkdtemp(join(tmpdir(), 'engineering-'));
+
+    const done = (async () => {
+
+        await writeFile(join(path, 'design.ts'), original.design, { flag: 'wx' });
+        await writeFile(join(path, 'assembly.json'), original.json, { flag: 'wx' });
+        await run(path);
+    })().then(
+        () => ({ ok: true as const }),
+        (error: unknown) => ({ ok: false as const, error }),
+    );
+
+    return {
+        path,
+        original,
+        done,
+        async dispose() {
+
+            await done;
+            await rm(path, { recursive: true, force: true });
+        },
+    };
+}
+
+export type InitialDraft = NonNullable<Awaited<ReturnType<typeof startDraft>>>;
+
 // Providers work on a disposable copy. Only the two source files can come back.
 async function edit(
     workspace: Workspace,
@@ -523,6 +585,7 @@ async function edit(
     onPreview?: (model: DesignPreview) => void,
     review?: (source: DesignSource, design: CompiledDesign) => Promise<{ id: string; publish: boolean }>,
     repair?: (path: string, reason: string) => Promise<void>,
+    early?: { draft?: InitialDraft; simulate?: (design: CompiledDesign) => void },
 ) {
 
     const dir = directory(workspace);
@@ -541,26 +604,39 @@ async function edit(
         await writeFile(join(source, 'assembly.json'), 'null\n', { flag: 'wx' });
     }
 
-    const scratch = await mkdtemp(join(tmpdir(), 'engineering-'));
+    const draft = early?.draft;
+
+    const scratch = draft?.path ?? (await mkdtemp(join(tmpdir(), 'engineering-')));
 
     try {
 
         const original = await readPair(source);
 
-        await writeFile(join(scratch, 'design.ts'), original.design, { flag: 'wx' });
-        await writeFile(join(scratch, 'assembly.json'), original.json, { flag: 'wx' });
+        if (draft && !same(original, draft.original)) throw new Error('Source changed during planning');
+
+        if (!draft) {
+
+            await writeFile(join(scratch, 'design.ts'), original.design, { flag: 'wx' });
+            await writeFile(join(scratch, 'assembly.json'), original.json, { flag: 'wx' });
+        }
+
         signal.throwIfAborted();
 
         const stop = new AbortController();
 
-        const watching = compile && onPreview ? monitor(scratch, original, compile, onPreview, AbortSignal.any([signal, stop.signal])) : undefined;
+        const watching = compile && onPreview ? monitor(scratch, original, compile, onPreview, AbortSignal.any([signal, stop.signal]), early?.simulate) : undefined;
 
         // Observe errors immediately, even when the provider stays active for minutes.
         const watched = watching?.catch((error: unknown) => ({ error }));
 
         try {
 
-            await run(scratch);
+            if (draft) {
+
+                const result = await draft.done;
+
+                if (!result.ok) throw result.error;
+            } else await run(scratch);
         } finally {
 
             stop.abort();
@@ -636,7 +712,7 @@ async function edit(
         }
     } finally {
 
-        await rm(scratch, { recursive: true, force: true });
+        if (!draft) await rm(scratch, { recursive: true, force: true });
     }
 }
 
@@ -867,6 +943,9 @@ async function setEnvironment(workspace: Workspace, input: Environment): Promise
 
     if (!(await lstat(target)).isFile()) throw new Error('Expected a regular environment file');
 
+    // The course was frozen with the targets; the design is judged on it, not on another world.
+    if ((await readdir(dir)).includes(TERRAIN)) throw new DesignFormatError('This design is tested on a fixed course, so its test world cannot be changed.');
+
     const environment = EnvironmentZod.parse(input);
 
     const stage = join(dir, '.environment-' + crypto.randomUUID());
@@ -885,12 +964,14 @@ async function setEnvironment(workspace: Workspace, input: Environment): Promise
 }
 
 export const $$experiment = {
+    startDraft,
     saveDraft,
     clearDraft,
     keepDraft,
     recoverDrafts,
     sketches,
     freeze,
+    freezeTerrain,
     edit,
     setMaterial,
     setEnvironment,

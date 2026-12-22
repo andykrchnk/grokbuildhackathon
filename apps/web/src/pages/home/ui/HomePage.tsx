@@ -1,8 +1,8 @@
 import { useRef, useState } from 'react';
 import { useNavigate } from '@tanstack/react-router';
 
-import { useDesigns } from '@/entities/workspace';
-import { ManageProjectDialogs, NewProjectDialog, type ProjectAction } from '@/widgets/toolbar';
+import { useCreateDesign, useDesigns } from '@/entities/workspace';
+import { ManageProjectDialogs, type ProjectAction } from '@/widgets/toolbar';
 
 import { HomeScreen, type HomeScreenHandle } from './HomeScreen';
 
@@ -13,7 +13,7 @@ export function HomePage() {
 
     const designs = useDesigns();
 
-    const [creating, setCreating] = useState(false);
+    const create = useCreateDesign();
 
     const [action, setAction] = useState<ProjectAction | null>(null);
 
@@ -23,6 +23,11 @@ export function HomePage() {
 
     const status = designs.data ? 'ready' : designs.isError ? 'error' : 'loading';
 
+    function start() {
+
+        if (!create.isPending) create.mutate(undefined, { onSuccess: (design) => open(design.id) });
+    }
+
     return (
         <>
             <HomeScreen
@@ -30,12 +35,13 @@ export function HomePage() {
                 designs={designs.data ?? []}
                 status={status}
                 onOpen={open}
-                onCreate={() => setCreating(true)}
+                onCreate={start}
+                creating={create.isPending}
+                createError={create.error?.message}
                 onRename={(design) => setAction({ kind: 'rename', design })}
                 onDelete={(design) => setAction({ kind: 'delete', design })}
                 onRetry={() => void designs.refetch()}
             />
-            <NewProjectDialog open={creating} onOpenChange={setCreating} onCreated={(design) => open(design.id)} />
             <ManageProjectDialogs action={action} onClose={() => setAction(null)} focusAfterDelete={() => screen.current?.focusTarget() ?? null} />
         </>
     );

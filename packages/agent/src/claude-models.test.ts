@@ -34,7 +34,6 @@ async function requestFor(model: string | undefined, configured?: string) {
             model,
             message: 'Make a wheel',
             instructions: 'Design rules',
-            commands: ['engine history --json'],
             task: { requirements: 'Make a wheel' },
             previousIterations: [],
         });
@@ -93,4 +92,14 @@ test('an unknown model falls back to the default, which leads the list', async (
 
     expect(configured.body.model).toBe('claude-sonnet-5-6');
     expect(configured.models[0]?.id).toBe('claude-sonnet-5-6');
+});
+
+test('the opening message offers no command, because Claude has only tools to work with', async () => {
+
+    const { body } = await requestFor(undefined);
+
+    const [first] = body.messages as { content: { text: string }[] }[];
+
+    expect(Object.keys(JSON.parse(first?.content[0]?.text ?? '{}'))).toEqual(['task']);
+    expect(first?.content[0]?.text).not.toContain('engine');
 });

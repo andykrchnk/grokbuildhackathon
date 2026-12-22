@@ -72,7 +72,7 @@ interface Member extends TeamMember {
 export interface TeamHost {
     agent: Agent;
     /** What every specialist's request shares with the lead's. */
-    request: Pick<AgentRequest, 'experimentId' | 'sessionId' | 'workspace' | 'task' | 'model' | 'commands'>;
+    request: Pick<AgentRequest, 'experimentId' | 'sessionId' | 'workspace' | 'task' | 'model'>;
     /** The engineering tools of one member; `changed` hears about every change it makes. */
     tools: (member: string, changed: (summary: string, parts: string[]) => void) => HostTool[];
     emit: (event: AgentEvent) => void;

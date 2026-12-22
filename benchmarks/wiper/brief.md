@@ -1,0 +1,1 @@
+Drive the crank of a four-bar windshield wiper so the rocker completes at least three 70° sweeps in 4.8 seconds, returns within 3°, and keeps hinge anchors within 0.5 mm. The undriven fixture keeps the motor but commands zero speed, so the rocker records zero cycles.

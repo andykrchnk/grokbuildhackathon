@@ -302,11 +302,11 @@ export function sendMessage(input: SendMessageInput) {
  * afterwards every parsed event goes to onEvent and the first failure to
  * onLost. Aborting the signal closes the stream silently.
  */
-export function watchEvents(experimentId: string, handlers: { onEvent: (event: ExperimentEvent) => void; onLost: () => void }, signal: AbortSignal) {
+export function watchEvents(experimentId: string, handlers: { onEvent: (event: ExperimentEvent) => void; onLost: () => void }, signal: AbortSignal, sessionId?: string) {
 
     const connected = Promise.withResolvers<void>();
 
-    const source = new EventSource('/trpc/agent.events?input=' + encodeURIComponent(JSON.stringify({ experimentId })), { withCredentials: true });
+    const source = new EventSource('/trpc/agent.events?input=' + encodeURIComponent(JSON.stringify({ experimentId, sessionId })), { withCredentials: true });
 
     let open = false;
 

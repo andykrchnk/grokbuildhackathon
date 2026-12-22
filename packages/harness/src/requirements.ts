@@ -1,4 +1,4 @@
-import { DesignFormatError, type ExperimentInput, type CompiledDesign } from '@repo/types';
+import { DesignFormatError, type EnvironmentObject, type SimulationResult, type ExperimentInput, type CompiledDesign } from '@repo/types';
 
 const numbers = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten'];
 
@@ -7,8 +7,94 @@ function number(value: string) {
     return numbers.includes(value) ? numbers.indexOf(value) : Number(value);
 }
 
+const slope = Math.PI / 12;
+
+const rampStart = 1;
+
+const platformStart = 3;
+
+const rise = (platformStart - rampStart) * Math.tan(slope);
+
+interface CourseSpec {
+    width: number;
+    sections: { run: number; angle: number; step: number; gap: number }[];
+}
+function course(metres: number, spec?: CourseSpec): EnvironmentObject[] {
+
+    const thickness = 0.2;
+
+    function surface(id: string, from: number, to: number, y: number, angle: number): EnvironmentObject {
+
+        // Rotate about the centre, then offset along the normal so the top edges meet.
+        return {
+            id,
+            shape: { type: 'box', size: { x: (to - from) / Math.cos(angle), y: thickness, z: spec?.width ?? 3 } },
+            transform: {
+                position: { x: (from + to + thickness * Math.sin(angle)) / 2, y: y - (thickness * Math.cos(angle)) / 2, z: 0 },
+                rotation: { x: 0, y: 0, z: Math.sin(angle / 2), w: Math.cos(angle / 2) },
+            },
+        };
+    }
+
+    if (spec) {
+
+        let x = rampStart,
+            y = 0;
+
+        const objects = [surface('ground', -2, x, 0, 0)];
+
+        for (const [index, section] of spec.sections.entries()) {
+
+            const angle = (section.angle * Math.PI) / 180;
+
+            x += section.gap;
+            y += section.step;
+
+            const height = section.run * Math.tan(angle);
+
+            objects.push(surface(index === 0 ? 'ramp' : 'section-' + index, x, x + section.run, y + height / 2, angle));
+            x += section.run;
+            y += height;
+        }
+
+        objects.push(surface('platform', x, Math.max(33, metres + 10), y, 0));
+
+        return objects;
+    }
+
+    return [
+        surface('ground', -2, rampStart, 0, 0),
+        surface('ramp', rampStart, platformStart, rise / 2, slope),
+        surface('platform', platformStart, Math.max(33, metres + 10), rise, 0),
+    ];
+}
+
+export function platformTravel({ frames }: SimulationResult, objects: EnvironmentObject[]) {
+
+    const platform = objects.find((o) => o.id === 'platform');
+
+    if (platform?.shape.type !== 'box') return 0;
+
+    const rise = platform.transform.position.y + platform.shape.size.y / 2;
+
+    const platformStart = platform.transform.position.x - platform.shape.size.x / 2;
+
+    const finish = frames[frames.length - 1];
+
+    const chassis = finish.transforms.chassis.position;
+
+    if (
+        !frames.some((f) => f.environmentContacts?.some((id) => id === 'ramp' || id.startsWith('section-'))) ||
+        !finish.environmentContacts?.includes('platform') ||
+        chassis.y < rise
+    )
+        return 0;
+
+    return Math.max(0, chassis.x - platformStart);
+}
+
 // Only opt into automatic runs when both a distance and a deadline are explicit.
-export function plan(input: ExperimentInput): ExperimentInput {
+export function plan(input: ExperimentInput, spec?: CourseSpec): ExperimentInput {
 
     if (input.objectives.length || input.task.simulation || input.environment.objects.length) return input;
 
@@ -27,6 +113,16 @@ export function plan(input: ExperimentInput): ExperimentInput {
 
     if (!(metres > 0 && metres <= 100 && seconds >= 0.1 && seconds <= 30)) return input;
 
+    const ramp = Boolean(spec) || /\b(?:ramp|slope|incline)\b/.test(text);
+
+    // Other terrain requests must not silently receive flat-ground scores.
+    if (
+        !spec &&
+        ramp &&
+        !/\b15(?:\.0+)?[ -]*(?:°|deg(?:ree)?s?\b)\s*(?:ramp|slope|incline)\b|\b(?:ramp|slope|incline)\s+(?:(?:at|of)\s+)?15(?:\.0+)?[ -]*(?:°|deg(?:ree)?s?\b)/.test(text)
+    )
+        return input;
+
     const tilt = Number(text.match(/\btilt[^\d]{0,20}(\d+(?:\.\d+)?)\s*(?:°|deg)/)?.[1] ?? 30);
 
     const drift = text.match(/(?:drift|deviat(?:e|ion))[^\d]{0,20}(\d+(?:\.\d+)?)\s*(?:m|metres?|meters?)\b/);
@@ -35,13 +131,20 @@ export function plan(input: ExperimentInput): ExperimentInput {
         task: { ...input.task, simulation: { trackPartId: 'chassis', timeStep: 1 / 120, steps: Math.round(120 * seconds) } },
         environment: {
             gravity: { x: 0, y: -9.81, z: 0 },
-            objects: [
-                { id: 'ground', shape: { type: 'box', size: { x: 300, y: 0.2, z: 40 } }, transform: { position: { x: 0, y: -0.1, z: 0 }, rotation: { x: 0, y: 0, z: 0, w: 1 } } },
-            ],
+            objects: ramp
+                ? course(metres, spec)
+                : [
+                      {
+                          id: 'ground',
+                          shape: { type: 'box', size: { x: 300, y: 0.2, z: 40 } },
+                          transform: { position: { x: 0, y: -0.1, z: 0 }, rotation: { x: 0, y: 0, z: 0, w: 1 } },
+                      },
+                  ],
         },
         objectives: [
             { id: 'distance', metric: 'forwardDistance', operator: 'atLeast', target: metres, unit: 'm' },
             { id: 'upright', metric: 'maximumTilt', operator: 'atMost', target: tilt, unit: 'deg' },
+            ...(ramp ? [{ id: 'platform', metric: 'platformTravel', operator: 'atLeast' as const, target: 0.3, unit: 'm' }] : []),
             ...(drift ? [{ id: 'drift', metric: 'lateralDrift', operator: 'atMost' as const, target: Number(drift[1]), unit: 'm' }] : []),
         ],
     };
@@ -85,12 +188,15 @@ export function fourBarProblems({ parts, joints }: Pick<CompiledDesign, 'parts' 
     return problems;
 }
 
-export function validateVehicle(design: CompiledDesign) {
+export function validateVehicle(design: CompiledDesign, options: { ramp: boolean; width: number }) {
 
     const chassis = design.parts.find((part) => part.id === 'chassis');
 
     if (!chassis || design.parts.some((part) => part.motion !== 'dynamic'))
         throw new DesignFormatError('Use a dynamic chassis with id chassis and dynamic wheels. The harness supplies the ground.');
+
+    if (options.ramp && Math.hypot(chassis.transform.position.x, chassis.transform.position.z) > 0.01)
+        throw new DesignFormatError('Start the chassis at X=0 and Z=0 before the ramp.');
 
     if (!design.joints.some((j) => j.type === 'revolute' && j.motor)) throw new DesignFormatError('Attach a motor to a revolute wheel joint.');
 
@@ -118,6 +224,16 @@ export function validateVehicle(design: CompiledDesign) {
         for (const v of mesh.vertices) {
 
             const y = p.y + 2 * (q.x * q.y + q.w * q.z) * v.x + (1 - 2 * (q.x * q.x + q.z * q.z)) * v.y + 2 * (q.y * q.z - q.x * q.w) * v.z;
+
+            if (options.ramp) {
+
+                const x = p.x + (1 - 2 * (q.y * q.y + q.z * q.z)) * v.x + 2 * (q.x * q.y - q.w * q.z) * v.y + 2 * (q.x * q.z + q.w * q.y) * v.z;
+
+                const z = p.z + 2 * (q.x * q.z - q.w * q.y) * v.x + 2 * (q.y * q.z + q.w * q.x) * v.y + (1 - 2 * (q.x * q.x + q.y * q.y)) * v.z;
+
+                if (x >= rampStart || x <= -2 || Math.abs(z) >= options.width / 2)
+                    throw new DesignFormatError('Fit the rover on the launch pad before the ramp (-2 < X < 1 and inside the track width).');
+            }
 
             lowest = Math.min(lowest, y);
         }

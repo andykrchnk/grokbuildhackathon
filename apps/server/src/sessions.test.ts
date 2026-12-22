@@ -207,7 +207,7 @@ test('a full assistant refuses new sessions until one ends', async () => {
 
     const ctx = createContext(root, provider);
 
-    const sessions = createSessions(ctx.store, provider, undefined, 1);
+    const sessions = createSessions(ctx.store, provider, undefined, { maxActive: 1 });
 
     try {
 
@@ -432,7 +432,7 @@ for (const outcome of ['revised', 'invalid', 'cancelled'] as const) {
 
             await $$experiment.create(target, { task: { requirements: 'Build an axle' }, environment: { gravity: { x: 0, y: -9.81, z: 0 }, objects: [] }, objectives: [] });
 
-            const { sessionId } = await ctx.sessions!.sendMessage(experimentId, 'Build an axle', true);
+            const { sessionId } = await ctx.sessions!.sendMessage(experimentId, 'Build an axle', { visualReview: true });
 
             expect(await reviewing.promise).toBe(sessionId);
 
@@ -511,7 +511,7 @@ async function toolRun(
     await $$experiment.create(target, { task: { requirements: 'Build an axle' }, environment: { gravity: { x: 0, y: -9.81, z: 0 }, objects: [] }, objectives: [] });
     await before?.(target);
 
-    const sessions = createSessions(store, provider, { compile: fakeCompile }, 3, limits);
+    const sessions = createSessions(store, provider, { compile: fakeCompile }, { limits });
 
     const { sessionId } = await sessions.sendMessage('draft', 'Build an axle');
 
@@ -859,11 +859,23 @@ test('independent planning freezes dimensions, feeds a failed replay to the desi
 
     const roles: string[] = [];
 
+    const firstMotion = Promise.withResolvers<void>();
+
     const sketches: string[] = [];
 
     const streams = new Map<number, number[]>();
 
-    const plan: TestPlan = { seconds: 1, axis: 'x', part: 'axle', driver: null, checks: [{ metric: 'width', operator: 'atLeast', target: 100 }], unsupported: [] };
+    const plan: TestPlan = {
+        seconds: 1,
+        axis: 'x',
+        part: 'axle',
+        driver: null,
+        checks: [
+            { metric: 'width', operator: 'atLeast', target: 100 },
+            { metric: 'height', operator: 'atMost', target: 30 },
+        ],
+        unsupported: [],
+    };
 
     const ctx = createContext(
         root,
@@ -877,6 +889,18 @@ test('independent planning freezes dimensions, feeds a failed replay to the desi
                 if (input.role === 'planner') {
 
                     yield { ...base, type: 'agent.message', message: JSON.stringify(plan) };
+
+                    return;
+                }
+
+                if (input.role === 'reviewer') {
+
+                    expect(input.instructions).toContain('"target":100');
+                    yield {
+                        ...base,
+                        type: 'agent.message',
+                        message: JSON.stringify({ part: input.instructions.includes('revisedAxle') ? 'revisedAxle' : 'axle', driver: null, covered: ['test-0', 'test-1'] }),
+                    };
 
                     return;
                 }
@@ -904,22 +928,46 @@ test('independent planning freezes dimensions, feeds a failed replay to the desi
                     expect(sketches).toEqual(['axle']);
                 }
 
-                if (input.previousIterations.length) expect(input.instructions).toContain('width measured 50.000');
-                await writeFile(join(input.workspace, 'design.ts'), design + (input.previousIterations.length ? '\n// wider' : ''));
+                const attempt = input.previousIterations.length;
+
+                if (attempt === 1) {
+
+                    expect(input.instructions).toContain('width measured 50.000');
+                    expect(input.instructions).toContain('"expected":100');
+                    expect(input.instructions).toContain('"measured":50');
+                    expect(input.instructions).toContain('"contactPairs":[]');
+                }
+
+                if (attempt === 2) {
+
+                    expect(input.instructions).toContain('"regressions":["test-1"]');
+                    expect(input.instructions).toContain('"publishedIteration":"' + input.previousIterations[0].id + '"');
+                    expect(input.instructions).toContain('height measured 90.000');
+                    expect(await readFile(join(input.workspace, 'design.ts'), 'utf8')).toBe(design);
+                }
+
+                await writeFile(join(input.workspace, 'design.ts'), design + (attempt === 1 ? '\n// wider but tall' : attempt === 2 ? '\n// wider' : ''));
                 await writeFile(join(input.workspace, 'assembly.json'), assembly);
+
+                if (!input.previousIterations.length) {
+
+                    // Simulate while the designer is still finishing its response, without committing the draft.
+                    await firstMotion.promise;
+                    expect(await $$experiment.getIterations(target)).toEqual([]);
+                }
             },
             async cancel() {},
         },
         {
             async compile(source) {
 
-                const part = source.assembly.parts[0];
+                const part = { ...source.assembly.parts[0], id: source.design.includes('wider') ? 'revisedAxle' : 'axle' };
 
                 const mesh: MeshData = {
                     vertices: [
                         { x: 0, y: 0, z: 0 },
                         { x: source.design.includes('wider') ? 0.12 : 0.05, y: 0, z: 0 },
-                        { x: 0, y: 0.02, z: 0 },
+                        { x: 0, y: source.design.includes('but tall') ? 0.09 : 0.02, z: 0 },
                     ],
                     triangles: [[0, 1, 2]],
                 };
@@ -933,17 +981,23 @@ test('independent planning freezes dimensions, feeds a failed replay to the desi
         },
     );
 
+    const emit = ctx.store.emit;
+
     ctx.store.emit = (event) => {
+
+        emit?.(event);
 
         if (event.type === 'agent.sketch') sketches.push(event.part.id);
 
         if (event.type === 'agent.motion') {
 
+            firstMotion.resolve();
+
             const times = streams.get(event.revision) ?? [];
 
             times.push(event.time);
             streams.set(event.revision, times);
-            expect(event.transforms.axle).toBeDefined();
+            expect(event.transforms[streams.size === 1 ? 'axle' : 'revisedAxle']).toBeDefined();
         }
 
         if (event.type === 'agent.completed' || event.type === 'agent.failed') done.resolve(event);
@@ -952,14 +1006,22 @@ test('independent planning freezes dimensions, feeds a failed replay to the desi
     try {
 
         await $$experiment.create(target, {
-            task: { requirements: 'An axle at least 100 mm wide' },
+            task: { requirements: 'An axle at least 100 mm wide and at most 30 mm high' },
             environment: { gravity: { x: 0, y: -9.81, z: 0 }, objects: [] },
             objectives: [],
         });
-        await ctx.sessions?.sendMessage(experimentId, 'An axle at least 100 mm wide', true, true, true);
+
+        const { db } = createFakeDb();
+
+        const caller = appRouter.createCaller({ ...ctx, db });
+
+        const { id: designId } = await caller.design.create({ name: 'Axle' });
+
+        await $$designs.reserveExperiment({ db, designId, experimentId });
+        await caller.agent.sendMessage({ designId, clientMessageId: crypto.randomUUID(), message: 'An axle at least 100 mm wide and at most 30 mm high' });
         expect((await done.promise).type).toBe('agent.completed');
-        expect(roles).toEqual(['planner', 'design', 'design', 'observer']);
-        expect(streams.size).toBe(2);
+        expect(roles).toEqual(['planner', 'design', 'reviewer', 'design', 'reviewer', 'design', 'reviewer', 'observer']);
+        expect(streams.size).toBe(3);
 
         for (const times of streams.values()) {
 
@@ -969,7 +1031,23 @@ test('independent planning freezes dimensions, feeds a failed replay to the desi
         }
 
         await expect(readFile(join(root, experimentId, 'workspace/preview-1.json'))).rejects.toMatchObject({ code: 'ENOENT' });
-        expect((await $$experiment.getIterations(target)).map((i) => i.evaluation.passed)).toEqual([false, true]);
+
+        const iterations = await $$experiment.getIterations(target);
+
+        expect(iterations.map((i) => i.evaluation.passed)).toEqual([false, false, true]);
+
+        const replay = await $$experiment.replay(target, iterations[2].id);
+
+        expect(replay.binding).toEqual({ part: 'revisedAxle', driver: null, covered: ['test-0', 'test-1'] });
+        expect(replay.config.trackPartId).toBe('revisedAxle');
+
+        for (let attempt = 0; attempt < 100; attempt++) {
+
+            if ((await caller.chat.history({ designId })).at(-1)?.status === 'complete') break;
+            await Bun.sleep(5);
+        }
+
+        expect((await caller.chat.history({ designId })).at(-1)).toMatchObject({ status: 'complete', iterationIndex: 2 });
 
         const tests = (await $$experiment.get(target)).tests;
 
@@ -1028,10 +1106,209 @@ test('invalid planner output cannot write criteria or start the designer', async
             { root, experimentId },
             { task: { requirements: 'Build a bracket' }, environment: { gravity: { x: 0, y: -9.81, z: 0 }, objects: [] }, objectives: [] },
         );
-        await ctx.sessions?.sendMessage(experimentId, 'Build a bracket', true, true);
+        await ctx.sessions?.sendMessage(experimentId, 'Build a bracket', { visualReview: true, autoEvaluate: true });
         expect((await done.promise).type).toBe('agent.failed');
         expect(roles).toEqual(['planner', 'planner']);
         expect((await $$experiment.get({ root, experimentId })).tests).toBeUndefined();
+    } finally {
+
+        await rm(root, { recursive: true, force: true });
+    }
+});
+
+for (const first of ['quick', 'files'] as const) {
+
+    test('first rover prompt freezes vehicle checks and uses only the winning sketch source: ' + first, async () => {
+
+        const root = await mkdtemp(join(tmpdir(), 'rover-stream-'));
+
+        const part = (id: string) => JSON.stringify({ id, name: id, shapes: [{ type: 'box', center: [0, 0, 0], size: [50, 10, 10] }] });
+
+        const started = Promise.withResolvers<string>();
+
+        const release = Promise.withResolvers<void>();
+
+        const drawn = Promise.withResolvers<void>();
+
+        const done = Promise.withResolvers<ExperimentEvent>();
+
+        const cancelled: string[] = [];
+
+        const ctx = createContext(
+            root,
+            {
+                async *run(request) {
+
+                    const base = () => ({ eventId: crypto.randomUUID(), sessionId: request.sessionId, experimentId: request.experimentId, timestamp: new Date().toISOString() });
+
+                    if (request.role === 'sketch') {
+
+                        started.resolve(request.sessionId);
+
+                        if (first === 'quick') {
+
+                            const line = part('quick');
+
+                            yield { ...base(), type: 'agent.message', message: 'junk\n' + line.slice(0, 12) };
+                            yield { ...base(), type: 'agent.message', message: line.slice(12) + '\n' };
+                        }
+
+                        await release.promise;
+                        yield { ...base(), type: 'agent.message', message: part('stale') };
+
+                        return;
+                    }
+
+                    if (request.role) throw new Error('Unexpected extra provider run');
+                    await started.promise;
+
+                    expect(request.instructions).not.toContain('preview-1.json');
+
+                    if (first === 'quick') await drawn.promise;
+                    await writeFile(join(request.workspace, 'preview-1.json'), part('files'));
+                    yield { ...base(), type: 'agent.tool.completed', tool: 'Write', success: true, callId: 'write' };
+                    yield { ...base(), type: 'agent.message', message: 'Designed' };
+                },
+                async cancel(id) {
+
+                    cancelled.push(id);
+                    release.resolve();
+                },
+            },
+            {
+                async compile() {
+
+                    throw new Error('Expected no CAD edits');
+                },
+            },
+        );
+
+        const emit = ctx.store.emit;
+
+        const sketches: string[] = [];
+
+        ctx.store.emit = (event) => {
+
+            emit?.(event);
+
+            if (event.type === 'agent.sketch') {
+
+                sketches.push(event.part.id);
+                drawn.resolve();
+            }
+
+            if (event.type === 'agent.completed' || event.type === 'agent.failed') done.resolve(event);
+        };
+
+        try {
+
+            const caller = appRouter.createCaller({ ...ctx, db: createFakeDb().db });
+
+            const { id: designId } = await caller.design.create({ name: 'Rover' });
+
+            const message = 'Design a rover that travels 5 metres within 10 seconds without tipping.';
+
+            const { experimentId, sessionId } = await caller.agent.sendMessage({ designId, clientMessageId: 'rover', message });
+
+            expect(await done.promise).toMatchObject({ type: 'agent.completed', sessionId });
+
+            const experiment = await caller.experiment.get({ experimentId });
+
+            expect(experiment.task.requirements).toBe(message);
+            expect(experiment.task.simulation?.trackPartId).toBe('chassis');
+            expect(experiment.objectives).toContainEqual({ id: 'distance', metric: 'forwardDistance', operator: 'atLeast', target: 5, unit: 'm' });
+            expect(await started.promise).not.toBe(sessionId);
+            expect(cancelled).toEqual([await started.promise]);
+            expect(sketches).toEqual([first]);
+
+            const events: ExperimentEvent[] = [];
+
+            for await (const event of await caller.agent.events({ experimentId, sessionId })) {
+
+                events.push(event);
+
+                if (event.type === 'agent.completed') break;
+            }
+
+            expect(events.filter((e) => e.type === 'agent.sketch')).toHaveLength(1);
+            expect(events.filter((e) => e.type === 'agent.message').map((e) => e.message)).toEqual(['Designed']);
+            expect(events.some((e) => e.type === 'agent.progress' && e.message.startsWith('Checks for this design'))).toBe(true);
+        } finally {
+
+            release.resolve();
+            await rm(root, { force: true, recursive: true });
+        }
+    });
+}
+
+test('first four-bar draft overlaps planning and is discarded if tests are invalid', async () => {
+
+    const root = await mkdtemp(join(tmpdir(), 'parallel-test-'));
+
+    const target = { root, experimentId: 'wiper' };
+
+    const started = Promise.withResolvers<string>();
+
+    const finished = Promise.withResolvers<ExperimentEvent>();
+
+    const ids = new Set<string>();
+
+    let drafts = 0;
+
+    const ctx = createContext(
+        root,
+        {
+            async *run(request) {
+
+                if (request.role === 'sketch') return;
+
+                if (request.role === 'planner') {
+
+                    ids.add(request.sessionId);
+                    await started.promise;
+                    yield {
+                        type: 'agent.message',
+                        sessionId: request.sessionId,
+                        experimentId: target.experimentId,
+                        eventId: crypto.randomUUID(),
+                        timestamp: new Date().toISOString(),
+                        message: 'invalid',
+                    };
+
+                    return;
+                }
+
+                drafts++;
+                expect(request.instructions).not.toContain('preview-1.json');
+                await writeFile(join(request.workspace, 'design.ts'), design);
+                started.resolve(request.sessionId);
+            },
+            async cancel() {},
+        },
+        {
+            async compile() {
+
+                throw new Error('Unplanned draft was compiled');
+            },
+        },
+    );
+
+    ctx.store.emit = (event) => {
+
+        if (event.type === 'agent.failed' || event.type === 'agent.completed') finished.resolve(event);
+    };
+
+    try {
+
+        const requirements = 'Design a four-bar windshield wiper';
+
+        await $$experiment.create(target, { task: { requirements }, environment: { gravity: { x: 0, y: -9.81, z: 0 }, objects: [] }, objectives: [] });
+        await ctx.sessions?.sendMessage(target.experimentId, requirements, { live: true, quickSketch: true, autoEvaluate: true });
+        expect((await finished.promise).type).toBe('agent.failed');
+        expect(ids.has(await started.promise)).toBe(false);
+        expect(drafts).toBe(1);
+        expect(await readFile(join(root, 'wiper/workspace/design.ts'), 'utf8')).toBe('');
+        expect(await $$experiment.getIterations(target)).toEqual([]);
     } finally {
 
         await rm(root, { recursive: true, force: true });

@@ -31,7 +31,8 @@ export interface HomeScreenProps {
     designs: DesignRecord[];
     status: 'loading' | 'error' | 'ready';
     onOpen: (designId: string) => void;
-    /** Opens the New project dialog, which the caller owns. */
+    creating?: boolean;
+    createError?: string;
     onCreate: () => void;
     /** Ask for a new name, or for a yes to deleting; the caller owns both dialogs. */
     onRename: (design: DesignRecord) => void;
@@ -65,11 +66,11 @@ function byLastEdit(a: DesignRecord, b: DesignRecord) {
 }
 
 /**
- * Where the app opens: every project, newest edit first, and New project.
+ * Where the app opens: every project, newest edit first, and Create project.
  * Presentational: the caller supplies the designs and their load status, and
  * owns opening, creating, renaming and deleting.
  */
-export function HomeScreen({ ref, designs, status, onOpen, onCreate, onRename, onDelete, onRetry }: HomeScreenProps) {
+export function HomeScreen({ ref, designs, status, onOpen, onCreate, onRename, onDelete, onRetry, creating, createError }: HomeScreenProps) {
 
     const { dark, toggle } = useTheme();
 
@@ -163,14 +164,12 @@ export function HomeScreen({ ref, designs, status, onOpen, onCreate, onRename, o
                                 {status === 'loading' ? 'Loading…' : status === 'ready' && sorted.length > 0 ? `${count}, last edited first` : '\u00a0'}
                             </p>
                         </div>
-                        {/* The empty state carries its own New project; one is enough. */}
-                        {!(status === 'ready' && sorted.length === 0) && (
-                            <Button leadingIcon={Plus} shortcut="N" className="shrink-0 pointer-coarse:[&_kbd]:hidden" aria-keyshortcuts="N" onClick={onCreate}>
-                                New project
-                            </Button>
-                        )}
+                        <Button loading={creating} leadingIcon={Plus} shortcut="N" className="shrink-0 pointer-coarse:[&_kbd]:hidden" aria-keyshortcuts="N" onClick={onCreate}>
+                            Create project
+                        </Button>
                     </div>
 
+                    {createError && <p role="alert">{createError}</p>}
                     {/* The title holds still; what loads fades in under it. */}
                     <div className="reveal-product flex flex-col gap-5">
                         {filterable && (
@@ -212,7 +211,7 @@ export function HomeScreen({ ref, designs, status, onOpen, onCreate, onRename, o
                             <ProjectLoadError onRetry={onRetry} />
                         ) : sorted.length === 0 ? (
                             <div className="max-w-3xl">
-                                <ProjectsEmpty onCreate={onCreate} />
+                                <ProjectsEmpty />
                             </div>
                         ) : shown.length === 0 ? (
                             <Elevated offset={2} shadowLevel={2} className="rounded-xl px-4 py-8 text-center">
@@ -222,7 +221,7 @@ export function HomeScreen({ ref, designs, status, onOpen, onCreate, onRename, o
                                 </Button>
                             </Elevated>
                         ) : (
-                            <ProjectGrid ref={listRef} designs={shown} onOpen={onOpen} onRename={onRename} onDelete={onDelete} onCreate={needle ? undefined : onCreate} />
+                            <ProjectGrid ref={listRef} designs={shown} onOpen={onOpen} onRename={onRename} onDelete={onDelete} />
                         )}
                     </div>
                 </div>

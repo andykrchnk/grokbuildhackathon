@@ -64,6 +64,9 @@ export function mergeTurns(server: ChatTurn[], local: ChatTurn[]) {
 
         const tools = turn.tools.map((step) => ({ ...seen.tools.find((item) => item.callId === step.callId), ...step }));
 
-        return { ...seen, ...turn, tools, result: turn.result ?? seen.result, activity: mergeActivity(turn.activity, seen.activity) };
+        // The same iteration keeps the object it had, so its row does not render again.
+        const result = turn.result && seen.result?.iterationIndex !== turn.result.iterationIndex ? turn.result : seen.result;
+
+        return { ...seen, ...turn, tools, result, activity: mergeActivity(turn.activity, seen.activity) };
     });
 }

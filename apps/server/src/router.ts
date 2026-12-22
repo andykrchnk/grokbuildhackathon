@@ -21,21 +21,25 @@ import {
     type TalkReply,
 } from '@repo/types';
 
+import { needsTerrain } from './terrain.ts';
 import { $$chat } from './chat.ts';
 import { $$designs, requireDb } from './designs.ts';
+import { locate } from './locate.ts';
 
 import type { Db } from 'mongodb';
+import type { Snapshots } from './snapshots.ts';
 import type { AgentAuth } from './agent-auth.ts';
 import type { createAssistant } from './assistant.ts';
 import type { createSessions } from './sessions.ts';
 
 export interface ServerContext {
     store: ExperimentStore;
+    snapshots?: Snapshots;
     auth?: AgentAuth;
     sessions?: ReturnType<typeof createSessions>;
     /** Suggestions, completions and Enhance; absent without a provider. */
     assistant?: ReturnType<typeof createAssistant>;
-    events?: (experimentId: string, signal: AbortSignal | undefined) => AsyncIterable<ExperimentEvent>;
+    events?: (experimentId: string, signal: AbortSignal | undefined, sessionId?: string) => AsyncIterable<ExperimentEvent>;
     /** Native database for designs and chat; absent when persistence is not configured. */
     db?: Db;
     /** Who sent this request; absent without sign-in. */
@@ -70,6 +74,13 @@ const procedure = t.procedure.use(async ({ next }) => {
 
 const experiment = z.object({ experimentId: IdentifierZod });
 
+const stored = procedure.input(experiment).use(async ({ ctx, input, next }) => {
+
+    const { root } = await locate(ctx, input.experimentId);
+
+    return next({ ctx: { store: { ...ctx.store, root } } });
+});
+
 const artifact = experiment.extend({ artifactId: IdentifierZod });
 
 const session = experiment.extend({ sessionId: IdentifierZod });
@@ -90,32 +101,39 @@ export const appRouter = t.router({
         /** Takes a design away with its chat and experiment files; `restore` brings them back. */
         remove: procedure.input(DesignIdInputZod).mutation(async ({ ctx, input }): Promise<{ designId: string }> => {
 
-            await $$designs.remove({ db: requireDb(ctx), store: ctx.store, designId: input.designId, assertIdle: (design) => $$chat.assertIdle({ ctx, design }) });
+            await $$designs.remove({ db: requireDb(ctx), storage: ctx, designId: input.designId, assertIdle: (design) => $$chat.assertIdle({ ctx, design }) });
 
             return input;
         }),
-        restore: procedure.input(DesignIdInputZod).mutation(({ ctx, input }) => $$designs.restore({ db: requireDb(ctx), store: ctx.store, designId: input.designId })),
+        restore: procedure.input(DesignIdInputZod).mutation(({ ctx, input }) => $$designs.restore({ db: requireDb(ctx), storage: ctx, designId: input.designId })),
     },
     chat: {
         /** Ordered messages of a design; interrupted runs come back as failed with their partial text. */
         history: procedure.input(DesignIdInputZod).query(({ ctx, input }) => $$chat.history({ ctx, designId: input.designId })),
     },
     experiment: {
-        create: procedure.input(ExperimentInputZod).mutation(({ ctx, input }) => $$experiment.create({ ...ctx.store, experimentId: crypto.randomUUID() }, $$harness.plan(input))),
-        get: procedure.input(experiment).query(({ ctx, input }) => $$experiment.get({ ...ctx.store, ...input })),
-        list: procedure.query(({ ctx }) => $$experiment.list(ctx.store)),
-        preview: procedure
+        create: procedure.input(ExperimentInputZod).mutation(async ({ ctx, input }) => {
+
+            const result = await $$experiment.create({ ...ctx.store, experimentId: crypto.randomUUID() }, needsTerrain(input.task.requirements) ? input : $$harness.plan(input));
+
+            await ctx.snapshots?.save(result.id);
+
+            return result;
+        }),
+        get: stored.query(({ ctx, input }) => $$experiment.get({ ...ctx.store, ...input })),
+        list: procedure.query(({ ctx }) => ctx.snapshots?.list() ?? $$experiment.list(ctx.store)),
+        preview: stored
             .input(experiment.extend({ iterationId: IdentifierZod.optional() }))
             .query(({ ctx, input }) => $$experiment.preview({ ...ctx.store, ...input }, input.iterationId)),
-        replay: procedure
+        replay: stored
             .input(experiment.extend({ iterationId: IdentifierZod }))
             .query(({ ctx, input }) => $$experiment.replay({ ...ctx.store, experimentId: input.experimentId }, input.iterationId)),
-        simulate: procedure
+        simulate: stored
             .input(experiment.extend({ revision: z.uuid() }))
             .mutation(({ ctx, input }) =>
                 $$harness.simulate({ ...ctx.store, experimentId: input.experimentId, runtime: null }, { timeStep: 1 / 120, steps: 1200 }, { revision: input.revision }),
             ),
-        getIterations: procedure.input(experiment).query(({ ctx, input }) => $$experiment.getIterations({ ...ctx.store, ...input })),
+        getIterations: stored.query(({ ctx, input }) => $$experiment.getIterations({ ...ctx.store, ...input })),
         /** Gives one part a preset material, a finish or a color; the agent's next run and every simulation use it. */
         setMaterial: procedure.input(experiment.extend({ partId: IdentifierZod, ...MaterialChangeZod.shape })).mutation(async ({ ctx, input }) => {
 
@@ -123,7 +141,11 @@ export const appRouter = t.router({
 
             const { experimentId, partId, ...change } = input;
 
-            const model = await $$experiment.setMaterial({ ...ctx.store, experimentId }, partId, change);
+            const workspace = await locate(ctx, experimentId);
+
+            const model = await $$experiment.setMaterial(workspace, partId, change);
+
+            ctx.snapshots?.saveSoon(experimentId, workspace);
 
             // The change is saved either way; this only moves the project up in the list.
             if (ctx.db) await $$designs.touch({ db: ctx.db, experimentId }).catch(() => undefined);
@@ -131,11 +153,17 @@ export const appRouter = t.router({
             return model;
         }),
         /** Builds the test environment from a bounded spec and returns it; every later simulation uses it. */
-        setEnvironment: procedure.input(experiment.extend({ spec: EnvironmentSpecZod })).mutation(({ ctx, input }) => {
+        setEnvironment: procedure.input(experiment.extend({ spec: EnvironmentSpecZod })).mutation(async ({ ctx, input }) => {
 
             if (ctx.sessions?.isActive(input.experimentId)) throw new TRPCError({ code: 'CONFLICT', message: 'Wait for the current run to finish.' });
 
-            return $$experiment.setEnvironment({ ...ctx.store, experimentId: input.experimentId }, $$environment.build(input.spec));
+            const workspace = await locate(ctx, input.experimentId);
+
+            const environment = await $$experiment.setEnvironment(workspace, $$environment.build(input.spec));
+
+            ctx.snapshots?.saveSoon(input.experimentId, workspace);
+
+            return environment;
         }),
     },
     agent: {
@@ -208,11 +236,11 @@ export const appRouter = t.router({
 
             return ctx.sessions.cancel(input.experimentId, input.sessionId);
         }),
-        events: procedure.input(experiment).subscription(async function* ({ ctx, input, signal }): AsyncGenerator<ExperimentEvent> {
+        events: procedure.input(experiment.extend({ sessionId: IdentifierZod.optional() })).subscription(async function* ({ ctx, input, signal }): AsyncGenerator<ExperimentEvent> {
 
             if (!ctx.events) throw new TRPCError({ code: 'NOT_IMPLEMENTED', message: new NotImplementedError('Event transport').message });
 
-            for await (const raw of ctx.events(input.experimentId, signal)) {
+            for await (const raw of ctx.events(input.experimentId, signal, input.sessionId)) {
 
                 const event = ExperimentEventZod.parse(raw);
 
@@ -222,7 +250,7 @@ export const appRouter = t.router({
         }),
     },
     artifact: {
-        get: procedure.input(artifact).query(({ ctx, input }) => $$artifact.get({ ...ctx.store, experimentId: input.experimentId }, input.artifactId)),
+        get: stored.input(artifact).query(({ ctx, input }) => $$artifact.get({ ...ctx.store, experimentId: input.experimentId }, input.artifactId)),
         download: procedure.input(artifact).query(async (): Promise<{ url: string }> => {
 
             throw new NotImplementedError('Artifact download');

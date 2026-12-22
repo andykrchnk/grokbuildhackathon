@@ -3,6 +3,8 @@ import { z } from 'zod';
 import { $$harness, type DesignSandbox } from '@repo/harness';
 import { DesignFormatError, IdentifierZod } from '@repo/types';
 
+import { locate, type Storage } from './locate.ts';
+
 const ExportQueryZod = z.object({ experimentId: IdentifierZod, iterationId: IdentifierZod.optional(), format: z.enum(['stl', 'step']) });
 
 function missing(error: unknown) {
@@ -11,7 +13,7 @@ function missing(error: unknown) {
 }
 
 /** GET /export?experimentId=<id>&format=stl|step[&iterationId=<id>]: the current design, or a saved iteration, as a file download. The caller checks the session. */
-export async function exportResponse(request: Request, { root, sandbox }: { root: string; sandbox?: DesignSandbox }) {
+export async function exportResponse(request: Request, { sandbox, ...storage }: Storage & { sandbox?: DesignSandbox }) {
 
     if (request.method !== 'GET') return Response.json({ error: 'Method not allowed' }, { status: 405, headers: { allow: 'GET' } });
 
@@ -29,7 +31,12 @@ export async function exportResponse(request: Request, { root, sandbox }: { root
 
     try {
 
-        const { filename, mediaType, bytes } = await $$harness.exportDesign({ root, experimentId, iterationId, runtime: null }, format, sandbox, request.signal);
+        const { filename, mediaType, bytes } = await $$harness.exportDesign(
+            { ...(await locate(storage, experimentId)), iterationId, runtime: null },
+            format,
+            sandbox,
+            request.signal,
+        );
 
         return new Response(bytes, {
             headers: { 'content-type': mediaType, 'content-length': String(bytes.byteLength), 'content-disposition': `attachment; filename="${filename}"` },

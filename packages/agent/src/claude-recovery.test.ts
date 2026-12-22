@@ -56,7 +56,6 @@ const request: Omit<AgentRequest, 'workspace'> = {
     experimentId: 'experiment-1',
     message: 'Make a car',
     instructions: 'Design rules',
-    commands: ['engine history --json'],
     task: { requirements: 'Make a car' },
     previousIterations: [],
 };

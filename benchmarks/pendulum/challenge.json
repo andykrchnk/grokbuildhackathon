@@ -1,0 +1,30 @@
+{
+    "id": "pendulum",
+    "brief": "Release an 800 mm pendulum from 30° and confirm it swings about a stationary pivot with a period near 1.8 seconds.",
+    "input": {
+        "task": {
+            "requirements": "Release a pendulum and measure its swing period.",
+            "simulation": { "timeStep": 0.008333333333333333, "steps": 1200, "trackPartId": "bob" }
+        },
+        "environment": { "gravity": { "x": 0, "y": -9.81, "z": 0 }, "objects": [] },
+        "objectives": [
+            { "id": "period-min", "metric": "period", "operator": "atLeast", "target": 1.7, "unit": "s" },
+            { "id": "period-max", "metric": "period", "operator": "atMost", "target": 2, "unit": "s" }
+        ]
+    },
+    "fixtures": [
+        {
+            "id": "working",
+            "design": "../../examples/pendulum/design.ts",
+            "assembly": "../../examples/pendulum/assembly.json",
+            "expect": "pass"
+        },
+        {
+            "id": "stuck",
+            "design": "../../examples/pendulum/design.ts",
+            "assembly": "fixtures/stuck/assembly.json",
+            "expect": "fail",
+            "fails": ["period-min"]
+        }
+    ]
+}

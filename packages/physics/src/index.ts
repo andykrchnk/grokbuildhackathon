@@ -79,7 +79,11 @@ interface State {
     torque: number;
     work: number;
     contacts: number;
+    environmentIds: Map<number, string>;
+    environmentContacts: Set<string>;
     contactPairs: Map<string, [string, string]>;
+    /** Forces that keep pushing until they are cleared, in newtons. */
+    forces: Map<string, Vector3>;
     velocity: Vector3;
     acceleration: number;
     buried: string[];
@@ -366,7 +370,10 @@ function createWorld(config: WorldConfig): PhysicsWorld {
             torque: 0,
             work: 0,
             contacts: 0,
+            environmentIds: new Map(),
+            environmentContacts: new Set(),
             contactPairs: new Map(),
+            forces: new Map(),
             velocity: { x: 0, y: 0, z: 0 },
             acceleration: 0,
             buried: [],
@@ -398,7 +405,10 @@ function createWorld(config: WorldConfig): PhysicsWorld {
                 .setRotation(rotation);
 
             // Without an explicit coefficient the Rapier default (0.5) applies, as before.
-            surroundings.push(engine.createCollider(object.friction === undefined ? desc : desc.setFriction(object.friction)));
+            const collider = engine.createCollider(object.friction === undefined ? desc : desc.setFriction(object.friction));
+
+            surroundings.push(collider);
+            active(world).environmentIds.set(collider.handle, object.id);
         }
 
         for (const group of rigidGroups(design.parts, design.joints)) createBody(world, group);
@@ -446,7 +456,7 @@ function frame(world: PhysicsWorld): SimulationFrame {
         );
     }
 
-    return { step: state.step, transforms, measurements };
+    return { step: state.step, transforms, measurements, ...(state.environmentContacts.size ? { environmentContacts: Array.from(state.environmentContacts) } : {}) };
 }
 
 function step(world: PhysicsWorld) {
@@ -456,6 +466,7 @@ function step(world: PhysicsWorld) {
     const { timeStep, trackPartId } = world.config.config;
 
     state.torque = 0;
+    push(world);
 
     for (let i = 0; i < state.substeps; i++) {
 
@@ -489,6 +500,7 @@ function step(world: PhysicsWorld) {
     }
 
     state.contacts = 0;
+    state.environmentContacts.clear();
     state.engine.forEachCollider((collider) =>
         state.engine.contactPairsWith(collider, (other) => {
 
@@ -497,6 +509,10 @@ function step(world: PhysicsWorld) {
 
                     if (!manifold.numSolverContacts()) return;
                     state.contacts++;
+
+                    const environmentId = state.environmentIds.get(collider.handle) ?? state.environmentIds.get(other.handle);
+
+                    if (environmentId) state.environmentContacts.add(environmentId);
 
                     if (state.contactPairs.size >= 16) return;
 
@@ -513,6 +529,7 @@ function step(world: PhysicsWorld) {
     return frame(world);
 }
 
+/** What a run produced, for callers that step the world themselves. */
 function result(world: PhysicsWorld, frames: SimulationFrame[]): SimulationResult {
 
     const { contactPairs, separation, buried } = active(world);
@@ -621,6 +638,63 @@ function configureMotor(world: PhysicsWorld, jointId: string, motor: Motor): voi
     });
 }
 
-export const $$world = { initialize, create: createWorld, step, simulate, stream, reset, dispose } as const;
-export const $$body = { getTransform, getVelocity } as const;
-export const $$joint = { configureMotor } as const;
+function releaseMotor(world: PhysicsWorld, jointId: string): void {
+
+    const state = active(world);
+
+    if (!state.drives.delete(jointId)) throw new Error('No motor is driving ' + jointId);
+}
+
+/** Adds a part to a world that is already running, next to everything that moves in it. */
+function addBody(world: PhysicsWorld, part: Part) {
+
+    const { solids, separation } = active(world);
+
+    const known = solids.length;
+
+    createBody(world, [part]);
+
+    for (const solid of solids.slice(known)) separation?.adopt(solid);
+}
+
+/** Pushes a part in a world direction, in newtons, until the force is cleared. */
+function applyForce(world: PhysicsWorld, partId: string, force: Vector3): void {
+
+    lookup(world, partId);
+    active(world).forces.set(partId, { ...force });
+}
+
+function clearForce(world: PhysicsWorld, partId: string): void {
+
+    const { body } = lookup(world, partId);
+
+    active(world).forces.delete(partId);
+    body.resetForces(true);
+}
+
+/** Rapier keeps a force on a body, so each step sets them again: rigidly joined parts share one body. */
+function push(world: PhysicsWorld) {
+
+    const pushed = Array.from(active(world).forces, ([id, force]) => ({ ...lookup(world, id), force: scaled(force) }));
+
+    for (const { body } of pushed) body.resetForces(true);
+
+    for (const { body, middle, force } of pushed) {
+
+        if (!middle) {
+
+            body.addForce(force, true);
+            continue;
+        }
+
+        const { x, y, z } = body.translation();
+
+        const arm = rotate(middle, body.rotation());
+
+        body.addForceAtPoint(force, { x: x + arm.x, y: y + arm.y, z: z + arm.z }, true);
+    }
+}
+
+export const $$world = { initialize, create: createWorld, step, simulate, stream, result, reset, dispose } as const;
+export const $$body = { create: addBody, getTransform, getVelocity, applyForce, clearForce } as const;
+export const $$joint = { configureMotor, releaseMotor } as const;

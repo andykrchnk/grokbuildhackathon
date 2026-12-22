@@ -1,0 +1,19 @@
+import { makeBox, makeCylinder } from "replicad";
+
+export function design() {
+  const body = makeBox([-300, -45, -150], [300, 25, 150]);
+  const pinRadius = 10;
+  const pin = (x: number, z: number, dir: number) =>
+    makeCylinder(pinRadius, 130, [x, 0, z], [0, 0, dir]);
+  const chassis = body
+    .fuse(pin(240, 100, 1))
+    .fuse(pin(240, -100, -1))
+    .fuse(pin(-240, 100, 1))
+    .fuse(pin(-240, -100, -1));
+
+  const tire = makeCylinder(100, 50, [0, 0, -25], [0, 0, 1]);
+  const bore = makeCylinder(10.2, 50, [0, 0, -25], [0, 0, 1]);
+  const wheel = tire.cut(bore);
+
+  return { chassis, wheel };
+}

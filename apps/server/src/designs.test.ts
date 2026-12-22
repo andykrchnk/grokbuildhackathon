@@ -134,7 +134,7 @@ for (const backend of testBackends()) {
                 if (++asked === 2) throw new Error('Running');
             };
 
-            await expect($$designs.remove({ db: database.db, store: { root }, designId: design.id, assertIdle })).rejects.toThrow('Running');
+            await expect($$designs.remove({ db: database.db, storage: { store: { root } }, designId: design.id, assertIdle })).rejects.toThrow('Running');
             expect(await caller().design.get({ designId: design.id })).toMatchObject({ id: design.id, experimentId: 'crane' });
             expect(await readdir(root)).toEqual(['crane']);
         });

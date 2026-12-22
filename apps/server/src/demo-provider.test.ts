@@ -39,7 +39,7 @@ test.skipIf(process.env.CAD_INTEGRATION !== '1')(
         try {
 
             // As the chat sends it: with a planned test and a visual review.
-            await sessions.sendMessage('rover', 'Build a rover', true, true, true);
+            await sessions.sendMessage('rover', 'Build a rover', { visualReview: true, autoEvaluate: true, live: true });
 
             expect(await done.promise).toMatchObject({ type: 'agent.completed', preview: true });
 
@@ -107,7 +107,6 @@ test('the review of a demo change looks at it and leaves it alone', async () => 
             task: { requirements: 'Paint it' },
             message: 'Review',
             instructions: '',
-            commands: [],
             previousIterations: [],
         };
 

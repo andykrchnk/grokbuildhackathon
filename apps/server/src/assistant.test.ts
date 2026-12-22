@@ -384,6 +384,8 @@ describe('suggestions', () => {
 
         expect(nameFromPrompt('\n\n  ')).toBe('');
         expect(nameFromPrompt('x'.repeat(200))).toHaveLength(80);
+        expect(nameFromPrompt('Please design a four-bar windshield wiper that sweeps 70 degrees.')).toBe('Four-bar windshield wiper');
+        expect(nameFromPrompt('Build a motor')).toBe('Motor');
     });
 
     test('ask nothing while a run is active and wait for a reply that is just being stored', async () => {

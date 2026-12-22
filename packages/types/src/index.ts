@@ -10,3 +10,5 @@ export * from './simulation.ts';
 export * from './team.ts';
 export * from './design-record.ts';
 export * from './talk.ts';
+export * from './benchmark.ts';
+export * from './program.ts';

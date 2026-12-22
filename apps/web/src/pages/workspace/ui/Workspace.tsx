@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useState, useSyncExternalStore, type CSSProperties } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useState, useSyncExternalStore, type CSSProperties } from 'react';
 import { useSearch } from '@tanstack/react-router';
 import { useAnimate } from 'motion/react';
 
 import type { DesignRecord } from '@repo/types';
-import { DesignError, useDesign } from '@/entities/workspace';
-import { useDesignConversation } from '@/features/send-prompt';
+import { useAssembly } from '@/entities/assembly';
+import { DesignError, useDesign, useExperimentPreview } from '@/entities/workspace';
+import { useConversation, useDesignConversation } from '@/features/send-prompt';
 import { spring } from '@/shared/lib/springs';
 import { AgentDock } from '@/widgets/agent-panel';
 import { AssemblyWindow } from '@/widgets/assembly-tree';
@@ -122,7 +123,19 @@ type CardPlace = 'corner' | 'beside' | 'above' | 'away';
  * Keeps one simulation card for every layout, so its playback goes on when the layout
  * changes. The bar crosses its way, so it does not slide: it fades out and in again there.
  */
-function SimulationCard({ place, center, left, onHeight }: { place: CardPlace; center: string; left: number; onHeight: (element: HTMLElement | null) => void }) {
+function SimulationCard({
+    replayId,
+    place,
+    center,
+    left,
+    onHeight,
+}: {
+    replayId?: string;
+    place: CardPlace;
+    center: string;
+    left: number;
+    onHeight: (element: HTMLElement | null) => void;
+}) {
 
     const [scope, animate] = useAnimate<HTMLDivElement>();
 
@@ -153,20 +166,20 @@ function SimulationCard({ place, center, left, onHeight }: { place: CardPlace; c
     return (
         <div ref={scope} className="pointer-events-auto" style={styles[shown]}>
             <div ref={onHeight}>
-                <SimulationTimeline />
+                <SimulationTimeline experimentId={replayId} stacked={place === 'above'} />
             </div>
         </div>
     );
 }
 
-/** A design's workspace; the route shows the home page while no design is chosen. */
+/** A design's workspace, or the saved result of one experiment; the route shows the home page without either. */
 export function Workspace() {
 
-    const { design: designId } = useSearch({ from: '/' });
+    const { design: designId, experiment } = useSearch({ from: '/' });
 
     const design = useDesign(designId);
 
-    if (!designId) return null;
+    if (!designId) return experiment ? <ReplayWorkspace experimentId={experiment} /> : null;
 
     // A project someone deleted is gone, even when this page still holds a copy.
     const gone = design.error instanceof DesignError && design.error.kind === 'not-found';
@@ -177,9 +190,31 @@ export function Workspace() {
     return <DesignWorkspace design={design.data} />;
 }
 
-function DesignWorkspace({ design }: { design: DesignRecord | undefined }) {
+/** The model and measurements an experiment ended with, without a conversation. */
+function ReplayWorkspace({ experimentId }: { experimentId: string }) {
+
+    const preview = useExperimentPreview(experimentId);
+
+    useLayoutEffect(() => {
+
+        useAssembly.getState().display(preview.data ?? null);
+
+        return () => useAssembly.getState().display(null);
+    }, [preview.data]);
+
+    if (preview.isError || preview.data === null)
+        return <DesignUnavailable error={preview.error ?? new Error('No saved model was found for this experiment.')} onRetry={() => void preview.refetch()} />;
+
+    return <DesignWorkspace design={undefined} replayId={experimentId} />;
+}
+
+function DesignWorkspace({ design, replayId }: { design: DesignRecord | undefined; replayId?: string }) {
 
     useDesignConversation(design);
+
+    const active = useConversation((state) => state.experimentId);
+
+    const experimentId = replayId ?? active ?? design?.experimentId;
 
     const compact = useMedia(compactQuery);
 
@@ -193,7 +228,12 @@ function DesignWorkspace({ design }: { design: DesignRecord | undefined }) {
 
     const [chat, setChat] = useState(false);
 
-    const assembly = compact ? compactAssembly : wideAssembly;
+    // Without a model the window has nothing to list, so it waits for one unless it is asked for.
+    const hasModel = useAssembly((state) => Boolean(state.model));
+
+    const [showEmpty, setShowEmpty] = useState(false);
+
+    const assembly = compact ? compactAssembly : hasModel ? wideAssembly : showEmpty;
 
     // The open conversation stands at the left edge, so the model stays in view.
     const side = chat && !compact;
@@ -221,7 +261,7 @@ function DesignWorkspace({ design }: { design: DesignRecord | undefined }) {
     // cover each other, so opening one closes the other.
     const showAssembly = (open: boolean) => {
 
-        if (!compact) return setWideAssembly(open);
+        if (!compact) return hasModel ? setWideAssembly(open) : setShowEmpty(open);
 
         setCompactAssembly(open);
 
@@ -237,11 +277,11 @@ function DesignWorkspace({ design }: { design: DesignRecord | undefined }) {
 
     return (
         <main className="relative h-dvh overflow-hidden bg-(--stage)">
-            <Viewport grid={grid} gizmo={compact ? 'top-left' : 'bottom-right'} inset={inset} />
+            <Viewport experimentId={experimentId} grid={grid} gizmo={compact ? 'top-left' : 'bottom-right'} inset={inset} />
 
             <div className="pointer-events-none absolute inset-x-3 top-3 z-20 flex items-start justify-between gap-2 min-[960px]:grid min-[960px]:grid-cols-[1fr_auto_1fr]">
                 <div className="pointer-events-auto flex min-w-0">
-                    <ProjectBar />
+                    <ProjectBar replay={Boolean(replayId)} />
                 </div>
                 <div className="pointer-events-auto flex shrink-0">
                     <CanvasTools grid={grid} onGrid={() => setGrid(!grid)} assembly={assembly} onAssembly={() => showAssembly(!assembly)} />
@@ -251,17 +291,25 @@ function DesignWorkspace({ design }: { design: DesignRecord | undefined }) {
             <AssemblyWindow open={assembly} onOpenChange={showAssembly} compact={compact} />
 
             <div className="pointer-events-none absolute inset-x-3 bottom-3 z-20 flex flex-col gap-2">
-                <SimulationCard place={side ? 'beside' : chat ? 'away' : stacked ? 'above' : 'corner'} center={center} left={sideWidth + EDGE} onHeight={card} />
-                <AgentDock
-                    key={design?.id}
-                    designId={design?.id}
-                    open={chat}
-                    onOpenChange={showChat}
-                    compact={compact}
-                    side={side}
-                    widths={{ center, side: sideWidth + 'px' }}
-                    onHeight={setDockHeight}
+                <SimulationCard
+                    replayId={replayId}
+                    place={side ? 'beside' : chat ? 'away' : stacked ? 'above' : 'corner'}
+                    center={center}
+                    left={sideWidth + EDGE}
+                    onHeight={card}
                 />
+                {!replayId && (
+                    <AgentDock
+                        key={design?.id}
+                        designId={design?.id}
+                        open={chat}
+                        onOpenChange={showChat}
+                        compact={compact}
+                        side={side}
+                        widths={{ center, side: sideWidth + 'px' }}
+                        onHeight={setDockHeight}
+                    />
+                )}
             </div>
         </main>
     );

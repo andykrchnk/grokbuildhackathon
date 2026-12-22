@@ -204,7 +204,14 @@ function statusOf(state: ConversationState, auth: Auth): RunStatus {
 
         const { steps } = summarizeActivity(reply?.activity ?? []);
 
-        return { word: stepWord(active), color: 'accent', live: true, meta: steps === 0 ? undefined : plural(steps, 'step') };
+        const { stage, attempt } = state.progress;
+
+        return {
+            word: active ? stepWord(active) : (stage ?? 'Working'),
+            color: 'accent',
+            live: true,
+            meta: attempt ? 'Attempt ' + attempt : steps === 0 ? undefined : plural(steps, 'step'),
+        };
     }
 
     if (state.phase === 'error') return { word: state.failed ? 'Not sent' : 'Failed', color: 'red', meta };
@@ -611,6 +618,12 @@ export function AgentDock({ designId, open, onOpenChange, compact = false, side 
 
     // Another project is another conversation.
     useEffect(() => endTalk, []);
+
+    // A project without a conversation starts with the first request, so the keyboard is there already.
+    useEffect(() => {
+
+        if (ready && !compact && !turns.length && document.activeElement === document.body) composer.current?.querySelector('textarea')?.focus({ preventScroll: true });
+    }, [compact, designId, ready, turns.length]);
 
     // The keyboard goes on where the voice ended.
     const talked = useRef(false);

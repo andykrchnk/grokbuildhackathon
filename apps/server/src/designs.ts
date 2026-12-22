@@ -1,7 +1,8 @@
 import { TRPCError } from '@trpc/server';
 
-import { $$experiment, type ExperimentStore } from '@repo/harness';
 import { DESIGN_NAME_MAX, DesignRecordZod, UNNAMED_DESIGN, type DesignRecord } from '@repo/types';
+
+import { bringBack, withdraw, type Storage } from './locate.ts';
 
 import type { Collection, Db } from 'mongodb';
 
@@ -118,7 +119,7 @@ async function rename({ db, designId, name }: { db: Db; designId: string; name: 
  * once the design is marked: a prompt registers its run before it looks for the mark, so when
  * both come at the same moment at least one of them is refused.
  */
-async function remove({ db, store, designId, assertIdle }: { db: Db; store: ExperimentStore; designId: string; assertIdle: (design: DesignRecord) => void }) {
+async function remove({ db, storage, designId, assertIdle }: { db: Db; storage: Storage; designId: string; assertIdle: (design: DesignRecord) => void }) {
 
     assertIdle(await get({ db, designId }));
 
@@ -132,7 +133,7 @@ async function remove({ db, store, designId, assertIdle }: { db: Db; store: Expe
 
         assertIdle(toRecord(document));
 
-        if (document.experimentId) await $$experiment.remove({ ...store, experimentId: document.experimentId });
+        if (document.experimentId) await withdraw(storage, document.experimentId);
     } catch (error) {
 
         await designs.updateOne({ id: designId }, { $unset: { deletedAt: '' } });
@@ -141,7 +142,7 @@ async function remove({ db, store, designId, assertIdle }: { db: Db; store: Expe
 }
 
 /** Brings back a removed design with its chat and its experiment files. */
-async function restore({ db, store, designId }: { db: Db; store: ExperimentStore; designId: string }): Promise<DesignRecord> {
+async function restore({ db, storage, designId }: { db: Db; storage: Storage; designId: string }): Promise<DesignRecord> {
 
     const designs = await collection({ db });
 
@@ -150,7 +151,7 @@ async function restore({ db, store, designId }: { db: Db; store: ExperimentStore
     if (!removed) return notFound();
 
     // Files first: when they cannot be moved the design stays removed and this can be tried again.
-    if (removed.experimentId) await $$experiment.restore({ ...store, experimentId: removed.experimentId });
+    if (removed.experimentId) await bringBack(storage, removed.experimentId);
 
     const document = await designs.findOneAndUpdate({ id: designId }, { $unset: { deletedAt: '' } }, { returnDocument: 'after' });
 

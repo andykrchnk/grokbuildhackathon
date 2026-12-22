@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 
-import { createExperiment, stream } from './agent.ts';
+import { createExperiment, stream, watchEvents } from './agent.ts';
 
 test('a blank workspace starts with the first prompt and no preset performance targets', async (t) => {
 
@@ -100,4 +100,38 @@ test('stream failure closes the connection without resending the prompt', async 
     await assert.rejects(done, /Lost the live connection/);
     assert.equal(close.mock.callCount(), 1);
     assert.equal(fetch.mock.callCount(), 0);
+});
+
+test('subscribes to buffered session events after the experiment is created and closes on abort', async (t) => {
+
+    const original = Object.getOwnPropertyDescriptor(globalThis, 'EventSource');
+
+    const source = Object.assign(new EventTarget(), { close: t.mock.fn() });
+
+    Object.defineProperty(globalThis, 'EventSource', {
+        configurable: true,
+        value: function (url: string) {
+
+            assert.deepEqual(JSON.parse(decodeURIComponent(url.split('?input=')[1])), { experimentId: 'exp', sessionId: 'run' });
+
+            return source;
+        },
+    });
+    t.after(() => {
+
+        if (original) Object.defineProperty(globalThis, 'EventSource', original);
+        else Reflect.deleteProperty(globalThis, 'EventSource');
+    });
+
+    const ctrl = new AbortController();
+
+    const onLost = t.mock.fn();
+
+    const connected = watchEvents('exp', { onEvent: t.mock.fn(), onLost }, ctrl.signal, 'run');
+
+    source.dispatchEvent(new Event('connected'));
+    await connected;
+    ctrl.abort();
+    assert.equal(source.close.mock.callCount(), 1);
+    assert.equal(onLost.mock.callCount(), 0);
 });

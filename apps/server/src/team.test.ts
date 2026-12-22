@@ -109,7 +109,7 @@ function setup(scripts: Record<string, Script>, options: Partial<TeamHost> = {})
 
     const team = createTeam({
         agent: $$agent.create(provider),
-        request: { experimentId: 'design', sessionId: 'run', workspace: '/tmp', task: { requirements: 'Build a cart' }, commands: ['engine history --json'] },
+        request: { experimentId: 'design', sessionId: 'run', workspace: '/tmp', task: { requirements: 'Build a cart' } },
         tools: (member, change) => {
 
             changed.set(member, change);

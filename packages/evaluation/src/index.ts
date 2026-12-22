@@ -1,4 +1,4 @@
-import { placePoint, type Objectives, type Metrics, type SimulationResult, type Iteration, type EvaluationResult } from '@repo/types';
+import { placePoint, type Objectives, type Metrics, type SimulationResult, type Iteration, type EvaluationResult, type FailureDiagnostic, type TestPlan } from '@repo/types';
 
 import { measure } from './motion.ts';
 
@@ -56,33 +56,97 @@ function calculate({ config, frames, trackedMiddle = { x: 0, y: 0, z: 0 } }: Sim
     return [...metrics, ...peaks.values()];
 }
 
-function evaluate(result: SimulationResult, objectives: Objectives): EvaluationResult {
+export interface EvaluationContext {
+    tests?: TestPlan;
+}
+
+function involvedParts(result: SimulationResult, context: EvaluationContext) {
+
+    const parts = [context.tests?.part, context.tests?.driver, result.config.trackPartId].filter((id): id is string => Boolean(id));
+
+    return parts.filter((id, index) => parts.indexOf(id) === index).slice(0, 16);
+}
+
+function precedingEvents(result: SimulationResult, step: number) {
+
+    const events: string[] = [];
+
+    const phase = result.phases?.find((item) => step >= item.startStep && step <= item.endStep);
+
+    if (phase) events.push('phase ' + phase.id);
+
+    for (const [a, b] of result.contactPairs?.slice(0, 8) ?? []) events.push(('run contact ' + a + '/' + b).slice(0, 240));
+
+    const contacts = result.frames[step]?.environmentContacts;
+
+    if (contacts?.length) events.push(('environment ' + contacts.join(', ')).slice(0, 240));
+
+    return events.slice(0, 12);
+}
+
+function diagnostic(result: SimulationResult, objective: Objectives[number], context: EvaluationContext, measured: number | null, reason: string): FailureDiagnostic {
+
+    const last = result.frames[result.frames.length - 1];
+
+    const step = last?.step ?? 0;
+
+    const requirement = objective.metric + ' ' + objective.operator + ' ' + objective.target + ' ' + objective.unit;
+
+    const parts = involvedParts(result, context);
+
+    const events = precedingEvents(result, step);
+
+    const phase = result.phases?.find((item) => step >= item.startStep && step <= item.endStep)?.id;
+
+    return {
+        objectiveId: objective.id,
+        reason,
+        requirement,
+        metric: objective.metric,
+        operator: objective.operator,
+        expected: objective.target,
+        measured,
+        unit: objective.unit,
+        time: step * result.config.timeStep,
+        step,
+        ...(phase ? { phase } : {}),
+        ...(parts.length ? { parts } : {}),
+        ...(events.length ? { events } : {}),
+    };
+}
+
+function evaluate(result: SimulationResult, objectives: Objectives, context: EvaluationContext = {}): EvaluationResult {
 
     if (!objectives.length) throw new Error('Evaluation requires objectives');
 
     const metrics = calculate(result);
 
-    const failures: { objectiveId: string; reason: string }[] = [];
+    const failures: FailureDiagnostic[] = [];
 
     for (const objective of objectives) {
 
-        const { id, metric, unit, target, operator } = objective;
+        const { metric, unit, target, operator } = objective;
 
         const measurement = metrics.find((m) => m.metric === metric && m.unit === unit);
 
         if (!measurement || !Number.isFinite(measurement.value)) {
 
-            failures.push({ objectiveId: id, reason: 'Missing measurement: ' + metric + ' (' + unit + ')' });
+            failures.push(diagnostic(result, objective, context, null, 'Missing measurement: ' + metric + ' (' + unit + ')'));
             continue;
         }
 
         const minimum = operator === 'atLeast';
 
         if (minimum ? measurement.value < target : measurement.value > target)
-            failures.push({
-                objectiveId: id,
-                reason: metric + ' measured ' + measurement.value.toFixed(3) + ' ' + unit + ', required ' + (minimum ? '≥ ' : '≤ ') + target + ' ' + unit,
-            });
+            failures.push(
+                diagnostic(
+                    result,
+                    objective,
+                    context,
+                    measurement.value,
+                    metric + ' measured ' + measurement.value.toFixed(3) + ' ' + unit + ', required ' + (minimum ? '≥ ' : '≤ ') + target + ' ' + unit,
+                ),
+            );
     }
 
     return failures.length ? { passed: false, metrics, failures } : { passed: true, metrics };
