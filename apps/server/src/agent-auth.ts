@@ -84,6 +84,16 @@ function notSignedInBlocker(): AgentAuthBlocker {
     };
 }
 
+function claudeBlocker(): AgentAuthBlocker {
+
+    return {
+        code: 'provider_disabled',
+        title: 'Design agent is not configured',
+        detail: 'The server runs Claude but has no ANTHROPIC_API_KEY, so chat cannot run.',
+        steps: ['Set ANTHROPIC_API_KEY in the server environment', 'Restart the server'],
+    };
+}
+
 async function isExecutable(path: string | undefined) {
 
     if (!path || !isAbsolute(path)) return false;
@@ -235,6 +245,20 @@ export function createAgentAuth(env: Readonly<Record<string, string | undefined>
                         cliInstalled: true,
                         ready: true,
                     };
+                },
+            };
+        }
+
+        case 'claude': {
+
+            const ready = Boolean(env.ANTHROPIC_API_KEY?.trim());
+
+            return {
+                async status() {
+
+                    return ready
+                        ? { mode: 'apiKey', signedIn: true, providerEnabled: true, cliInstalled: true, ready: true }
+                        : { mode: 'disabled', signedIn: false, providerEnabled: false, cliInstalled: true, ready: false, blocker: claudeBlocker() };
                 },
             };
         }

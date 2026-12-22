@@ -1,4 +1,15 @@
-import { ChatMessageZod, type ChatMessage, type ChatMessageStatus, type ChatToolRef } from '@repo/types';
+import {
+    ActivityEntryZod,
+    ChatMessageZod,
+    SuggestionZod,
+    TeamMemberZod,
+    type ActivityEntry,
+    type ChatMessage,
+    type ChatMessageStatus,
+    type ChatToolRef,
+    type Suggestion,
+    type TeamMember,
+} from '@repo/types';
 
 import { $$designs } from './designs.ts';
 
@@ -16,6 +27,12 @@ export interface MessageDocument {
     seq: number;
     status: ChatMessageStatus;
     tools: ChatToolRef[];
+    /** What the run did, in order; never raw tool arguments or results. */
+    activity?: ActivityEntry[];
+    team?: TeamMember[];
+    reason?: string;
+    suggestions?: Suggestion[];
+    finishedAt?: Date;
     iterationIndex?: number;
     /** Client ID of a user message; retries with the same ID are idempotent. */
     clientMessageId?: string;
@@ -59,7 +76,23 @@ function isDuplicateKey(error: unknown) {
     return typeof error === 'object' && error !== null && 'code' in error && error.code === 11000;
 }
 
+/**
+ * The entries this version understands. Another version of the server may have stored others,
+ * or null for a missing field; one such entry must not keep the whole chat from opening.
+ */
+function readable<T>(schema: { safeParse(value: unknown): { success: true; data: T } | { success: false } }, entries: readonly T[]): T[] {
+
+    return entries.flatMap((entry) => {
+
+        const parsed = schema.safeParse(entry && Object.fromEntries(Object.entries(entry).filter(([, value]) => value !== null)));
+
+        return parsed.success ? [parsed.data] : [];
+    });
+}
+
 function toChatMessage(document: MessageDocument): ChatMessage {
+
+    const team = readable(TeamMemberZod, document.team ?? []);
 
     return ChatMessageZod.parse({
         id: document.id,
@@ -70,6 +103,11 @@ function toChatMessage(document: MessageDocument): ChatMessage {
         seq: document.seq,
         status: document.status,
         tools: document.tools,
+        ...(document.activity ? { activity: readable(ActivityEntryZod, document.activity) } : {}),
+        ...(team.length ? { team } : {}),
+        ...(document.reason ? { reason: document.reason } : {}),
+        ...(document.suggestions ? { suggestions: readable(SuggestionZod, document.suggestions) } : {}),
+        ...(document.finishedAt ? { finishedAt: document.finishedAt.toISOString() } : {}),
         ...(document.iterationIndex === undefined ? {} : { iterationIndex: document.iterationIndex }),
         createdAt: document.createdAt.toISOString(),
         updatedAt: document.updatedAt.toISOString(),
@@ -174,9 +212,19 @@ async function claimReply({ db, reply }: { db: Db; reply: MessageDocument }) {
             status: reply.status,
             ...(reply.dispatchToken ? { dispatchToken: reply.dispatchToken } : { dispatchToken: { $exists: false } }),
         },
-        { $set: { status: 'pending', content: '', tools: [], dispatchToken: crypto.randomUUID(), updatedAt: new Date() } },
+        {
+            $set: { status: 'pending', content: '', tools: [], dispatchToken: crypto.randomUUID(), updatedAt: new Date() },
+            // Nothing of the failed attempt belongs to the new one.
+            $unset: { reason: '', finishedAt: '', activity: '', team: '', suggestions: '', iterationIndex: '' },
+        },
         { returnDocument: 'after' },
     );
+}
+
+/** Takes back a request that was refused before its run started. */
+async function withdraw({ db, ids }: { db: Db; ids: string[] }) {
+
+    await (await collection({ db })).deleteMany({ id: { $in: ids }, sessionId: { $exists: false } });
 }
 
 async function list({ db, designId }: { db: Db; designId: string }) {
@@ -184,7 +232,7 @@ async function list({ db, designId }: { db: Db; designId: string }) {
     return (await collection({ db })).find({ designId }).sort({ seq: 1 }).toArray();
 }
 
-type MessagePatch = Partial<Pick<MessageDocument, 'sessionId' | 'content' | 'status' | 'tools' | 'iterationIndex'>>;
+type MessagePatch = Partial<Pick<MessageDocument, 'sessionId' | 'content' | 'status' | 'tools' | 'activity' | 'team' | 'reason' | 'suggestions' | 'finishedAt' | 'iterationIndex'>>;
 
 /** Updates a message; with onlyOpen, a message that already finished is left untouched. */
 async function update({ db, id, patch, onlyOpen = false }: { db: Db; id: string; patch: MessagePatch; onlyOpen?: boolean }) {
@@ -198,4 +246,4 @@ async function update({ db, id, patch, onlyOpen = false }: { db: Db; id: string;
     );
 }
 
-export const $$messages = { get, findUser, insertUser, insertReply, findReply, claimReply, list, update, toChatMessage } as const;
+export const $$messages = { get, findUser, insertUser, insertReply, findReply, claimReply, withdraw, list, update, toChatMessage } as const;

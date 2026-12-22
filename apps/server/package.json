@@ -8,12 +8,14 @@
         "check-types": "tsc",
         "dev": "bun --env-file=../../.env --watch src/main.ts",
         "build": "bun build src/main.ts --target=bun --outdir=dist",
-        "test": "bun test"
+        "test": "bun test",
+        "user:hash": "bun scripts/hash-user.ts"
     },
     "dependencies": {
         "@repo/agent": "workspace:*",
         "@repo/harness": "workspace:*",
         "@repo/types": "workspace:*",
+        "@simplewebauthn/server": "^14.2.1",
         "@trpc/server": "^11.37.1",
         "hono": "^5.0.3",
         "mongodb": "~7.9.0",

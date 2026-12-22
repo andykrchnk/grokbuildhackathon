@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 
-import type { ExperimentEvent } from '@repo/types';
+import { ACTIVITY_MAX, type ExperimentEvent } from '@repo/types';
 
 import { composePrompt, createRunState, decideSend, isInterrupted, reduceRunEvent, type RunState } from './chat-run.ts';
 
@@ -54,6 +54,45 @@ describe('reduceRunEvent', () => {
     test('a failed tool without a start is recorded as an error ref', () => {
 
         expect(run([event({ type: 'agent.tool.completed', callId: 'c2', tool: 'Edit', success: false })]).tools).toEqual([{ callId: 'c2', tool: 'Edit', status: 'error' }]);
+    });
+
+    test('every status line stays in the log, with tools, notes and their outcome', () => {
+
+        const state = run([
+            event({ type: 'agent.progress', message: 'Sizing the wheels', kind: 'thought' }),
+            event({ type: 'agent.progress', message: 'Writing the design files…', kind: 'status' }),
+            event({ type: 'agent.progress', message: 'Sizing the wheels', kind: 'thought' }),
+            event({ type: 'agent.tool.started', callId: 'c1', tool: 'check_design', label: 'Building the model' }),
+            event({ type: 'agent.progress', message: 'Planning the ramp', kind: 'thought' }),
+            event({ type: 'agent.tool.completed', callId: 'c1', tool: 'check_design', success: true, detail: '2 parts, no problems' }),
+            event({ type: 'agent.tool.started', callId: 'c2', tool: 'apply_edits', label: 'Add a spring', actor: 'Spring modeler' }),
+            event({ type: 'agent.progress', message: 'The seat is 12 mm wide', kind: 'note', actor: 'Spring modeler' }),
+            event({ type: 'agent.failed', reason: 'Generation timed out.' }),
+        ]);
+
+        expect(state.activity.map((entry) => [entry.actor, entry.kind, entry.text, entry.detail, entry.status])).toEqual([
+            [undefined, 'thought', 'Sizing the wheels', undefined, undefined],
+            [undefined, 'tool', 'Building the model', '2 parts, no problems', 'complete'],
+            [undefined, 'thought', 'Planning the ramp', undefined, undefined],
+            ['Spring modeler', 'tool', 'Add a spring', undefined, 'error'],
+            ['Spring modeler', 'note', 'The seat is 12 mm wide', undefined, undefined],
+            [undefined, 'stage', 'Generation timed out.', undefined, 'error'],
+        ]);
+        expect(state.reason).toBe('Generation timed out.');
+        // The reply's own tool list stays the lead's.
+        expect(state.tools.map((tool) => tool.callId)).toEqual(['c1']);
+    });
+
+    test('a very long run drops its oldest thoughts, never its steps', () => {
+
+        const state = run([
+            event({ type: 'agent.tool.started', callId: 'first', tool: 'check_design' }),
+            ...Array.from({ length: ACTIVITY_MAX + 20 }, (_, index) => event({ type: 'agent.progress', message: 'Thought ' + index, kind: 'thought' })),
+        ]);
+
+        expect(state.activity).toHaveLength(ACTIVITY_MAX);
+        expect(state.activity[0]!.id).toBe('first');
+        expect(state.activity.at(-1)!.text).toBe('Thought ' + (ACTIVITY_MAX + 19));
     });
 
     for (const [type, status] of [
@@ -134,6 +173,37 @@ describe('composePrompt', () => {
         });
 
         expect(prompt).toBe('Current CAD model: Lever. Read the two files for its geometry.\nRecent conversation:\nuser: one\nassistant: Drafted\nCurrent user request: two');
+    });
+
+    test('a restarted design explains the missing model only when a conversation describes it', () => {
+
+        expect(composePrompt({ history: [], text: 'Design a lever', restarted: true })).toBe('Design a lever');
+
+        const prompt = composePrompt({ history: [{ role: 'assistant', content: 'Drafted' }], text: 'two', restarted: true });
+
+        expect(prompt).toStartWith('The earlier CAD model of this design could not be loaded');
+        expect(prompt).toEndWith('Recent conversation:\nassistant: Drafted\nCurrent user request: two');
+    });
+
+    test('a message after an interrupted run says what the files hold', () => {
+
+        const history = [
+            { role: 'user' as const, content: 'one' },
+            { role: 'assistant' as const, content: 'Working', status: 'failed' as const },
+        ];
+
+        expect(composePrompt({ history, text: 'continue', modelName: 'Lever' })).toContain('Your previous run stopped before it finished.');
+        expect(composePrompt({ history, text: 'continue' })).not.toContain('Your previous run stopped');
+    });
+
+    test('a long history is never cut inside an emoji', () => {
+
+        for (const pad of ['', 'x']) {
+
+            const history = Array.from({ length: 6 }, () => ({ role: 'user' as const, content: pad + '🛠'.repeat(2000) }));
+
+            expect(composePrompt({ history, text: 'Go' }).isWellFormed()).toBe(true);
+        }
     });
 
     test('history keeps the last ten turns and 12,000 characters', () => {

@@ -4,8 +4,9 @@ import { $$experiment } from '@repo/harness';
 import {
     ExperimentEventZod,
     NotImplementedError,
+    endTeam,
     type ChatMessage,
-    type Experiment,
+    type DesignRecord,
     type ExperimentEvent,
     type ExperimentInput,
     type SendMessageInput,
@@ -22,12 +23,14 @@ import type { ServerContext } from './router.ts';
 // Server-stored chat. The user message is stored before dispatch; only the
 // server's own run events write assistant output.
 
-/** Minimum time between intermediate assistant writes; the final write is immediate. */
-export const CHAT_WRITE_INTERVAL_MS = 250;
+/** Minimum time between intermediate assistant writes; open pages follow the live events, and the final write is immediate. */
+export const CHAT_WRITE_INTERVAL_MS = 500;
 
-// Assistant messages a request or recorder in this process is still writing,
-// keyed by the context's experiment store so each server instance is separate.
-const liveByStore = new WeakMap<object, Set<string>>();
+const INTERRUPTED = 'The server restarted during this run.';
+
+// Assistant messages a request or recorder in this process is still writing, with the design
+// each belongs to, keyed by the context's experiment store so each server instance is separate.
+const liveByStore = new WeakMap<object, Map<string, string>>();
 
 function liveReplies({ ctx }: { ctx: ServerContext }) {
 
@@ -35,11 +38,19 @@ function liveReplies({ ctx }: { ctx: ServerContext }) {
 
     if (!live) {
 
-        live = new Set();
+        live = new Map();
         liveByStore.set(ctx.store, live);
     }
 
     return live;
+}
+
+/** Refuses a change to a design while a prompt of it is being sent or answered. */
+function assertIdle({ ctx, design }: { ctx: ServerContext; design: DesignRecord }) {
+
+    const sending = [...liveReplies({ ctx }).values()].includes(design.id);
+
+    if (sending || (design.experimentId && ctx.sessions?.isActive(design.experimentId))) throw new TRPCError({ code: 'CONFLICT', message: 'Wait for the current run to finish.' });
 }
 
 function busy(): never {
@@ -48,7 +59,7 @@ function busy(): never {
 }
 
 /** Creates an experiment and links it to a design that has none; null when the design already has one. */
-async function createLinkedExperiment({ ctx, db, designId, input }: { ctx: ServerContext; db: Db; designId: string; input: ExperimentInput }): Promise<Experiment | null> {
+async function createLinkedExperiment({ ctx, db, designId, input }: { ctx: ServerContext; db: Db; designId: string; input: ExperimentInput }): Promise<string | null> {
 
     const experimentId = crypto.randomUUID();
 
@@ -57,7 +68,10 @@ async function createLinkedExperiment({ ctx, db, designId, input }: { ctx: Serve
 
     try {
 
-        return await $$experiment.create({ ...ctx.store, experimentId }, input);
+        // A concurrent send may already have created the files for the reserved link.
+        await $$experiment.ensure({ ...ctx.store, experimentId }, input);
+
+        return experimentId;
     } catch (error) {
 
         await $$designs.releaseExperiment({ db, designId, experimentId }).catch(() => undefined);
@@ -107,12 +121,25 @@ function recordRun({ ctx, db, experimentId, messageId, intervalMs }: { ctx: Serv
         writes = writes
             .then(async () => {
 
-                const patch = { content: snapshot.content, tools: snapshot.tools };
+                const patch = { content: snapshot.content, tools: snapshot.tools, activity: [...snapshot.activity], ...(snapshot.team.length ? { team: [...snapshot.team] } : {}) };
 
-                if (final) await $$messages.update({ db, id: messageId, patch: { ...patch, status: snapshot.status, iterationIndex: await iterationIndex(snapshot.iterationId) } });
-                else await $$messages.update({ db, id: messageId, patch, onlyOpen: true });
+                if (final) {
+
+                    await $$messages.update({
+                        db,
+                        id: messageId,
+                        patch: {
+                            ...patch,
+                            status: snapshot.status,
+                            reason: snapshot.reason,
+                            finishedAt: new Date(),
+                            iterationIndex: await iterationIndex(snapshot.iterationId),
+                        },
+                    });
+                    await $$designs.touch({ db, experimentId });
+                } else await $$messages.update({ db, id: messageId, patch, onlyOpen: true });
             })
-            .catch((error: unknown) => console.error('Could not store the assistant message', error));
+            .catch((error: unknown) => console.error('Could not store the assistant message', error instanceof Error ? error.name : 'unknown error'));
     }
 
     function apply(event: ExperimentEvent) {
@@ -123,7 +150,13 @@ function recordRun({ ctx, db, experimentId, messageId, intervalMs }: { ctx: Serv
 
         if (next === state) return;
 
-        const changed = next.content !== state.content || next.tools !== state.tools || next.status !== state.status || next.iterationId !== state.iterationId;
+        const changed =
+            next.content !== state.content ||
+            next.tools !== state.tools ||
+            next.activity !== state.activity ||
+            next.team !== state.team ||
+            next.status !== state.status ||
+            next.iterationId !== state.iterationId;
 
         state = next;
 
@@ -163,7 +196,7 @@ function recordRun({ ctx, db, experimentId, messageId, intervalMs }: { ctx: Serv
             }
         } catch (error) {
 
-            if (!controller.signal.aborted) console.error('Chat recorder stopped', error);
+            if (!controller.signal.aborted) console.error('Chat recorder stopped', error instanceof Error ? error.name : 'unknown error');
         } finally {
 
             clearTimeout(timer);
@@ -193,10 +226,17 @@ async function send({ ctx, input, intervalMs = CHAT_WRITE_INTERVAL_MS }: { ctx: 
 
     if (!sessions) throw new NotImplementedError('Agent session creation');
 
+    if (input.model && !sessions.models.some((model) => model.id === input.model)) throw new TRPCError({ code: 'BAD_REQUEST', message: 'This AI model is not available.' });
+
+    // A run that ended with an earlier server would otherwise answer a retry as if it still went on.
+    await settle({ ctx, db, design });
+
     const known = await $$messages.findUser({ db, designId: design.id, clientMessageId: input.clientMessageId });
 
     // Refuse a new message while the design runs, before storing anything.
     if (!known && design.experimentId && sessions.isActive(design.experimentId)) throw new TRPCError({ code: 'CONFLICT', message: 'Experiment already has an active session' });
+
+    if (!known && sessions.isFull()) throw new TRPCError({ code: 'TOO_MANY_REQUESTS', message: 'The assistant is working on other designs. Try again in a few minutes.' });
 
     const user = known ?? (await $$messages.insertUser({ db, designId: design.id, clientMessageId: input.clientMessageId, content: input.message })).message;
 
@@ -232,18 +272,28 @@ async function send({ ctx, input, intervalMs = CHAT_WRITE_INTERVAL_MS }: { ctx: 
 
     const replyId = reply.id;
 
-    live.add(replyId);
+    live.set(replyId, design.id);
 
     try {
 
+        // From here on the design cannot be removed. It may have been a moment ago.
+        const { experimentId: linked } = await $$designs.get({ db, designId: design.id });
+
         const experimentId =
-            design.experimentId ??
-            (await createLinkedExperiment({ ctx, db, designId: design.id, input: briefFromPrompt(user.content) }))?.id ??
+            linked ??
+            (await createLinkedExperiment({ ctx, db, designId: design.id, input: briefFromPrompt(user.content) })) ??
             (await $$designs.get({ db, designId: design.id })).experimentId;
 
         if (!experimentId) return busy();
 
         const history = (await $$messages.list({ db, designId: design.id })).filter((message) => message.seq < user.seq);
+
+        // Servers share the database but each keeps its own experiment files. When this one has none for
+        // the design, start over from the original brief under the same ID: relinking would detach the
+        // design from its model on the server that still has it.
+        const brief = history.find((message) => message.role === 'user') ?? user;
+
+        const restarted = await $$experiment.ensure({ ...ctx.store, experimentId }, briefFromPrompt(brief.content));
 
         const modelName = await $$experiment.preview({ ...ctx.store, experimentId }).then(
             (preview) => preview.assembly.name,
@@ -256,7 +306,10 @@ async function send({ ctx, input, intervalMs = CHAT_WRITE_INTERVAL_MS }: { ctx: 
 
         try {
 
-            ({ sessionId } = await sessions.sendMessage(experimentId, composePrompt({ history, text: user.content, modelName })));
+            // Same run options the experiment-scoped client sent: live part sketches
+            // (they make the agent start writing at once), visual review and the
+            // build-and-evaluate loop. Without them the agent never builds a model.
+            ({ sessionId } = await sessions.sendMessage(experimentId, composePrompt({ history, text: user.content, modelName, restarted }), true, true, true, input.model));
         } catch (error) {
 
             recorder?.stop();
@@ -264,6 +317,9 @@ async function send({ ctx, input, intervalMs = CHAT_WRITE_INTERVAL_MS }: { ctx: 
         }
 
         const stored = await $$messages.update({ db, id: replyId, patch: { sessionId, status: 'streaming' } });
+
+        // The run is on its way; the name arrives a moment later.
+        if (design.unnamed) void ctx.assistant?.name({ ctx, designId: design.id, prompt: user.content });
 
         if (recorder) {
 
@@ -280,7 +336,13 @@ async function send({ ctx, input, intervalMs = CHAT_WRITE_INTERVAL_MS }: { ctx: 
     } catch (error) {
 
         live.delete(replyId);
-        await $$messages.update({ db, id: replyId, patch: { status: 'failed' }, onlyOpen: true }).catch(() => undefined);
+
+        // Another prompt was a moment faster. Nothing started, so nothing stays in the chat.
+        const refused = !known && error instanceof TRPCError && (error.code === 'CONFLICT' || error.code === 'TOO_MANY_REQUESTS');
+
+        await (refused ? $$messages.withdraw({ db, ids: [user.id, replyId] }) : $$messages.update({ db, id: replyId, patch: { status: 'failed' }, onlyOpen: true })).catch(
+            () => undefined,
+        );
         throw error;
     }
 }
@@ -290,7 +352,11 @@ async function history({ ctx, designId }: { ctx: ServerContext; designId: string
 
     const db = requireDb(ctx);
 
-    const design = await $$designs.get({ db, designId });
+    return (await settle({ ctx, db, design: await $$designs.get({ db, designId }) })).map($$messages.toChatMessage);
+}
+
+/** Marks runs that ended with an earlier server as failed and returns all messages. */
+async function settle({ ctx, db, design }: { ctx: ServerContext; db: Db; design: DesignRecord }): Promise<MessageDocument[]> {
 
     const live = liveReplies({ ctx });
 
@@ -301,14 +367,28 @@ async function history({ ctx, designId }: { ctx: ServerContext; designId: string
 
             const running = live.has(document.id) || Boolean(document.sessionId && design.experimentId && ctx.sessions?.isActive(design.experimentId, document.sessionId));
 
-            if (!isInterrupted({ message: document, live: running })) return $$messages.toChatMessage(document);
+            if (!isInterrupted({ message: document, live: running })) return document;
+
+            const saved =
+                Boolean(design.experimentId) &&
+                (await $$experiment.preview({ ...ctx.store, experimentId: design.experimentId! }).then(
+                    () => true,
+                    () => false,
+                ));
+
+            const reason =
+                INTERRUPTED + (saved ? ' The last saved version is still here, so you can continue from it.' : ' No version was finished yet, so send your request again.');
+
+            const team = document.team && endTeam(document.team, 'stopped');
 
             // Partial content stays; only the status changes, and only if still open.
-            const recovered = (await $$messages.update({ db, id: document.id, patch: { status: 'failed' }, onlyOpen: true })) ?? (await $$messages.get({ db, id: document.id }));
+            const recovered =
+                (await $$messages.update({ db, id: document.id, patch: { status: 'failed', reason, ...(team && { team }), finishedAt: new Date() }, onlyOpen: true })) ??
+                (await $$messages.get({ db, id: document.id }));
 
-            return $$messages.toChatMessage(recovered ?? { ...document, status: 'failed' });
+            return recovered ?? { ...document, status: 'failed' };
         }),
     );
 }
 
-export const $$chat = { send, history } as const;
+export const $$chat = { send, history, assertIdle } as const;

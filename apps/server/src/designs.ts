@@ -1,6 +1,7 @@
 import { TRPCError } from '@trpc/server';
 
-import { DesignRecordZod, type DesignRecord } from '@repo/types';
+import { $$experiment, type ExperimentStore } from '@repo/harness';
+import { DESIGN_NAME_MAX, DesignRecordZod, UNNAMED_DESIGN, type DesignRecord } from '@repo/types';
 
 import type { Collection, Db } from 'mongodb';
 
@@ -9,11 +10,15 @@ import type { Collection, Db } from 'mongodb';
 export interface DesignDocument {
     id: string;
     name: string;
+    /** Set while the name is only a placeholder. */
+    unnamed?: true;
     experimentId?: string;
     /** Last message sequence number handed out; incremented atomically. */
     messageSeq: number;
     createdAt: Date;
     updatedAt: Date;
+    /** Set while the design is removed; everything it had stays stored until it is restored. */
+    deletedAt?: Date;
 }
 
 export const DESIGNS_COLLECTION = 'app-designs';
@@ -24,6 +29,8 @@ export function requireDb({ db }: { db?: Db }): Db {
 
     return db;
 }
+
+const PRESENT = { deletedAt: { $exists: false } };
 
 const indexed = new WeakMap<Db, Promise<Collection<DesignDocument>>>();
 
@@ -58,17 +65,24 @@ function toRecord(document: DesignDocument): DesignRecord {
     return DesignRecordZod.parse({
         id: document.id,
         name: document.name,
+        ...(document.unnamed ? { unnamed: true } : {}),
         ...(document.experimentId ? { experimentId: document.experimentId } : {}),
         createdAt: document.createdAt.toISOString(),
         updatedAt: document.updatedAt.toISOString(),
     });
 }
 
-async function create({ db, name }: { db: Db; name: string }): Promise<DesignRecord> {
+async function create({ db, name }: { db: Db; name?: string }): Promise<DesignRecord> {
 
     const now = new Date();
 
-    const document: DesignDocument = { id: crypto.randomUUID(), name, messageSeq: 0, createdAt: now, updatedAt: now };
+    const document: DesignDocument = {
+        id: crypto.randomUUID(),
+        ...(name ? { name } : { name: UNNAMED_DESIGN, unnamed: true }),
+        messageSeq: 0,
+        createdAt: now,
+        updatedAt: now,
+    };
 
     await (await collection({ db })).insertOne({ ...document });
 
@@ -78,16 +92,77 @@ async function create({ db, name }: { db: Db; name: string }): Promise<DesignRec
 /** All designs, most recently updated first. */
 async function list({ db }: { db: Db }): Promise<DesignRecord[]> {
 
-    const documents = await (await collection({ db })).find({}).sort({ updatedAt: -1, id: 1 }).toArray();
+    const documents = await (await collection({ db })).find(PRESENT).sort({ updatedAt: -1, id: 1 }).toArray();
 
     return documents.map(toRecord);
 }
 
 async function get({ db, designId }: { db: Db; designId: string }): Promise<DesignRecord> {
 
-    const document = await (await collection({ db })).findOne({ id: designId });
+    const document = await (await collection({ db })).findOne({ id: designId, ...PRESENT });
 
     return document ? toRecord(document) : notFound();
+}
+
+/** Gives a design the name a person chose. Its place in the list stays: only work on the design moves it up. */
+async function rename({ db, designId, name }: { db: Db; designId: string; name: string }): Promise<DesignRecord> {
+
+    const document = await (await collection({ db })).findOneAndUpdate({ id: designId, ...PRESENT }, { $set: { name }, $unset: { unnamed: '' } }, { returnDocument: 'after' });
+
+    return document ? toRecord(document) : notFound();
+}
+
+/**
+ * Takes a design away together with its chat and its experiment files. Nothing is erased, so
+ * `restore` brings all of it back. `assertIdle` throws while the design runs. It is asked again
+ * once the design is marked: a prompt registers its run before it looks for the mark, so when
+ * both come at the same moment at least one of them is refused.
+ */
+async function remove({ db, store, designId, assertIdle }: { db: Db; store: ExperimentStore; designId: string; assertIdle: (design: DesignRecord) => void }) {
+
+    assertIdle(await get({ db, designId }));
+
+    const designs = await collection({ db });
+
+    const document = await designs.findOneAndUpdate({ id: designId, ...PRESENT }, { $set: { deletedAt: new Date() } }, { returnDocument: 'after' });
+
+    if (!document) return notFound();
+
+    try {
+
+        assertIdle(toRecord(document));
+
+        if (document.experimentId) await $$experiment.remove({ ...store, experimentId: document.experimentId });
+    } catch (error) {
+
+        await designs.updateOne({ id: designId }, { $unset: { deletedAt: '' } });
+        throw error;
+    }
+}
+
+/** Brings back a removed design with its chat and its experiment files. */
+async function restore({ db, store, designId }: { db: Db; store: ExperimentStore; designId: string }): Promise<DesignRecord> {
+
+    const designs = await collection({ db });
+
+    const removed = await designs.findOne({ id: designId, deletedAt: { $exists: true } });
+
+    if (!removed) return notFound();
+
+    // Files first: when they cannot be moved the design stays removed and this can be tried again.
+    if (removed.experimentId) await $$experiment.restore({ ...store, experimentId: removed.experimentId });
+
+    const document = await designs.findOneAndUpdate({ id: designId }, { $unset: { deletedAt: '' } }, { returnDocument: 'after' });
+
+    return document ? toRecord(document) : notFound();
+}
+
+/** Names a design that has no name yet; a name the user chose is never replaced. */
+async function nameUnnamed({ db, designId, name }: { db: Db; designId: string; name: string }) {
+
+    await (
+        await collection({ db })
+    ).updateOne({ id: designId, unnamed: true }, { $set: { name: name.slice(0, DESIGN_NAME_MAX).trim().toWellFormed(), updatedAt: new Date() }, $unset: { unnamed: '' } });
 }
 
 /** Links an experiment ID only when the design has none yet; false when another link won. */
@@ -107,9 +182,17 @@ async function releaseExperiment({ db, designId, experimentId }: { db: Db; desig
 /** Hands out the next message sequence number for a design and marks it updated. */
 async function nextSeq({ db, designId }: { db: Db; designId: string }): Promise<number> {
 
-    const document = await (await collection({ db })).findOneAndUpdate({ id: designId }, { $inc: { messageSeq: 1 }, $set: { updatedAt: new Date() } }, { returnDocument: 'after' });
+    const document = await (
+        await collection({ db })
+    ).findOneAndUpdate({ id: designId, ...PRESENT }, { $inc: { messageSeq: 1 }, $set: { updatedAt: new Date() } }, { returnDocument: 'after' });
 
     return document ? document.messageSeq : notFound();
 }
 
-export const $$designs = { create, list, get, reserveExperiment, releaseExperiment, nextSeq } as const;
+/** Marks the design behind an experiment updated: its run ended or a person changed its model. */
+async function touch({ db, experimentId }: { db: Db; experimentId: string }) {
+
+    await (await collection({ db })).updateOne({ experimentId }, { $set: { updatedAt: new Date() } });
+}
+
+export const $$designs = { create, list, get, rename, remove, restore, nameUnnamed, reserveExperiment, releaseExperiment, nextSeq, touch } as const;

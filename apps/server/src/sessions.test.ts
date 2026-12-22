@@ -1,16 +1,27 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { expect, test } from 'bun:test';
 
-import { $$grok } from '@repo/agent';
-import { $$experiment } from '@repo/harness';
-import type { ExperimentEvent, MeshData, TestPlan } from '@repo/types';
+import { $$grok, type AgentProvider, type HostTool, type RunOptions } from '@repo/agent';
+import { $$experiment, type DesignSandbox } from '@repo/harness';
+import {
+    recordActivity,
+    recordTeam,
+    type ActivityEntry,
+    type AgentEvent,
+    type AgentRequest,
+    type ExperimentEvent,
+    type MeshData,
+    type TeamMember,
+    type TestPlan,
+} from '@repo/types';
 
 import { createAgentProvider } from './agent-provider.ts';
 import { $$designs } from './designs.ts';
 import { appRouter, createContext } from './index.ts';
+import { createSessions } from './sessions.ts';
 import { createFakeDb } from './test-db.ts';
 
 const reference = new URL('../../../examples/wheel/', import.meta.url);
@@ -136,6 +147,93 @@ exec sleep 10`);
     }
 });
 
+test('enhance rewrites a draft without touching any experiment', async () => {
+
+    const root = await mkdtemp(join(tmpdir(), 'enhance-'));
+
+    const executable = join(root, 'fake-grok');
+
+    await writeFile(executable, `#!/bin/sh\necho '{"type":"text","data":"Design a 300 mm aluminium wheel."}'\necho '{"type":"end","stopReason":"end_turn"}'`, { mode: 0o700 });
+
+    const provider = $$grok.create({ executable, apiKey: 'fixture' });
+
+    const sessions = createSessions(createContext(root, provider).store, provider);
+
+    try {
+
+        expect(await sessions.enhance('make a wheel')).toBe('Design a 300 mm aluminium wheel.');
+        expect(sessions.isFull()).toBe(false);
+    } finally {
+
+        await rm(root, { force: true, recursive: true });
+    }
+});
+
+test('enhance runs on the quick model, whatever designs run on', async () => {
+
+    const root = await mkdtemp(join(tmpdir(), 'enhance-model-'));
+
+    const models: (string | undefined)[] = [];
+
+    const provider: AgentProvider = {
+        quickModel: 'quick',
+        async *run({ sessionId, experimentId, model }) {
+
+            models.push(model);
+            yield { type: 'agent.message', sessionId, experimentId, eventId: crypto.randomUUID(), timestamp: new Date().toISOString(), message: 'Better prompt' };
+        },
+        cancel: async () => {},
+    };
+
+    try {
+
+        expect(await createSessions(createContext(root, provider).store, provider).enhance('wheel')).toBe('Better prompt');
+        expect(models).toEqual(['quick']);
+    } finally {
+
+        await rm(root, { force: true, recursive: true });
+    }
+});
+
+test('a full assistant refuses new sessions until one ends', async () => {
+
+    const root = await mkdtemp(join(tmpdir(), 'session-cap-'));
+
+    const executable = join(root, 'fake-grok');
+
+    await writeFile(executable, '#!/bin/sh\nexec sleep 10', { mode: 0o700 });
+
+    const provider = $$grok.create({ executable, apiKey: 'fixture' });
+
+    const ctx = createContext(root, provider);
+
+    const sessions = createSessions(ctx.store, provider, undefined, 1);
+
+    try {
+
+        for (const experimentId of ['first', 'second'])
+            await $$experiment.create(
+                { ...ctx.store, experimentId },
+                {
+                    task: { requirements: 'Lift a load' },
+                    environment: { gravity: { x: 0, y: -9.81, z: 0 }, objects: [] },
+                    objectives: [{ id: 'lift', metric: 'height', operator: 'atLeast', target: 1, unit: 'm' }],
+                },
+            );
+
+        const { sessionId } = await sessions.sendMessage('first', 'Design a lever');
+
+        expect(sessions.isFull()).toBe(true);
+        await expect(sessions.sendMessage('second', 'Design a lever')).rejects.toMatchObject({ code: 'TOO_MANY_REQUESTS' });
+        await sessions.cancel('first', sessionId);
+        await Bun.sleep(50);
+        expect(sessions.isFull()).toBe(false);
+    } finally {
+
+        await rm(root, { force: true, recursive: true });
+    }
+});
+
 for (const [name, script] of Object.entries({
     malformed: 'echo private',
     invalidAssembly: `echo invalid > assembly.json; echo '{"type":"end","stopReason":"end_turn"}'`,
@@ -255,7 +353,30 @@ echo '{"type":"end","stopReason":"end_turn"}'`,
     }
 });
 
-for (const outcome of ['revised', 'unavailable', 'invalid', 'cancelled'] as const) {
+/** Stands in for the CAD compiler: every part becomes one triangle. */
+const fakeCompile: DesignSandbox['compile'] = async (source) => {
+
+    const mesh: MeshData = {
+        vertices: [
+            { x: 0, y: 0, z: 0 },
+            { x: 1, y: 0, z: 0 },
+            { x: 0, y: 1, z: 0 },
+        ],
+        triangles: [[0, 1, 2]],
+    };
+
+    const parts = source.assembly.parts;
+
+    return {
+        assembly: { name: source.assembly.name, groups: [{ name: 'Parts', components: parts.map((part) => ({ id: part.id, name: part.name, material: part.material.name })) }] },
+        joints: [],
+        parts: parts.map((part) => ({ ...part, mesh, colliders: [{ type: 'mesh', mesh }] })),
+    };
+};
+
+const PNG = '89504e470d0a1a0a';
+
+for (const outcome of ['revised', 'invalid', 'cancelled'] as const) {
 
     test('visual review is scoped to the saved revision: ' + outcome, async () => {
 
@@ -267,7 +388,9 @@ for (const outcome of ['revised', 'unavailable', 'invalid', 'cancelled'] as cons
 
         const done = Promise.withResolvers<ExperimentEvent>();
 
-        const request = Promise.withResolvers<{ requestId: string; sessionId: string; revision: number }>();
+        const reviewing = Promise.withResolvers<string>();
+
+        const stopped = Promise.withResolvers<void>();
 
         const views: Buffer[] = [];
 
@@ -279,42 +402,26 @@ for (const outcome of ['revised', 'unavailable', 'invalid', 'cancelled'] as cons
                     if (input.visualReview) {
 
                         views.push(await readFile(join(input.workspace, 'preview.png')));
+                        reviewing.resolve(input.sessionId);
 
                         if (outcome === 'invalid') throw new Error('Review failed');
+
+                        if (outcome === 'cancelled') await stopped.promise;
                     }
 
                     await writeFile(join(input.workspace, 'design.ts'), design + (input.visualReview ? '\n// revised' : ''));
                     await writeFile(join(input.workspace, 'assembly.json'), assembly);
                     yield { type: 'agent.started', eventId: crypto.randomUUID(), sessionId: input.sessionId, timestamp: new Date().toISOString(), experimentId };
                 },
-                async cancel() {},
-            },
-            {
-                async compile(source) {
+                async cancel() {
 
-                    const part = source.assembly.parts[0];
-
-                    const mesh: MeshData = {
-                        vertices: [
-                            { x: 0, y: 0, z: 0 },
-                            { x: 1, y: 0, z: 0 },
-                            { x: 0, y: 1, z: 0 },
-                        ],
-                        triangles: [[0, 1, 2]],
-                    };
-
-                    return {
-                        assembly: { name: source.assembly.name, groups: [{ name: 'Parts', components: [{ id: part.id, name: part.name, material: part.material.name }] }] },
-                        joints: [],
-                        parts: [{ ...part, mesh, colliders: [{ type: 'mesh', mesh }] }],
-                    };
+                    stopped.resolve();
                 },
             },
+            { compile: fakeCompile },
         );
 
         ctx.store.emit = (event) => {
-
-            if (event.type === 'agent.preview' && event.requestId) request.resolve({ requestId: event.requestId, sessionId: event.sessionId, revision: event.revision });
 
             if (['agent.completed', 'agent.failed', 'agent.cancelled'].includes(event.type)) done.resolve(event);
         };
@@ -327,38 +434,418 @@ for (const outcome of ['revised', 'unavailable', 'invalid', 'cancelled'] as cons
 
             const { sessionId } = await ctx.sessions!.sendMessage(experimentId, 'Build an axle', true);
 
-            const capture = await request.promise;
+            expect(await reviewing.promise).toBe(sessionId);
 
-            expect(capture.sessionId).toBe(sessionId);
-            expect((await $$experiment.readSource(target)).design).toBe(design);
+            if (outcome === 'cancelled') {
 
-            const submit = caller.viewport.submitScreenshot;
+                expect((await $$experiment.readSource(target)).design).toBe(design);
+                await caller.agent.cancel({ experimentId, sessionId });
+            }
 
-            const input = { experimentId, ...capture, png: null };
+            const last = await done.promise;
 
-            await expect(submit({ ...input, revision: capture.revision + 1 })).rejects.toMatchObject({ code: 'CONFLICT' });
-            await expect(submit({ ...input, sessionId: 'wrong' })).rejects.toMatchObject({ code: 'CONFLICT' });
-            await expect(submit({ ...input, png: 'bm90YW5pbWFnZQ==' })).rejects.toMatchObject({ code: 'BAD_REQUEST' });
-
-            // A 1024 × 512 monochrome PNG.
-            const bytes = Buffer.from(
-                'iVBORw0KGgoAAAANSUhEUgAABAAAAAIAAQAAAAA0tiMUAAAAVklEQVR4nO3BAQEAAACCIP+vbkhAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAO8GAg8AAQRJ74kAAAAASUVORK5CYII=',
-                'base64',
-            );
-
-            if (outcome === 'cancelled') await caller.agent.cancel({ experimentId, sessionId });
-            else await submit({ ...input, png: outcome === 'unavailable' ? null : bytes.toString('base64') });
-            expect((await done.promise).type).toBe(outcome === 'cancelled' ? 'agent.cancelled' : 'agent.completed');
-            await expect(submit(input)).rejects.toMatchObject({ code: 'CONFLICT' });
-            expect(views).toEqual(outcome === 'revised' || outcome === 'invalid' ? [bytes] : []);
+            expect(last.type).toBe(outcome === 'cancelled' ? 'agent.cancelled' : 'agent.completed');
+            // The first version was saved before the review began, so the page has something to load.
+            expect('preview' in last && last.preview).toBe(true);
+            expect(views.map((view) => view.subarray(0, 8).toString('hex'))).toEqual([PNG]);
             expect((await $$experiment.readSource(target)).design).toBe(design + (outcome === 'revised' ? '\n// revised' : ''));
             await expect(readFile(join(root, experimentId, 'workspace/preview.png'))).rejects.toMatchObject({ code: 'ENOENT' });
+            await expect(readFile(join(root, experimentId, 'draft.json'))).rejects.toMatchObject({ code: 'ENOENT' });
         } finally {
 
             await rm(root, { recursive: true, force: true });
         }
     });
 }
+
+/** One run of a provider with host tools against the fake compiler, ending however the script ends. */
+async function toolRun(
+    act: (input: AgentRequest, tools: readonly HostTool[], options: { stopped: Promise<void> } & RunOptions) => AsyncGenerator<Partial<AgentEvent> & { type: string }>,
+    limits = { idleMs: 60_000, wrapUpMs: 60_000, totalMs: 120_000 },
+    before?: (target: { root: string; experimentId: string }) => Promise<void>,
+) {
+
+    const root = await mkdtemp(join(tmpdir(), 'tool-run-'));
+
+    const target = { root, experimentId: 'draft' };
+
+    const events: ExperimentEvent[] = [];
+
+    const done = Promise.withResolvers<ExperimentEvent>();
+
+    const stops = new Map<string, () => void>();
+
+    const provider: AgentProvider = {
+        hostTools: true,
+        async *run(input, tools = [], options = {}) {
+
+            const stopped = Promise.withResolvers<void>();
+
+            stops.set(input.sessionId, stopped.resolve);
+
+            for await (const event of act(input, tools, { ...options, stopped: stopped.promise }))
+                yield {
+                    eventId: crypto.randomUUID(),
+                    sessionId: input.sessionId,
+                    experimentId: input.experimentId,
+                    timestamp: new Date().toISOString(),
+                    ...event,
+                } as AgentEvent;
+        },
+        async cancel(sessionId) {
+
+            stops.get(sessionId)?.();
+        },
+    };
+
+    const store = {
+        root,
+        emit: (event: ExperimentEvent) => {
+
+            events.push(event);
+
+            if (['agent.completed', 'agent.failed', 'agent.cancelled'].includes(event.type)) done.resolve(event);
+        },
+    };
+
+    await $$experiment.create(target, { task: { requirements: 'Build an axle' }, environment: { gravity: { x: 0, y: -9.81, z: 0 }, objects: [] }, objectives: [] });
+    await before?.(target);
+
+    const sessions = createSessions(store, provider, { compile: fakeCompile }, 3, limits);
+
+    const { sessionId } = await sessions.sendMessage('draft', 'Build an axle');
+
+    return { target, events, sessionId, sessions, last: done.promise, cleanup: () => rm(root, { recursive: true, force: true }) };
+}
+
+const call = async (tools: readonly HostTool[], name: string, input: unknown) => tools.find((tool) => tool.name === name)!.run(input, new AbortController().signal);
+
+const firstVersion = {
+    summary: 'Build the axle and wheel',
+    edits: [
+        { file: 'design.ts', old_text: '', new_text: design },
+        { file: 'assembly.json', old_text: '', new_text: assembly },
+    ],
+};
+
+test('a run that goes silent keeps the version the user saw last', async () => {
+
+    const run = await toolRun(
+        async function* (_input, tools, { stopped }) {
+
+            const built = await call(tools, 'apply_edits', firstVersion);
+
+            expect(built.isError).toBeUndefined();
+            yield { type: 'agent.progress', message: 'Thinking about the spokes', kind: 'thought' };
+            await stopped;
+        },
+        { idleMs: 300, wrapUpMs: 60_000, totalMs: 60_000 },
+    );
+
+    try {
+
+        const last = await run.last;
+
+        expect(last).toMatchObject({ type: 'agent.failed', preview: true });
+        expect('reason' in last && last.reason).toMatch(/timed out: the AI model stopped answering.*latest version that builds is saved/);
+        expect((await $$experiment.preview(run.target)).parts.map((part) => part.id).sort()).toEqual(['axle', 'wheel']);
+        expect((await $$experiment.readSource(run.target)).design).toBe(design);
+        expect(run.sessions.isActive('draft')).toBe(false);
+    } finally {
+
+        await run.cleanup();
+    }
+});
+
+test('a busy run outlasts the silence limit and is asked to finish before the total limit', async () => {
+
+    const notes: (string | undefined)[] = [];
+
+    const run = await toolRun(
+        async function* (_input, tools, { inbox }) {
+
+            await call(tools, 'apply_edits', firstVersion);
+
+            for (let i = 0; i < 8; i++) {
+
+                await Bun.sleep(60);
+                notes.push(inbox?.());
+                yield { type: 'agent.progress', message: 'Step ' + i, kind: 'thought' };
+            }
+        },
+        { idleMs: 200, wrapUpMs: 250, totalMs: 60_000 },
+    );
+
+    try {
+
+        expect(await run.last).toMatchObject({ type: 'agent.completed', preview: true });
+        expect(notes.filter(Boolean)).toHaveLength(1);
+        expect(notes.find(Boolean)).toContain('Start nothing new');
+    } finally {
+
+        await run.cleanup();
+    }
+});
+
+test('stopping a run keeps its latest version, but never one with fewer parts than the saved design', async () => {
+
+    const working = Promise.withResolvers<void>();
+
+    const script = (source: typeof firstVersion) =>
+        async function* (_input: AgentRequest, tools: readonly HostTool[], { stopped }: { stopped: Promise<void> }) {
+
+            expect((await call(tools, 'apply_edits', source)).isError).toBeUndefined();
+            working.resolve();
+            await stopped;
+            yield { type: 'agent.progress' as const, message: 'Stopping', kind: 'status' as const };
+        };
+
+    const first = await toolRun(script(firstVersion));
+
+    try {
+
+        await working.promise;
+        await first.sessions.cancel('draft', first.sessionId);
+        expect(await first.last).toMatchObject({ type: 'agent.cancelled', preview: true });
+        expect((await $$experiment.preview(first.target)).parts).toHaveLength(2);
+    } finally {
+
+        await first.cleanup();
+    }
+
+    const source = JSON.parse(assembly);
+
+    const second = await toolRun(
+        async function* (_input, tools, { stopped }) {
+
+            // Dropping the axle builds, so the user sees it, but the run never finished.
+            const result = await call(tools, 'apply_edits', {
+                summary: 'Start over',
+                remove: ['axle'],
+                edits: [{ file: 'design.ts', old_text: 'return { axle, wheel }', new_text: 'return { wheel }' }],
+            });
+
+            expect(result.isError).toBeUndefined();
+            expect(JSON.parse(result.text).parts).toHaveLength(1);
+            setTimeout(() => void second.sessions.cancel('draft', second.sessionId), 20);
+            await stopped;
+            yield { type: 'agent.progress', message: 'Stopping', kind: 'status' };
+        },
+        undefined,
+        async (target) => {
+
+            await $$experiment.saveDraft(target, { design, assembly: source }, await fakeCompile({ design, assembly: source }));
+            expect(await $$experiment.keepDraft(target)).toBe(true);
+        },
+    );
+
+    try {
+
+        const last = await second.last;
+
+        expect(last.type).toBe('agent.cancelled');
+        expect('preview' in last).toBe(false);
+        expect((await $$experiment.preview(second.target)).parts).toHaveLength(2);
+    } finally {
+
+        await second.cleanup();
+    }
+});
+
+test('a run stopped after an undo keeps the version it went back to', async () => {
+
+    const run = await toolRun(
+        async function* (_input, tools, { stopped }) {
+
+            const rename = (from: string, to: string) => call(tools, 'apply_edits', { summary: 'Rename', edits: [{ file: 'assembly.json', old_text: from, new_text: to }] });
+
+            const name = '"name": ' + JSON.stringify(JSON.parse(assembly).name);
+
+            await call(tools, 'apply_edits', firstVersion);
+            expect((await rename(name, '"name": "Worse"')).isError).toBeUndefined();
+            expect((await rename('"name": "Worse"', name)).isError).toBeUndefined();
+            yield { type: 'agent.progress', message: 'Thinking', kind: 'thought' };
+            await stopped;
+        },
+        { idleMs: 200, wrapUpMs: 60_000, totalMs: 60_000 },
+    );
+
+    try {
+
+        expect(await run.last).toMatchObject({ type: 'agent.failed', preview: true });
+        expect((await $$experiment.readSource(run.target)).assembly.name).toBe(JSON.parse(assembly).name);
+    } finally {
+
+        await run.cleanup();
+    }
+});
+
+test('a team builds in the shared files, talks and leaves one design and its own record', async () => {
+
+    const run = await toolRun(async function* (input, tools, { inbox, standby }) {
+
+        const signal = new AbortController().signal;
+
+        if (input.role === 'specialist') {
+
+            // The reviewer looks and asks, but only the owner of a part changes it.
+            if (input.message === 'Check it') {
+
+                expect(tools.some((tool) => tool.name === 'apply_edits')).toBe(false);
+                await call(tools, 'send_message', { to: 'Wheel', text: 'Rename the wheel to Rim.' });
+                yield { type: 'agent.message', message: 'Asked Wheel for a name.' };
+                expect(await standby!(signal)).toBeUndefined();
+
+                return;
+            }
+
+            expect(tools.some((tool) => ['show_parts', 'set_environment', 'delegate', 'wait_for_team'].includes(tool.name))).toBe(false);
+
+            let wish = inbox!() ?? (await standby!(signal));
+
+            while (wish) {
+
+                const { parts } = JSON.parse(assembly);
+
+                const wheel = parts.find((part: { id: string }) => part.id === 'wheel');
+
+                expect(wish).toContain('Rename the wheel to Rim.');
+                expect((await call(tools, 'apply_edits', { summary: 'Rename the wheel', parts: [{ ...wheel, name: 'Rim' }] })).isError).toBeUndefined();
+                yield { type: 'agent.message', message: 'It is called Rim now.' };
+                wish = await standby!(signal);
+            }
+
+            return;
+        }
+
+        await call(tools, 'apply_edits', firstVersion);
+
+        const started = await call(tools, 'delegate', {
+            tasks: [
+                { name: 'Wheel', role: 'modeler', title: 'Refine the wheel', goal: 'Wait for wishes', parts: ['wheel'] },
+                { name: 'Review', role: 'reviewer', title: 'Check the design', goal: 'Check it' },
+            ],
+        });
+
+        expect(started.text).toContain('Wheel, Review started');
+        yield { type: 'agent.progress', message: 'Handing out the work', kind: 'thought' };
+
+        let news = '';
+
+        for (let more = await standby!(signal); more; more = await standby!(signal)) news += more;
+
+        expect(news).toContain('Review is done. Report: Asked Wheel for a name.');
+        expect(news).toContain('Report: It is called Rim now.');
+        expect(news).toContain('Wheel: Rename the wheel (parts: wheel)');
+        yield { type: 'agent.message', message: 'Both are done.' };
+    });
+
+    try {
+
+        expect(await run.last).toMatchObject({ type: 'agent.completed', preview: true });
+        expect((await $$experiment.preview(run.target)).parts.find((part) => part.id === 'wheel')?.name).toBe('Rim');
+
+        const team = run.events.reduce<readonly TeamMember[]>(recordTeam, []);
+
+        expect(team.map(({ name, role, status }) => [name, role, status])).toEqual([
+            ['Lead', 'lead', 'done'],
+            ['Wheel', 'modeler', 'done'],
+            ['Review', 'reviewer', 'done'],
+        ]);
+
+        const log = run.events.reduce<readonly ActivityEntry[]>(recordActivity, []);
+
+        expect(log.filter((entry) => entry.kind === 'note')).toMatchObject([{ actor: 'Review', to: 'Wheel', text: 'Rename the wheel to Rim.' }]);
+        // What specialists say to the lead is not a reply to the user.
+        expect(run.events.filter((event) => event.type === 'agent.message').map((event) => event.message)).toEqual(['Both are done.']);
+        expect(run.events.every((event) => !('sessionId' in event) || event.sessionId === run.sessionId)).toBe(true);
+    } finally {
+
+        await run.cleanup();
+    }
+});
+
+test('near the time limit everyone is told to finish and nobody new starts', async () => {
+
+    const heard: string[] = [];
+
+    const run = await toolRun(
+        async function* (input, tools, { inbox, standby }) {
+
+            if (input.role === 'specialist') {
+
+                while (!heard.length) {
+
+                    await Bun.sleep(10);
+
+                    const news = inbox!();
+
+                    if (news) heard.push(news);
+                }
+
+                yield { type: 'agent.message', message: 'Stopped early.' };
+                await standby!(new AbortController().signal);
+
+                return;
+            }
+
+            const tasks = (name: string) => ({ tasks: [{ name, role: 'modeler', title: 'Build', goal: 'Build' }] });
+
+            await call(tools, 'apply_edits', firstVersion);
+            await call(tools, 'delegate', tasks('Wheel'));
+            await Bun.sleep(80);
+            expect(inbox!()).toContain('Start nothing new');
+            expect((await call(tools, 'delegate', tasks('Late'))).text).toContain('ends soon');
+            yield { type: 'agent.progress', message: 'Finishing', kind: 'thought' };
+            expect(await standby!(new AbortController().signal)).toContain('Stopped early.');
+        },
+        { idleMs: 60_000, wrapUpMs: 50, totalMs: 60_000 },
+    );
+
+    try {
+
+        expect(await run.last).toMatchObject({ type: 'agent.completed' });
+        expect(heard[0]).toContain('The run ends soon');
+    } finally {
+
+        await run.cleanup();
+    }
+});
+
+test('drafts of a stopped server are kept when the next one starts', async () => {
+
+    const root = await mkdtemp(join(tmpdir(), 'recover-'));
+
+    const input = { task: { requirements: 'Build an axle' }, environment: { gravity: { x: 0, y: -9.81, z: 0 }, objects: [] }, objectives: [] as [] };
+
+    const source = { design, assembly: JSON.parse(assembly) };
+
+    try {
+
+        for (const experimentId of ['built', 'broken', 'idle']) await $$experiment.create({ root, experimentId }, input);
+
+        await $$experiment.saveDraft({ root, experimentId: 'built' }, source, await fakeCompile(source));
+        await writeFile(join(root, 'broken/draft.json'), '{');
+
+        expect(await $$experiment.recoverDrafts({ root })).toEqual(['built']);
+        expect((await $$experiment.preview({ root, experimentId: 'built' })).parts).toHaveLength(2);
+        expect(await $$experiment.recoverDrafts({ root })).toEqual([]);
+        expect(await $$experiment.recoverDrafts({ root: join(root, 'missing') })).toEqual([]);
+
+        // A server that stops again while it is keeping the draft must not lose it.
+        await $$experiment.saveDraft({ root, experimentId: 'idle' }, source, await fakeCompile(source));
+        await mkdir(join(root, 'idle/.keep-stopped'));
+        await rename(join(root, 'idle/draft.json'), join(root, 'idle/.keep-stopped/draft.json'));
+        await mkdir(join(root, 'idle/.keep-empty'));
+
+        expect(await $$experiment.recoverDrafts({ root })).toEqual(['idle']);
+        expect((await $$experiment.preview({ root, experimentId: 'idle' })).parts).toHaveLength(2);
+        expect((await readdir(join(root, 'idle'))).filter((name) => name.startsWith('.') || name === 'draft.json')).toEqual([]);
+    } finally {
+
+        await rm(root, { recursive: true, force: true });
+    }
+});
 
 test('independent planning freezes dimensions, feeds a failed replay to the designer and reviews the passing revision', async () => {
 
@@ -378,8 +865,6 @@ test('independent planning freezes dimensions, feeds a failed replay to the desi
 
     const plan: TestPlan = { seconds: 1, axis: 'x', part: 'axle', driver: null, checks: [{ metric: 'width', operator: 'atLeast', target: 100 }], unsupported: [] };
 
-    const png = Buffer.from('fixture');
-
     const ctx = createContext(
         root,
         {
@@ -398,7 +883,7 @@ test('independent planning freezes dimensions, feeds a failed replay to the desi
 
                 if (input.previousIterations.length) {
 
-                    expect(await readFile(join(input.workspace, 'preview.png'))).toEqual(png);
+                    expect((await readFile(join(input.workspace, 'preview.png'))).subarray(0, 8).toString('hex')).toBe(PNG);
                     expect(input.previousIterations.at(-1)?.evaluation.passed).toBe(input.role === 'observer');
                 }
 
@@ -459,12 +944,6 @@ test('independent planning freezes dimensions, feeds a failed replay to the desi
             times.push(event.time);
             streams.set(event.revision, times);
             expect(event.transforms.axle).toBeDefined();
-        }
-
-        if (event.type === 'agent.preview' && event.requestId) {
-
-            expect(ctx.sessions?.preview(experimentId, event.sessionId, event.revision)?.samples).toHaveLength(8);
-            ctx.sessions?.submitScreenshot({ ...event, requestId: event.requestId }, png);
         }
 
         if (event.type === 'agent.completed' || event.type === 'agent.failed') done.resolve(event);

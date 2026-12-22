@@ -37,6 +37,15 @@ test('health, input rejection, storage and unavailable sessions', async () => {
 
     expect((await send(app, design.id)).status).toBe(501);
 });
+test('one request cannot carry a batch of calls', async () => {
+
+    const app = createApp({ ...createContext(tmpdir()), db: createFakeDb().db });
+
+    const read = (path: string) => app.request('/trpc/' + path);
+
+    expect((await read('design.list')).status).toBe(200);
+    expect((await read('design.list,design.list?batch=1&input=%7B%7D')).status).toBe(400);
+});
 test('tRPC SSE delivers only events for the subscribed experiment', async () => {
 
     const context = createContext(tmpdir());

@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import type { AgentProvider } from '@repo/agent';
 import type { AgentEvent, AgentRequest, ChatMessage, ExperimentEvent } from '@repo/types';
 
+import { CHAT_WRITE_INTERVAL_MS } from './chat.ts';
 import { $$designs } from './designs.ts';
 import { appRouter, createContext } from './index.ts';
 import { $$messages } from './messages.ts';
@@ -103,6 +104,25 @@ for (const backend of testBackends()) {
             }
 
             throw new Error('Run did not finish');
+        }
+
+        // The stored reply ends a moment before the run lets go of the design.
+        async function idle(caller: ReturnType<typeof setup>['caller'], designId: string) {
+
+            const { name } = await caller.design.get({ designId });
+
+            for (let attempt = 0; attempt < 200; attempt++) {
+
+                const free = await caller.design.rename({ designId, name }).then(
+                    () => true,
+                    () => false,
+                );
+
+                if (free) return;
+                await Bun.sleep(10);
+            }
+
+            throw new Error('Design stayed busy');
         }
 
         test('stores the user message, creates and links the experiment, and records the reply from server events', async () => {
@@ -213,6 +233,49 @@ for (const backend of testBackends()) {
             await settled(caller, design.id);
         });
 
+        test('of two prompts at the same moment the refused one leaves nothing behind', async () => {
+
+            const { caller } = setup('hang');
+
+            const design = await caller.design.create({ name: 'Lever' });
+
+            const results = await Promise.allSettled(
+                ['one', 'two'].map((message) => caller.agent.sendMessage({ designId: design.id, clientMessageId: 'client-' + message, message })),
+            );
+
+            const [started] = results.flatMap((result) => (result.status === 'fulfilled' ? [result.value] : []));
+
+            const [refused] = results.flatMap((result) => (result.status === 'rejected' ? [result.reason] : []));
+
+            expect(refused).toMatchObject({ code: 'CONFLICT' });
+            expect((await caller.chat.history({ designId: design.id })).map((message) => message.id)).toEqual([started!.userMessage.id, started!.assistantMessage.id]);
+
+            await caller.agent.cancel({ experimentId: started!.experimentId, sessionId: started!.sessionId });
+            await settled(caller, design.id);
+        });
+
+        test('a retry after a restart forgets why the first attempt failed', async () => {
+
+            const { caller } = setup();
+
+            const design = await caller.design.create({ name: 'Lever' });
+
+            const input = { designId: design.id, clientMessageId: 'client-1', message: 'Design a lever' };
+
+            // The server stopped between storing the request and starting its run.
+            const { message } = await $$messages.insertUser({ db: database.db, designId: design.id, clientMessageId: input.clientMessageId, content: input.message });
+
+            await $$messages.insertReply({ db: database.db, designId: design.id, replyToId: message.id });
+            expect((await caller.chat.history({ designId: design.id })).at(-1)).toMatchObject({ status: 'failed', reason: expect.stringContaining('restarted') });
+
+            await caller.agent.sendMessage(input);
+
+            const reply = (await settled(caller, design.id)).at(-1);
+
+            expect(reply).toMatchObject({ status: 'complete' });
+            expect(reply?.reason).toBeUndefined();
+        });
+
         test('cancel keeps partial text and a replayed stream does not duplicate it', async () => {
 
             const { caller, ctx } = setup('hang');
@@ -241,7 +304,7 @@ for (const backend of testBackends()) {
             watcher.abort();
             ctx.store.emit?.(message);
             ctx.store.emit?.(message);
-            await Bun.sleep(300);
+            await Bun.sleep(CHAT_WRITE_INTERVAL_MS + 100);
             expect((await caller.chat.history({ designId: design.id })).at(-1)).toMatchObject({ content: 'partial', status: 'streaming' });
 
             await caller.agent.cancel({ experimentId: result.experimentId, sessionId: result.sessionId });
@@ -266,8 +329,9 @@ for (const backend of testBackends()) {
 
             const design = await caller.design.create({ name: 'Lever' });
 
-            // The design points at an experiment whose directory does not exist.
-            await $$designs.reserveExperiment({ db: database.db, designId: design.id, experimentId: 'gone' });
+            // The design points at a damaged experiment: its directory exists without its files.
+            await $$designs.reserveExperiment({ db: database.db, designId: design.id, experimentId: 'damaged' });
+            await mkdir(join(root, 'damaged'));
 
             const input = { designId: design.id, clientMessageId: 'client-1', message: 'Design a lever' };
 
@@ -279,6 +343,48 @@ for (const backend of testBackends()) {
             await expect(caller.agent.sendMessage(input)).rejects.toMatchObject({ code: 'NOT_FOUND' });
             expect(await caller.chat.history({ designId: design.id })).toHaveLength(2);
             expect(state.requests).toHaveLength(0);
+            expect(await readdir(join(root, 'damaged'))).toEqual([]);
+        });
+
+        test('a design whose experiment files are missing on this server starts over from its stored conversation', async () => {
+
+            const { caller, state } = setup();
+
+            const design = await caller.design.create({ name: 'Car' });
+
+            const { db } = database;
+
+            const ids = { db, designId: design.id };
+
+            // As found in production: the link and the chat are stored, the files are on another server.
+            await $$designs.reserveExperiment({ ...ids, experimentId: 'elsewhere' });
+
+            const { message: brief } = await $$messages.insertUser({ ...ids, clientMessageId: 'client-1', content: 'Design a car' });
+
+            const built = await $$messages.insertReply({ ...ids, replyToId: brief.id });
+
+            const { message: change } = await $$messages.insertUser({ ...ids, clientMessageId: 'client-2', content: 'Make it faster' });
+
+            const undispatched = await $$messages.insertReply({ ...ids, replyToId: change.id });
+
+            if (!built || !undispatched) throw new Error('Missing reply');
+            await $$messages.update({ db, id: built.id, patch: { sessionId: 'old-session', status: 'complete', content: 'Built a car' } });
+            await $$messages.update({ db, id: undispatched.id, patch: { status: 'failed' } });
+
+            const retried = await caller.agent.sendMessage({ designId: design.id, clientMessageId: 'client-2', message: 'Make it faster' });
+
+            // The link stays, so a server that still has the files keeps its model.
+            expect(retried.experimentId).toBe('elsewhere');
+            expect((await caller.design.get({ designId: design.id })).experimentId).toBe('elsewhere');
+            expect((await settled(caller, design.id)).map((message) => message.status)).toEqual(['complete', 'complete', 'complete', 'complete']);
+            expect((await caller.experiment.get({ experimentId: 'elsewhere' })).task.requirements).toBe('Design a car');
+            expect(await readdir(root)).toEqual(['elsewhere']);
+            expect(state.requests[0]?.message).toContain('could not be loaded');
+            expect(state.requests[0]?.message).toEndWith('Recent conversation:\nuser: Design a car\nassistant: Built a car\nCurrent user request: Make it faster');
+
+            await caller.agent.sendMessage({ designId: design.id, clientMessageId: 'client-3', message: 'Paint it red' });
+            await settled(caller, design.id);
+            expect(state.requests[1]?.message).not.toContain('could not be loaded');
         });
 
         test('history recovers an interrupted run and keeps its partial text', async () => {
@@ -293,16 +399,118 @@ for (const backend of testBackends()) {
 
             const reply = await $$messages.insertReply({ db: database.db, designId: design.id, replyToId: user.id });
 
+            const busy = { name: 'Lead', role: 'lead' as const, task: 'Build a lever', status: 'waiting' as const, parts: [], focus: [], doing: 'Waiting for the team' };
+
             if (!reply) throw new Error('Missing reply');
-            await $$messages.update({ db: database.db, id: reply.id, patch: { sessionId: 'lost-session', status: 'streaming', content: 'half a' } });
+            await $$messages.update({ db: database.db, id: reply.id, patch: { sessionId: 'lost-session', status: 'streaming', content: 'half a', team: [busy] } });
 
             const [, recovered] = await caller.chat.history({ designId: design.id });
 
-            expect(recovered).toMatchObject({ id: reply.id, content: 'half a', status: 'failed' });
+            // Nothing was built, so the message must not promise a saved version.
+            expect(recovered).toMatchObject({ id: reply.id, content: 'half a', status: 'failed', team: [{ name: 'Lead', status: 'stopped' }] });
+            expect(recovered?.reason).toContain('No version was finished yet');
             expect(await caller.agent.sendMessage({ designId: design.id, clientMessageId: 'client-1', message: 'Design a lever' })).toMatchObject({
                 sessionId: 'lost-session',
                 assistantMessage: { status: 'failed' },
             });
+        });
+
+        test('removing a design takes its chat and files along, leaves the other design alone and can be undone', async () => {
+
+            const { caller } = setup();
+
+            const [gone, kept] = [await caller.design.create({ name: 'Lever' }), await caller.design.create({ name: 'Crane' })];
+
+            const { experimentId } = await caller.agent.sendMessage({ designId: gone.id, clientMessageId: 'client-1', message: 'Design a lever' });
+
+            const other = await caller.agent.sendMessage({ designId: kept.id, clientMessageId: 'client-1', message: 'Design a crane' });
+
+            const [goneChat, keptChat] = [await settled(caller, gone.id), await settled(caller, kept.id)];
+
+            await idle(caller, gone.id);
+
+            const before = { design: await caller.design.get({ designId: kept.id }), experiment: await caller.experiment.get({ experimentId: other.experimentId }) };
+
+            expect(await caller.design.remove({ designId: gone.id })).toEqual({ designId: gone.id });
+
+            expect((await caller.design.list()).map((design) => design.id)).toEqual([kept.id]);
+            await expect(caller.chat.history({ designId: gone.id })).rejects.toMatchObject({ code: 'NOT_FOUND' });
+            await expect(caller.experiment.get({ experimentId })).rejects.toMatchObject({ code: 'NOT_FOUND' });
+            await expect(caller.agent.sendMessage({ designId: gone.id, clientMessageId: 'client-2', message: 'More' })).rejects.toMatchObject({ code: 'NOT_FOUND' });
+            expect((await readdir(root)).sort()).toEqual(['.trash', other.experimentId]);
+
+            expect(await caller.design.get({ designId: kept.id })).toEqual(before.design);
+            expect(await caller.chat.history({ designId: kept.id })).toEqual(keptChat);
+            expect(await caller.experiment.get({ experimentId: other.experimentId })).toEqual(before.experiment);
+
+            expect(await caller.design.restore({ designId: gone.id })).toMatchObject({ id: gone.id, name: 'Lever', experimentId });
+            expect(await caller.chat.history({ designId: gone.id })).toEqual(goneChat);
+            expect(await caller.experiment.get({ experimentId })).toMatchObject({ task: { requirements: 'Design a lever' } });
+        });
+
+        test('a running design is neither renamed nor removed, while another one is', async () => {
+
+            const { caller } = setup('hang');
+
+            const [running, other] = [await caller.design.create({ name: 'Lever' }), await caller.design.create({ name: 'Crane' })];
+
+            const run = await caller.agent.sendMessage({ designId: running.id, clientMessageId: 'client-1', message: 'one' });
+
+            const refusal = { code: 'CONFLICT', message: 'Wait for the current run to finish.' };
+
+            await expect(caller.design.rename({ designId: running.id, name: 'Other' })).rejects.toMatchObject(refusal);
+            await expect(caller.design.remove({ designId: running.id })).rejects.toMatchObject(refusal);
+            expect(await caller.design.get({ designId: running.id })).toMatchObject({ name: 'Lever', experimentId: run.experimentId });
+
+            expect(await caller.design.rename({ designId: other.id, name: 'Tower crane' })).toMatchObject({ name: 'Tower crane' });
+            await caller.design.remove({ designId: other.id });
+
+            await caller.agent.cancel({ experimentId: run.experimentId, sessionId: run.sessionId });
+            await settled(caller, running.id);
+            await idle(caller, running.id);
+            await caller.design.remove({ designId: running.id });
+            expect(await caller.design.list()).toEqual([]);
+        });
+
+        test('a prompt and a removal at the same moment never both go through', async () => {
+
+            const outcomes = new Set<string>();
+
+            for (let delay = 0; delay < 60; delay++) {
+
+                const { caller } = setup('hang');
+
+                const design = await caller.design.create({ name: 'Lever' });
+
+                const sending = caller.agent.sendMessage({ designId: design.id, clientMessageId: 'client-1', message: 'one' });
+
+                for (let turn = 0; turn < delay; turn++) await Promise.resolve();
+
+                const [sent, removed] = await Promise.allSettled([sending, caller.design.remove({ designId: design.id })]);
+
+                outcomes.add(sent.status + ' ' + removed.status);
+
+                if (removed.status === 'fulfilled') {
+
+                    expect(sent).toMatchObject({ status: 'rejected', reason: { code: 'NOT_FOUND' } });
+                    expect((await readdir(root)).filter((name) => name !== '.trash')).toEqual([]);
+                    continue;
+                }
+
+                // A refused removal leaves the design in place, whatever became of the prompt.
+                expect(removed.reason).toMatchObject({ code: 'CONFLICT' });
+                expect(await caller.design.get({ designId: design.id })).toMatchObject({ name: 'Lever' });
+
+                if (sent.status === 'rejected') continue;
+
+                expect(await caller.experiment.get({ experimentId: sent.value.experimentId })).toMatchObject({ id: sent.value.experimentId });
+                await caller.agent.cancel({ experimentId: sent.value.experimentId, sessionId: sent.value.sessionId });
+                await settled(caller, design.id);
+                await rm(join(root, sent.value.experimentId), { recursive: true, force: true });
+            }
+
+            expect(outcomes).toContain('fulfilled rejected');
+            expect(outcomes).toContain('rejected fulfilled');
         });
 
         test('unknown designs and disabled agents', async () => {
@@ -319,3 +527,37 @@ for (const backend of testBackends()) {
         });
     });
 }
+
+describe('replies stored by another version of the server', () => {
+
+    const at = new Date('2026-12-21T10:00:00.000Z');
+
+    const stored = { id: 'm1', designId: 'd1', role: 'assistant' as const, content: 'Hello', seq: 2, status: 'complete' as const, tools: [], createdAt: at, updatedAt: at };
+
+    const entry = { id: 'call-1', at: at.toISOString(), kind: 'tool' as const, text: 'Write' };
+
+    test('open without the fields that came later', () => {
+
+        expect($$messages.toChatMessage(stored)).toEqual({ ...stored, createdAt: at.toISOString(), updatedAt: at.toISOString() });
+    });
+
+    test('keep readable entries and leave out the rest', () => {
+
+        const document = {
+            ...stored,
+            // The database keeps an undefined field as null.
+            activity: [
+                { ...entry, actor: null },
+                { ...entry, id: 'call-2', kind: 'unknown' },
+            ],
+            team: [{ name: 'Lead', role: 'lead', task: '', status: 'done', parts: [], focus: [], doing: null }, null],
+            suggestions: [{ kind: 'unknown', title: 'Later', prompt: 'Later' }],
+        };
+
+        const message = $$messages.toChatMessage(document as unknown as Parameters<typeof $$messages.toChatMessage>[0]);
+
+        expect(message.activity).toEqual([entry]);
+        expect(message.team).toEqual([{ name: 'Lead', role: 'lead', task: '', status: 'done', parts: [], focus: [] }]);
+        expect(message.suggestions).toEqual([]);
+    });
+});

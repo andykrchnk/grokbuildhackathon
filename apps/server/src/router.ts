@@ -1,17 +1,24 @@
 import { initTRPC, TRPCError } from '@trpc/server';
 import { z } from 'zod';
 
-import { StalePreviewError, $$harness, $$experiment, $$artifact, type ExperimentStore } from '@repo/harness';
+import { StalePreviewError, $$harness, $$experiment, $$environment, $$artifact, type ExperimentStore } from '@repo/harness';
 import {
     IdentifierZod,
+    EnvironmentSpecZod,
+    MaterialChangeZod,
     ExperimentInputZod,
     ExperimentEventZod,
     DesignCreateInputZod,
     DesignIdInputZod,
+    DesignRenameInputZod,
     SendMessageInputZod,
     NotImplementedError,
+    DesignFormatError,
     type ExperimentEvent,
     type SendMessageResult,
+    type Suggestion,
+    TalkInputZod,
+    type TalkReply,
 } from '@repo/types';
 
 import { $$chat } from './chat.ts';
@@ -19,15 +26,20 @@ import { $$designs, requireDb } from './designs.ts';
 
 import type { Db } from 'mongodb';
 import type { AgentAuth } from './agent-auth.ts';
+import type { createAssistant } from './assistant.ts';
 import type { createSessions } from './sessions.ts';
 
 export interface ServerContext {
     store: ExperimentStore;
     auth?: AgentAuth;
     sessions?: ReturnType<typeof createSessions>;
+    /** Suggestions, completions and Enhance; absent without a provider. */
+    assistant?: ReturnType<typeof createAssistant>;
     events?: (experimentId: string, signal: AbortSignal | undefined) => AsyncIterable<ExperimentEvent>;
     /** Native database for designs and chat; absent when persistence is not configured. */
     db?: Db;
+    /** Who sent this request; absent without sign-in. */
+    user?: string;
 }
 
 const t = initTRPC.context<ServerContext>().create({
@@ -48,6 +60,8 @@ const procedure = t.procedure.use(async ({ next }) => {
 
     if (!result.ok && result.error.cause instanceof NotImplementedError) throw new TRPCError({ code: 'NOT_IMPLEMENTED', message: result.error.cause.message });
 
+    if (!result.ok && result.error.cause instanceof DesignFormatError) throw new TRPCError({ code: 'BAD_REQUEST', message: result.error.cause.message });
+
     if (!result.ok && result.error.cause && 'code' in result.error.cause && result.error.cause.code === 'ENOENT')
         throw new TRPCError({ code: 'NOT_FOUND', message: 'Experiment or snapshot not found' });
 
@@ -65,6 +79,22 @@ export const appRouter = t.router({
         create: procedure.input(DesignCreateInputZod).mutation(({ ctx, input }) => $$designs.create({ db: requireDb(ctx), name: input.name })),
         list: procedure.query(({ ctx }) => $$designs.list({ db: requireDb(ctx) })),
         get: procedure.input(DesignIdInputZod).query(({ ctx, input }) => $$designs.get({ db: requireDb(ctx), designId: input.designId })),
+        rename: procedure.input(DesignRenameInputZod).mutation(async ({ ctx, input }) => {
+
+            const db = requireDb(ctx);
+
+            $$chat.assertIdle({ ctx, design: await $$designs.get({ db, designId: input.designId }) });
+
+            return $$designs.rename({ db, ...input });
+        }),
+        /** Takes a design away with its chat and experiment files; `restore` brings them back. */
+        remove: procedure.input(DesignIdInputZod).mutation(async ({ ctx, input }): Promise<{ designId: string }> => {
+
+            await $$designs.remove({ db: requireDb(ctx), store: ctx.store, designId: input.designId, assertIdle: (design) => $$chat.assertIdle({ ctx, design }) });
+
+            return input;
+        }),
+        restore: procedure.input(DesignIdInputZod).mutation(({ ctx, input }) => $$designs.restore({ db: requireDb(ctx), store: ctx.store, designId: input.designId })),
     },
     chat: {
         /** Ordered messages of a design; interrupted runs come back as failed with their partial text. */
@@ -86,6 +116,27 @@ export const appRouter = t.router({
                 $$harness.simulate({ ...ctx.store, experimentId: input.experimentId, runtime: null }, { timeStep: 1 / 120, steps: 1200 }, { revision: input.revision }),
             ),
         getIterations: procedure.input(experiment).query(({ ctx, input }) => $$experiment.getIterations({ ...ctx.store, ...input })),
+        /** Gives one part a preset material, a finish or a color; the agent's next run and every simulation use it. */
+        setMaterial: procedure.input(experiment.extend({ partId: IdentifierZod, ...MaterialChangeZod.shape })).mutation(async ({ ctx, input }) => {
+
+            if (ctx.sessions?.isActive(input.experimentId)) throw new TRPCError({ code: 'CONFLICT', message: 'Wait for the current run to finish.' });
+
+            const { experimentId, partId, ...change } = input;
+
+            const model = await $$experiment.setMaterial({ ...ctx.store, experimentId }, partId, change);
+
+            // The change is saved either way; this only moves the project up in the list.
+            if (ctx.db) await $$designs.touch({ db: ctx.db, experimentId }).catch(() => undefined);
+
+            return model;
+        }),
+        /** Builds the test environment from a bounded spec and returns it; every later simulation uses it. */
+        setEnvironment: procedure.input(experiment.extend({ spec: EnvironmentSpecZod })).mutation(({ ctx, input }) => {
+
+            if (ctx.sessions?.isActive(input.experimentId)) throw new TRPCError({ code: 'CONFLICT', message: 'Wait for the current run to finish.' });
+
+            return $$experiment.setEnvironment({ ...ctx.store, experimentId: input.experimentId }, $$environment.build(input.spec));
+        }),
     },
     agent: {
         preview: procedure
@@ -125,6 +176,30 @@ export const appRouter = t.router({
 
             return ctx.auth.login();
         }),
+        /** Models the design agent can run, default first; empty when the provider offers no choice. */
+        models: procedure.query(({ ctx }) => ({ models: ctx.sessions?.models ?? [] })),
+        /** Rewrites a draft into a clearer design prompt, one that fits the whole prototype when a design is given. Nothing is stored and no run starts. */
+        enhancePrompt: procedure.input(z.object({ text: z.string().trim().min(1).max(4000), designId: IdentifierZod.optional() })).mutation(async ({ ctx, input }) => {
+
+            if (!ctx.sessions) throw new NotImplementedError('Prompt enhancement');
+
+            return { text: ctx.assistant ? await ctx.assistant.enhance({ ctx, ...input }) : await ctx.sessions.enhance(input.text) };
+        }),
+        /** Next steps for the whole prototype, stored with its latest finished reply; empty when there is nothing to offer. */
+        suggest: procedure
+            .input(DesignIdInputZod)
+            .mutation(async ({ ctx, input }): Promise<{ suggestions: Suggestion[] }> => (await ctx.assistant?.suggest({ ctx, designId: input.designId })) ?? { suggestions: [] }),
+        /** Text to append to a draft at the caret; empty when nothing sensible follows. Nothing is stored. */
+        complete: procedure
+            .input(DesignIdInputZod.extend({ draft: z.string().max(2000) }))
+            .mutation(async ({ ctx, input, signal }): Promise<{ completion: string }> => (await ctx.assistant?.complete({ ctx, ...input, signal })) ?? { completion: '' }),
+        /** What the team's spokesperson says to what it heard, or about how the run is going. Nothing is stored and no run starts. */
+        talk: procedure.input(TalkInputZod).mutation(({ ctx, input, signal }): Promise<TalkReply> => {
+
+            if (!ctx.assistant) throw new NotImplementedError('Voice conversation');
+
+            return ctx.assistant.talk({ ctx, input, signal });
+        }),
         /** Stores the user message, dispatches one run and returns the stored pair; retries with the same clientMessageId are idempotent. */
         sendMessage: procedure.input(SendMessageInputZod).mutation(({ ctx, input }): Promise<SendMessageResult> => $$chat.send({ ctx, input })),
         cancel: procedure.input(session).mutation(({ ctx, input }) => {
@@ -152,34 +227,6 @@ export const appRouter = t.router({
 
             throw new NotImplementedError('Artifact download');
         }),
-    },
-    viewport: {
-        submitScreenshot: procedure
-            .input(
-                session.extend({
-                    requestId: z.uuid(),
-                    revision: z.int().positive(),
-                    png: z.string().max(2000000).base64().nullable(),
-                }),
-            )
-            .mutation(({ ctx, input }) => {
-
-                const image = input.png === null ? null : Buffer.from(input.png, 'base64');
-
-                if (
-                    image &&
-                    (image.length < 45 ||
-                        image.subarray(0, 16).toString('hex') !== '89504e470d0a1a0a0000000d49484452' ||
-                        image.readUInt32BE(16) !== 1024 ||
-                        image.readUInt32BE(20) !== 512 ||
-                        image.subarray(-8).toString('hex') !== '49454e44ae426082')
-                )
-                    throw new TRPCError({ code: 'BAD_REQUEST', message: 'Expected a 1024 × 512 PNG' });
-
-                if (!ctx.sessions?.submitScreenshot(input, image)) throw new TRPCError({ code: 'CONFLICT', message: 'Screenshot request expired' });
-
-                return { accepted: true };
-            }),
     },
 });
 export type AppRouter = typeof appRouter;

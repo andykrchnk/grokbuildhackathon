@@ -1,4 +1,4 @@
-import type { ChatMessage, ChatMessageStatus, ChatToolRef, ExperimentEvent } from '@repo/types';
+import { recordActivity, recordTeam, type ActivityEntry, type ChatMessage, type ChatMessageStatus, type ChatToolRef, type ExperimentEvent, type TeamMember } from '@repo/types';
 
 // Pure rules for server-stored chat: how run events become an assistant
 // message, when a send is a retry, and when a stored run was interrupted.
@@ -6,6 +6,12 @@ import type { ChatMessage, ChatMessageStatus, ChatToolRef, ExperimentEvent } fro
 export interface RunState {
     content: string;
     tools: ChatToolRef[];
+    /** Everything the run did, in order. */
+    activity: readonly ActivityEntry[];
+    /** The agents that work on it together; empty while one agent does it all. */
+    team: readonly TeamMember[];
+    /** Why the run failed. */
+    reason?: string;
     status: ChatMessageStatus;
     /** Latest iteration the run produced, resolved to an index when the run ends. */
     iterationId?: string;
@@ -22,7 +28,7 @@ const MAX_TOOLS = 200;
 
 export function createRunState(): RunState {
 
-    return { content: '', tools: [], status: 'streaming', afterTool: false, seen: new Set() };
+    return { content: '', tools: [], activity: [], team: [], status: 'streaming', afterTool: false, seen: new Set() };
 }
 
 export function isFinished(status: ChatMessageStatus) {
@@ -54,30 +60,40 @@ export function reduceRunEvent({ state, event, sessionId }: { state: RunState; e
 
     const seen = new Set(state.seen).add(event.eventId);
 
+    return { ...reduceReply({ ...state, seen }, event), activity: recordActivity(state.activity, event), team: recordTeam(state.team, event) };
+}
+
+function reduceReply(state: RunState, event: ExperimentEvent): RunState {
+
     switch (event.type) {
         case 'agent.message': {
 
-            if (!event.message) return { ...state, seen };
+            if (!event.message) return state;
 
             const prefix = state.afterTool && state.content.trim() ? state.content.trimEnd() + '\n\n' : state.content;
 
-            return { ...state, content: prefix + event.message, afterTool: false, seen };
+            return { ...state, content: prefix + event.message, afterTool: false };
         }
 
         case 'agent.tool.started':
-            return { ...state, afterTool: true, tools: upsertTool(state.tools, { callId: event.callId.slice(0, 200), tool: event.tool.slice(0, 100), status: 'active' }), seen };
+            // The reply is the lead's: what specialists do only shows in the activity log.
+            if (event.actor) return state;
+
+            return { ...state, afterTool: true, tools: upsertTool(state.tools, { callId: event.callId.slice(0, 200), tool: event.tool.slice(0, 100), status: 'active' }) };
         case 'agent.tool.completed':
+            if (event.actor) return state;
+
             return {
                 ...state,
                 tools: upsertTool(state.tools, { callId: event.callId.slice(0, 200), tool: event.tool.slice(0, 100), status: event.success ? 'complete' : 'error' }),
-                seen,
             };
-        case 'agent.completed':
         case 'agent.failed':
+            return { ...state, status: 'failed', reason: event.reason };
+        case 'agent.completed':
         case 'agent.cancelled':
-            return { ...state, status: TERMINAL[event.type], seen };
+            return { ...state, status: TERMINAL[event.type] };
         default:
-            return { ...state, seen };
+            return state;
     }
 }
 
@@ -113,17 +129,50 @@ const HISTORY_TURNS = 10;
 
 const HISTORY_CHARACTERS = 12000;
 
-/** Builds the agent prompt from the stored conversation, as the web client used to. */
-export function composePrompt({ history, text, modelName }: { history: Pick<ChatMessage, 'role' | 'content'>[]; text: string; modelName?: string }) {
+const INTERRUPTED =
+    'Your previous run stopped before it finished. The two files hold the latest version that builds, which may lack what you were about to add. Look at it first; when the user asks to continue, finish the earlier request from there without starting over.';
+
+const RESTARTED =
+    'The earlier CAD model of this design could not be loaded, so both design files are empty. If the current request needs the model, rebuild it from the conversation first, then apply the request. Tell the user in one sentence that the earlier model was unavailable.';
+
+/**
+ * Builds the agent prompt from the stored conversation, as the web client used to.
+ * `restarted` means the conversation describes a model whose files are gone.
+ */
+export function composePrompt({
+    history,
+    text,
+    modelName,
+    restarted = false,
+}: {
+    history: (Pick<ChatMessage, 'role' | 'content'> & { status?: ChatMessageStatus })[];
+    text: string;
+    modelName?: string;
+    restarted?: boolean;
+}) {
 
     const recent = history
         .filter((message) => message.content.trim())
         .slice(-HISTORY_TURNS)
         .map((message) => message.role + ': ' + message.content)
         .join('\n')
-        .slice(-HISTORY_CHARACTERS);
+        .slice(-HISTORY_CHARACTERS)
+        // The cut may fall inside an emoji, and half of one is not valid text.
+        .toWellFormed();
 
     const viewport = modelName ? 'Current CAD model: ' + modelName + '. Read the two files for its geometry.' : '';
 
-    return [viewport, recent && 'Recent conversation:\n' + recent, modelName || recent ? 'Current user request: ' + text : text].filter(Boolean).join('\n');
+    const last = history.findLast((message) => message.role === 'assistant');
+
+    const interrupted = modelName && (last?.status === 'failed' || last?.status === 'cancelled');
+
+    return [
+        viewport,
+        restarted && recent && RESTARTED,
+        interrupted && INTERRUPTED,
+        recent && 'Recent conversation:\n' + recent,
+        modelName || recent ? 'Current user request: ' + text : text,
+    ]
+        .filter(Boolean)
+        .join('\n');
 }

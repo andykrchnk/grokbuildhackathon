@@ -4,6 +4,7 @@ import type { AgentProvider } from '@repo/agent';
 import type { DesignSandbox, ExperimentStore } from '@repo/harness';
 import type { ExperimentEvent } from '@repo/types';
 
+import { createAssistant } from './assistant.ts';
 import { createSessions } from './sessions.ts';
 
 import type { AgentAuth } from './agent-auth.ts';
@@ -26,6 +27,7 @@ export function createContext(root: string, provider?: AgentProvider, sandbox?: 
         store,
         auth,
         sessions: provider && createSessions(store, provider, sandbox),
+        assistant: provider && createAssistant(provider),
         async *events(experimentId, signal) {
 
             try {

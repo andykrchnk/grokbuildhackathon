@@ -1,0 +1,124 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { expect, test } from 'bun:test';
+
+import { $$experiment, $$harness } from '@repo/harness';
+import { recordActivity, recordTeam, type ActivityEntry, type AgentEvent, type ExperimentEvent, type TeamMember } from '@repo/types';
+
+import { createDemoProvider } from './demo-provider.ts';
+import { createSessions } from './sessions.ts';
+
+// Runs the whole path without a model: team, tools, CAD compiler, physics, renderer and drafts.
+test.skipIf(process.env.CAD_INTEGRATION !== '1')(
+    'the demo team builds a rover that drives, with the real compiler and physics',
+    async () => {
+
+        const root = await mkdtemp(join(tmpdir(), 'demo-'));
+
+        const target = { root, experimentId: 'rover' };
+
+        const events: ExperimentEvent[] = [];
+
+        const done = Promise.withResolvers<ExperimentEvent>();
+
+        const emit = (event: ExperimentEvent) => {
+
+            events.push(event);
+
+            if (['agent.completed', 'agent.failed', 'agent.cancelled'].includes(event.type)) done.resolve(event);
+        };
+
+        await $$experiment.create(target, { task: { requirements: 'Build a rover' }, environment: { gravity: { x: 0, y: -9.81, z: 0 }, objects: [] }, objectives: [] });
+
+        const sandbox = $$harness.createSandbox();
+
+        const sessions = createSessions({ root, emit }, createDemoProvider({ pace: 0 }), sandbox);
+
+        try {
+
+            // As the chat sends it: with a planned test and a visual review.
+            await sessions.sendMessage('rover', 'Build a rover', true, true, true);
+
+            expect(await done.promise).toMatchObject({ type: 'agent.completed', preview: true });
+
+            const design = await $$experiment.preview(target);
+
+            expect(design.parts.map((part) => part.id).sort()).toEqual(['chassis', 'deck', 'head', 'mast', 'wheel_fl', 'wheel_fr', 'wheel_rl', 'wheel_rr']);
+
+            const team = events.reduce<readonly TeamMember[]>(recordTeam, []);
+
+            expect(team.map((member) => [member.name, member.status])).toEqual([
+                ['Lead', 'done'],
+                ['Wheels', 'done'],
+                ['Mast', 'done'],
+                ['Review', 'done'],
+            ]);
+
+            const log = events.reduce<readonly ActivityEntry[]>(recordActivity, []);
+
+            expect(log.filter((entry) => entry.kind === 'note').length).toBeGreaterThanOrEqual(5);
+            expect(log.filter((entry) => entry.status === 'error')).toEqual([]);
+
+            const saved = await sandbox.compile(await $$experiment.readSource(target), new AbortController().signal);
+
+            expect($$harness.inspectDraft(saved).warnings).toEqual([]);
+
+            const drive = log.findLast((entry) => entry.tool === 'run_simulation');
+
+            expect(drive?.detail).toMatch(/moved up to \d{3,}(\.\d)? mm/);
+        } finally {
+
+            await rm(root, { recursive: true, force: true });
+        }
+    },
+    120_000,
+);
+
+test('the review of a demo change looks at it and leaves it alone', async () => {
+
+    const workspace = await mkdtemp(join(tmpdir(), 'demo-review-'));
+
+    try {
+
+        await writeFile(join(workspace, 'design.ts'), 'export function design() {}');
+        await writeFile(join(workspace, 'assembly.json'), JSON.stringify({ parts: [{ id: 'head', material: {} }] }));
+
+        const used: string[] = [];
+
+        const tools = ['view_design', 'apply_edits', 'run_simulation'].map((name) => ({
+            name,
+            description: name,
+            inputSchema: { type: 'object' as const, properties: {} },
+            run: async () => {
+
+                used.push(name);
+
+                return { text: 'ok' };
+            },
+        }));
+
+        const request = {
+            experimentId: 'rover',
+            sessionId: 'review',
+            model: 'demo',
+            workspace,
+            task: { requirements: 'Paint it' },
+            message: 'Review',
+            instructions: '',
+            commands: [],
+            previousIterations: [],
+        };
+
+        const said: AgentEvent[] = [];
+
+        for await (const event of createDemoProvider({ pace: 0 }).run({ ...request, visualReview: true }, tools)) if (event.type === 'agent.message') said.push(event);
+
+        expect(used).toEqual(['view_design']);
+        expect(said).toEqual([]);
+    } finally {
+
+        await rm(workspace, { recursive: true, force: true });
+    }
+});
