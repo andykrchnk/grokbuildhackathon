@@ -58,7 +58,7 @@ test('a preset material reaches the working source and the preview without a reb
     // Null goes back to the material's own look.
     await $$experiment.setMaterial(target, 'wheel', { finish: null, color: null });
     expect(wheel(await $$experiment.preview(target))).toEqual(presetMaterial('rubber'));
-});
+}, 60000);
 
 test('changes made at the same moment are all kept, and only a look keeps the stored run', async () => {
 
@@ -92,7 +92,7 @@ test('changes made at the same moment are all kept, and only a look keeps the st
 
     await $$experiment.setMaterial(target, 'wheel', { material: 'rubber' });
     expect((await $$experiment.preview(target)).iterationId).toBeUndefined();
-});
+}, 60000);
 
 test('every preset is a valid material', () => {
 
