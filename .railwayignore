@@ -1,0 +1,4 @@
+# Not needed by the server; railway up would send them every time.
+docs/*.mp4
+.claude
+.impeccable
