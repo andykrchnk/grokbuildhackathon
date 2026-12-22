@@ -13,7 +13,7 @@ import { Input } from '@/shared/ui/input';
 import { passkeysSupported, usePasskeyAutofill, usePasskeySignIn } from '../api/passkeys';
 import { useLocalSignIn, useLocalSignInOffer, useSignIn } from '../api/session';
 
-export function SignInScreen({ unreachable }: { unreachable?: boolean }) {
+export function SignInScreen() {
 
     const [username, setUsername] = useState('');
 
@@ -53,7 +53,7 @@ export function SignInScreen({ unreachable }: { unreachable?: boolean }) {
         if (username.trim() && password) start(() => signIn.mutate({ username, password }));
     }
 
-    const passwordError = signIn.error?.message ?? (unreachable ? 'Could not reach the server. Try again in a moment.' : undefined);
+    const passwordError = signIn.error?.message;
 
     const otherError = passkey.error?.message ?? local.error?.message ?? autofillError;
 

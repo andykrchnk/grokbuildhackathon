@@ -12,7 +12,9 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { apiFetch } from '@/shared/api/http';
 
-import { AuthError, postAuth, SESSION_KEY, type Session } from './session';
+import { keepOffering } from '../model/offers';
+
+import { AuthError, openSession, postAuth, type Session } from './session';
 
 export interface Passkey {
     id: string;
@@ -22,9 +24,6 @@ export interface Passkey {
 }
 
 const PASSKEYS_KEY = ['passkeys'] as const;
-
-// The server's challenge lasts five minutes, so an offer that waits longer gets a new one.
-const RENEW_OFFER_MS = 4 * 60 * 1000;
 
 /** False without WebAuthn, and on plain IP addresses, where browsers refuse passkeys. */
 export function passkeysSupported() {
@@ -80,7 +79,7 @@ export function usePasskeySignIn() {
 
             return postAuth<Session>('/auth/passkey/login', answer);
         },
-        onSuccess: (session) => client.setQueryData(SESSION_KEY, session),
+        onSuccess: (session) => openSession(client, session),
     });
 }
 
@@ -94,6 +93,8 @@ export function usePasskeyAutofill({ paused, onError }: { paused: boolean; onErr
     const client = useQueryClient();
 
     const report = useRef(onError);
+
+    const refused = useRef(false);
 
     useEffect(() => {
 
@@ -118,28 +119,26 @@ export function usePasskeyAutofill({ paused, onError }: { paused: boolean; onErr
 
         async function offer() {
 
-            // An offer that fails or is cancelled leaves the password form as it is.
-            const answer = await ask().catch(() => undefined);
+            const answer = await ask();
 
             if (!answer) return;
 
             try {
 
-                client.setQueryData(SESSION_KEY, await postAuth<Session>('/auth/passkey/login', answer));
+                await openSession(client, await postAuth<Session>('/auth/passkey/login', answer));
             } catch (error) {
 
                 if (active && error instanceof AuthError) report.current(error.message);
             }
         }
 
-        void offer();
-
-        const timer = window.setInterval(() => void offer(), RENEW_OFFER_MS);
+        // An offer that fails or is cancelled leaves the password form as it is.
+        const stop = keepOffering(offer, refused);
 
         return () => {
 
             active = false;
-            window.clearInterval(timer);
+            stop();
         };
     }, [client, paused]);
 

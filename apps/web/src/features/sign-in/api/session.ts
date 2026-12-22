@@ -1,6 +1,7 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { queryOptions, useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 
-import { apiFetch } from '@/shared/api/http';
+// Relative so node:test can load this module without the @/ alias.
+import { apiFetch } from '../../../shared/api/http.ts';
 
 // `open` means the server runs without a login (local development).
 export type Session = { username: string | null; open?: boolean };
@@ -45,9 +46,28 @@ async function readSession(): Promise<Session | null> {
     return (await response.json()) as Session;
 }
 
+/** `null` means signed out. As long as there is no answer at all, `data` stays undefined. */
+export const sessionQuery = queryOptions({
+    queryKey: SESSION_KEY,
+    queryFn: readSession,
+    // A session holds until the server refuses a request. Being signed out is checked again
+    // when the user comes back to the tab, because they may have signed in in another one.
+    staleTime: (query) => (query.state.data === null ? 0 : Infinity),
+    // Only a check without an answer fails, and that says nothing about the session.
+    retry: true,
+    retryDelay: (failures) => Math.min(1000 * 2 ** failures, 5000),
+});
+
+/** Stores a new session. A check that is still under way was sent before the sign-in, so its answer is dropped. */
+export async function openSession(client: QueryClient, session: Session) {
+
+    await client.cancelQueries({ queryKey: SESSION_KEY });
+    client.setQueryData(SESSION_KEY, session);
+}
+
 export function useSession() {
 
-    return useQuery({ queryKey: SESSION_KEY, queryFn: readSession, staleTime: Infinity, retry: 1 });
+    return useQuery(sessionQuery);
 }
 
 export function useSignIn() {
@@ -56,7 +76,7 @@ export function useSignIn() {
 
     return useMutation({
         mutationFn: (input: { username: string; password: string }) => postAuth<Session>('/auth/login', input),
-        onSuccess: (session) => client.setQueryData(SESSION_KEY, session),
+        onSuccess: (session) => openSession(client, session),
     });
 }
 
@@ -74,7 +94,7 @@ export function useLocalSignIn() {
 
     return useMutation({
         mutationFn: () => postAuth<Session>('/auth/local'),
-        onSuccess: (session) => client.setQueryData(SESSION_KEY, session),
+        onSuccess: (session) => openSession(client, session),
     });
 }
 
