@@ -1,8 +1,8 @@
-import type { Objectives, Metrics, SimulationResult, Iteration, EvaluationResult } from '@repo/types';
+import { placePoint, type Objectives, type Metrics, type SimulationResult, type Iteration, type EvaluationResult } from '@repo/types';
 
 import { measure } from './motion.ts';
 
-function calculate({ config, frames }: SimulationResult): Metrics {
+function calculate({ config, frames, trackedMiddle = { x: 0, y: 0, z: 0 } }: SimulationResult): Metrics {
 
     if (frames.length !== config.steps + 1 || frames.some((frame, index) => frame.step !== index)) throw new Error('Incomplete simulation');
 
@@ -16,6 +16,8 @@ function calculate({ config, frames }: SimulationResult): Metrics {
 
         if (poses.some((pose) => !pose)) throw new Error('Tracked body missing');
 
+        const points = poses.map((pose) => placePoint(pose, trackedMiddle));
+
         let tilt = 0;
 
         const crossings: number[] = [];
@@ -26,12 +28,12 @@ function calculate({ config, frames }: SimulationResult): Metrics {
 
             tilt = Math.max(tilt, (Math.acos(Math.max(-1, 1 - 2 * (x * x + z * z))) * 180) / Math.PI);
 
-            if (index && poses[index - 1].position.x > 0 && pose.position.x <= 0) crossings.push(index);
+            if (index && points[index - 1].x > 0 && points[index].x <= 0) crossings.push(index);
         }
 
         metrics.push(
-            { metric: 'lateralDrift', value: Math.max(...poses.map((p) => Math.abs(p.position.z - poses[0].position.z))), unit: 'm' },
-            { metric: 'forwardDistance', value: poses[poses.length - 1].position.x - poses[0].position.x, unit: 'm' },
+            { metric: 'lateralDrift', value: Math.max(...points.map((p) => Math.abs(p.z - points[0].z))), unit: 'm' },
+            { metric: 'forwardDistance', value: points[points.length - 1].x - points[0].x, unit: 'm' },
             { metric: 'maximumTilt', value: tilt, unit: 'deg' },
         );
 

@@ -1,13 +1,4 @@
-import { DesignFormatError, testUnits, type CompiledDesign, type SimulationResult, type TestPlan, type Transform, type Vector3, type Metrics } from '@repo/types';
-
-function point({ position: p, rotation: q }: Transform, { x, y, z }: Vector3) {
-
-    const u = 2 * (q.y * z - q.z * y),
-        v = 2 * (q.z * x - q.x * z),
-        w = 2 * (q.x * y - q.y * x);
-
-    return { x: p.x + x + q.w * u + q.y * w - q.z * v, y: p.y + y + q.w * v + q.z * u - q.x * w, z: p.z + z + q.w * w + q.x * v - q.y * u };
-}
+import { DesignFormatError, meshMiddle, placePoint, testUnits, type CompiledDesign, type SimulationResult, type TestPlan, type Metrics } from '@repo/types';
 
 function angles({ frames }: SimulationResult, id: string, axis: TestPlan['axis']) {
 
@@ -51,7 +42,7 @@ export function measure(design: CompiledDesign, result: SimulationResult, plan: 
 
         for (const vertex of body.mesh.vertices) {
 
-            const value = point(body.transform, vertex)[key];
+            const value = placePoint(body.transform, vertex)[key];
 
             low = Math.min(low, value);
             high = Math.max(high, value);
@@ -60,7 +51,10 @@ export function measure(design: CompiledDesign, result: SimulationResult, plan: 
         values[dimension] = (high - low) * 1000;
     }
 
-    const positions = result.frames.map((f) => f.transforms[part].position[axis]);
+    // A part drawn in place has its origin elsewhere, where turning on the spot looks like travel.
+    const middle = meshMiddle(body.mesh);
+
+    const positions = result.frames.map((f) => placePoint(f.transforms[part], middle)[axis]);
 
     values.travel = Math.max(...positions) - Math.min(...positions);
     values.displacement = positions[positions.length - 1] - positions[0];
@@ -74,9 +68,9 @@ export function measure(design: CompiledDesign, result: SimulationResult, plan: 
         for (const { transforms } of result.frames)
             for (const j of hinges) {
 
-                const a = point(transforms[j.partA], j.frameA.position);
+                const a = placePoint(transforms[j.partA], j.frameA.position);
 
-                const b = point(transforms[j.partB], j.frameB.position);
+                const b = placePoint(transforms[j.partB], j.frameB.position);
 
                 gap = Math.max(gap, 1000 * Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z));
             }

@@ -1,5 +1,7 @@
 import type { Motor, Vector3 } from '@repo/types';
 
+import { rotate } from './rotation.ts';
+
 import type { RigidBody } from '@dimforge/rapier3d-compat';
 
 export interface Drive {
@@ -8,19 +10,6 @@ export interface Drive {
     axis: Vector3;
     motor: Motor;
     loadImpulse: number;
-}
-
-function rotate({ x, y, z }: Vector3, body: RigidBody) {
-
-    const q = body.rotation();
-
-    const u = 2 * (q.y * z - q.z * y);
-
-    const v = 2 * (q.z * x - q.x * z);
-
-    const w = 2 * (q.x * y - q.y * x);
-
-    return { x: x + q.w * u + q.y * w - q.z * v, y: y + q.w * v + q.z * u - q.x * w, z: z + q.w * w + q.x * v - q.y * u };
 }
 
 // Project inverse inertia onto the hinge axis in world coordinates.
@@ -35,7 +24,7 @@ export function drive(state: Drive, dt: number) {
 
     const { a, b, axis, motor } = state;
 
-    const n = rotate(axis, a);
+    const n = rotate(axis, a.rotation());
 
     const va = a.angvel(),
         vb = b.angvel();
