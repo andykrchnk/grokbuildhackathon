@@ -11,6 +11,21 @@ Setup installs dependencies and hooks, creates `.env` if missing and runs `pnpm 
 
 Once the owner publishes the default branch, ask your agent to implement an issue, for example **Implement SPA-14**. This includes push, draft PR and Linear updates. See [permissions](AGENTS.md).
 
+## Local development
+
+```bash
+pnpm dev:local
+```
+
+Open <http://localhost:5175> and choose **Continue as local developer**. This starts the API (3005) and the web app (5175), or the next free ports, and prints the address. Use `localhost`, not `127.0.0.1`, or passkeys will not work.
+
+- It cannot reach the shared database: it does not read `.env` and loads no database driver. Projects, chats, experiment files and the local account live in the git-ignored `.local/` folder and survive a restart. Delete the folder to start over.
+- Without credentials a scripted demo agent answers. For real answers, put `ANTHROPIC_API_KEY` into `.env.local` yourself.
+- The CAD compiler runs as a child process without Docker, so it is not isolated. Use this mode only for your own designs.
+- The one-click sign-in exists only here. `src/main.ts`, which production runs, does not contain it.
+
+`LOCAL_API_PORT` and `LOCAL_WEB_PORT` change the first ports to try.
+
 ## Database
 
 The server requires MongoDB and refuses to start, naming the missing variables, without `MONGODB_URI` and `MONGODB_DB_NAME`. Copy the real `MONGODB_URI` yourself from Railway (project spacexai-hackathon → MongoDB service → Variables), using the scoped development login, never the admin URI. Set `MONGODB_DB_NAME=spacexai`. The public TCP proxy is unencrypted, so store only synthetic data and use throwaway passwords.

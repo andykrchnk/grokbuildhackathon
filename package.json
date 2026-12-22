@@ -5,6 +5,7 @@
         "cad:setup": "docker build -t grokbuild-cad:1 -f packages/cad/runner/Dockerfile .",
         "build": "turbo run build",
         "dev": "turbo run dev --continue=always",
+        "dev:local": "node scripts/dev-local.mjs",
         "lint": "turbo run lint",
         "format": "prettier --write . && eslint --fix \"**/*.{ts,tsx}\" --no-error-on-unmatched-pattern",
         "check-types": "turbo run check-types",

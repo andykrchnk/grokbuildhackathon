@@ -18,3 +18,5 @@ coverage/
 .mcp.json
 .tanstack/
 experiments/
+.local/
+packages/cad/.work-*/

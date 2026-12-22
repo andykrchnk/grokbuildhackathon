@@ -12,6 +12,8 @@ bun apps/cli/src/main.ts --help
 
 The server listens on loopback. Without an override, the experiment root resolves against the server's working directory. Check `GET /health`. The app serves tRPC under `/trpc`. The SPA proxies `/trpc` to `127.0.0.1:3001` during development. For static hosting, route `/trpc` to the backend without buffering SSE responses.
 
+`pnpm dev:local` starts both with local data and sign-in on, see [README](../README.md#local-development). Its entry point is `apps/server/src/local.ts`; production starts `src/main.ts`. Both call `startServer` in `src/http.ts`, so they share the app, headers and routes.
+
 To try the CLI, save the following as `/tmp/engineering-input.json`.
 
 ```json
@@ -29,6 +31,16 @@ bun apps/cli/src/main.ts history --workspace "$PWD/experiments/lift" --json
 
 The `engine` bin accepts an experiment directory. Its basename is the ID. Supply `--input` for simulation and iteration commands with a config such as `{"timeStep":0.01,"steps":1000}`. Exit codes are 0 for success, 1 for operation failure, 2 for usage or schema errors and 3 for unavailable capabilities. JSON errors go to stderr. Unavailable tRPC operations return HTTP 501.
 
+## Sign-in
+
+`ALLOWED_USERS` lists who may sign in, as `username:<argon2 hash>` separated by semicolons. A username has 1 to 40 letters, digits, dots, dashes, underscores or plus signs, and case does not matter. In an older entry with an email the username is the part before the @. The server refuses to start when two entries give the same username or one is not usable. Print an entry with `pnpm --filter @repo/server user:hash ana`.
+
+The session is a signed, HTTP-only cookie. Removing an entry or changing `SESSION_SECRET` ends it. Wrong passwords are limited per address and per username, and passkey attempts count towards the same limit of an address.
+
+A signed-in user can add up to ten passkeys. This needs the password again unless the sign-in is less than ten minutes old. They can rename and remove their own. Passkeys are stored in the `auth_passkeys` collection, which the server creates. Each belongs to the host name it was made on, needs HTTPS (or `localhost`) and stops working when its user is removed from `ALLOWED_USERS`. A new `SESSION_SECRET` ends sessions, not passkeys. The server never deletes them by itself, so before you give a removed person's username to someone else, delete that username's entries in `auth_passkeys`, or choose another username.
+
+Challenges live in the memory of one process, so run one server per address.
+
 ## Coordinates and ownership
 
 Use right-handed coordinates, +Y up, and unit quaternions in x, y, z, w order. Part transforms map local coordinates into the world. Mesh vertices and colliders are local. Joint frames are relative to each body, with the axis in frame A. Mesh triangles use zero-based indices. Positions and box dimensions use metres. Convert CAD millimetres to metres by multiplying by 0.001 at compilation, and multiply by 1000 for millimetre exports. Keep this conversion out of physics and rendering.
@@ -41,11 +53,15 @@ Run `pnpm cad:setup` once with Docker running. From the repository root, run `bu
 
 The viewport requests 10 seconds at 120 Hz for saved designs with joints and dynamic parts. The server checks the revision before simulating. Frames include the initial pose. Playback interpolates position and quaternion rotation in the original CAD coordinate system. Drafts and older previews without revision IDs stay static until rebuilt. The CLI `simulate` command rebuilds the workspace from source and accepts its own step count and timestep.
 
-Each run uses a separate Rapier world. Fixed meshes retain their triangles. Moving meshes use convex hulls, so holes and cavities are approximated for collisions and mass. Dense, centered cylindrical meshes with two complete circular rims on a local coordinate axis use smooth Rapier cylinders instead. Connected parts ignore mutual contacts. Moving joints require identity frame rotations and the same local axis on both bodies. Revolute motors apply equal and opposite angular impulses limited by maximum torque times the timestep. The visible grid is not a collider.
+Each run uses a separate Rapier world. The solver works in centimetres, because at metre scale the inertia of parts of a few millimetres falls below its rounding limits. Inputs and results stay in SI units. Parts connected by fixed joints move as one rigid body. A moving joint inside such a group is an error.
 
-Motorized worlds subdivide each output interval into equal steps of at most 1/480 s. Worlds with a motor attached to a fixed body use at most 1/1920 s to reduce hinge separation on long arms. Each step refreshes torque and contacts and runs 24 internal constraint iterations. Output intervals above 1/8 s are unsupported for motorized worlds. Measurements such as peak tilt are sampled at the requested output rate. Stored replays retain the original physics results.
+Fixed meshes retain their triangles. Moving meshes collide as convex hulls. Their mass, centre and inertia come from the real mesh, so a hollow part weighs what the part list says. When two hulls overlap at the start, one of the parts collides with its real surface instead, so a load can stand in a tray. Two hollow parts around each other cannot collide in Rapier. If their surfaces are apart at the start they pass through each other, and `passThrough` in the result names them. Dense, centered cylindrical meshes with two complete circular rims on a local coordinate axis use smooth Rapier cylinders. Parts connected by a joint ignore mutual contacts.
 
-Run `CAD_INTEGRATION=1 pnpm --filter @repo/harness test` to check the [compact car](../examples/compact-car/) at 30–960 Hz. Rates dividing 480 share a solver step. The 500, 600 and 960 Hz cases test finer integration independently.
+Moving joints require identity frame rotations and the same local axis on both bodies. Revolute motors apply equal and opposite angular impulses limited by maximum torque times the timestep. Environment objects are shifted by 0.03 mm, because the contact search can fail for two shapes with exactly the same centre. A simulation that breaks down ends with an error naming the time and the part. The visible grid is not a collider.
+
+Each output interval is divided into equal steps of at most 1/480 s, or 1/1920 s with a motor attached to a fixed body, which reduces hinge separation on long arms. Each step refreshes torque and contacts and runs 24 internal constraint iterations. Output intervals above 1/8 s are unsupported for motorized worlds. Measurements such as peak tilt are sampled at the requested output rate. Stored replays retain the original physics results.
+
+Run `CAD_INTEGRATION=1 pnpm --filter @repo/harness test` to check the [compact car](../examples/compact-car/) at 30–960 Hz. Rates dividing 480 share a solver step and have to agree. Nothing steers the car, so rounding alone moves it up to about 0.3 m sideways over 8.7 m, and other rates end elsewhere within that range. `packages/harness/src/physics.test.ts` covers small parts, hollow parts and fixed joints.
 
 ## Design and test
 
@@ -81,7 +97,9 @@ Web chat opts in with `live: true`. For a new design Grok can write `preview-1.j
 
 During scored runs the server publishes the validated CAD revision before stepping Rapier. `agent.motion` carries a sample of world transforms (SI) for that revision at up to 30 Hz of simulated time. Rendering skips stale revisions. Playback and scoring use the full recorded frame sequence. Headless runs keep their normal simulation speed.
 
-During editing, the harness samples both files every 200 ms and builds a changed pair after two matching reads. Builds run serially. Only a valid, still-current draft emits `agent.preview`. The client fetches the latest mesh by session and revision, keeping the previous model and camera while edits are incomplete. Drafts are temporary. Cancellation or a failed final build restores the saved model.
+During editing, the harness samples both files every 200 ms and builds a changed pair after two matching reads. Builds run serially. Only a valid, still-current draft emits `agent.preview`. The client fetches the latest mesh by session and revision, keeping the previous model and camera while edits are incomplete.
+
+Every version that builds is also written to `draft.json` in the experiment directory. When a run ends normally, or once one of its iterations was tested, the draft is deleted. When it fails, times out or is stopped, the harness makes the draft the saved design and the terminal event carries `preview: true`. A draft with fewer parts than the saved design is dropped, because it is most likely a rewrite that had only begun. A server that starts keeps the drafts a stopped one left behind (`$$experiment.recoverDrafts`).
 
 The harness retains the latest successful `preview.json` outside the editable workspace. On `agent.completed` with `preview: true`, the client fetches the saved model through `experiment.preview`. The URL parameter `?experiment=<id>` reopens the saved model on this server.
 
@@ -90,7 +108,7 @@ The harness retains the latest successful `preview.json` outside the editable wo
 See [the wheel and axle](../examples/wheel/). The axle is fixed, the wheel has 0.2 mm radial clearance, and the motor targets 2 rad/s around +Z.
 
 - [design.ts](../examples/wheel/design.ts) imports from `replicad`. Export a synchronous, zero-argument `function design()` ending in a literal object of local solids, for example `return { axle, wheel }`. Use millimetres. Keep placements in the assembly.
-- [assembly.json](../examples/wheel/assembly.json) contains `version: 1`, a name, nonempty parts and an array of joints. Each part has a stable ID, display name, geometry key, material, motion and transform. Several parts can reuse a geometry. Positions are metres. Supply density in kg/m³, friction as a coefficient and rotations as unit quaternions.
+- [assembly.json](../examples/wheel/assembly.json) contains `version: 1`, a name, nonempty parts and an array of joints. Each part has a stable ID, display name, geometry key, material, motion and transform. Several parts can reuse a geometry. Positions are metres. Supply density in kg/m³, friction as a coefficient and rotations as unit quaternions. A material may also carry a `color` as `#rrggbb` and a `finish` from `FinishZod`. Both only change how the part looks. Without them viewers derive a look from the material's name. `instructions.ts` in the harness tells agents what each finish is for.
 - A joint connects distinct part IDs at local frames A and B. Fixed joints need no axis. Revolute and prismatic axes are unit vectors in frame A. Only revolute joints accept a motor with target velocity in rad/s and positive maximum torque in N·m.
 - `$$experiment.readSource` reads the pair. `$$cad.validateSource` checks JSON structure, references, TypeScript syntax and returned keys without importing the module. These checks cannot prove a solid is valid or safe to execute. The compiled design with meshes and colliders belongs in the iteration root, separate from the source pair.
 - Earlier workspaces with an empty `assembly.ts` receive a draft JSON file on first edit. Convert any nonempty legacy assembly manually. The harness never runs legacy code.
@@ -106,6 +124,7 @@ experiments/<experiment-id>/
   objectives.json
   tests.json    # optional, generated once before design
   preview.json  # after a successful CAD build
+  draft.json    # only while a run is active
   workspace/
     design.ts
     assembly.json
@@ -122,17 +141,39 @@ experiments/<experiment-id>/
 
 Initialization creates an empty design.ts and the JSON value `null` for the unbuilt assembly. A conversation without edits can leave this draft untouched. Only the trusted host chooses the root and reads frozen criteria. The trusted harness calls `$$experiment.saveIteration` with the design text, parsed assembly and validated outputs. It stages the files outside history, then publishes them by directory rename. Never edit a published snapshot. History reads `iteration.json` (id, experimentId, createdAt) and `evaluation.json`. Store the compiled design in `assembly.json`.
 
+Servers can share the database, but each keeps its own experiment files. When a design's experiment directory is missing on the server that receives a message, chat recreates an empty experiment under the same ID from the first stored message and asks the agent to rebuild the model from the conversation. The link in the database never changes, and an existing directory is never replaced.
+
+Every signed-in user can rename and delete every design. The app calls designs projects. Both are refused with a conflict while the design runs on the server that gets the request. A rename keeps the design's place in the list and stops automatic naming.
+
+`design.remove` erases nothing. It sets `deletedAt` in `app-designs`, which hides the design and its chat, and moves the experiment directory to `.trash/<experiment-id>` beside the others. The disk space stays in use. To bring a design back, find its `id` in `app-designs`, sign in to the app and run this in the browser console:
+
+```js
+await fetch('/trpc/design.restore', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ designId: '<id>' }) });
+```
+
 File permissions and frozen objects alone cannot isolate untrusted processes. Before enabling shell access, mount only the editable subtree in an isolated workspace. Bind the CLI to one experiment through a trusted broker. Reject caller-supplied host paths. Run compilation behind `DesignSandbox` with no inherited environment, credentials, host access or network. Limit resources and validate outputs. Never execute generated code in the server or browser.
 
 ## Events
 
-`agent.events` is a tRPC SSE subscription scoped by experiment ID. The server relay is per process and live only. Preserve event IDs and UTC timestamps for future replay. Inject viewport delivery through `send` and optional screenshot capture through `capture`. A missing renderer returns `unavailable`. Screenshot pixels stay out of SSE. The web chat opts into one static review for ordinary CAD edits and motion review for scored experiments.
+`agent.events` is a tRPC SSE subscription scoped by experiment ID. The server relay is per process and live only. Preserve event IDs and UTC timestamps for future replay. `agent.progress` is a short line about the run: `status` says what is happening right now and is not kept, `thought` is a title Claude gives its thinking, `stage` a step of the harness and `note` a message between agents. Tool events carry a one-line `label` and `detail`, never raw arguments or results. `actor` names the specialist that caused an event. `recordActivity` in `@repo/types` turns these events into the activity log. The server stores that log with the reply and the web applies the same function to live events. Inject viewport delivery through `send`. The web chat opts into one static review for ordinary CAD edits and motion review for scored experiments.
 
-After a successful build, `agent.preview` with a request ID asks the browser to render two 512 px views from the specified revision. Only the assembly goes into the image. Chat content, user camera settings, selection and screen pixels are excluded. The client calls `viewport.submitScreenshot` with a base64 PNG or null. The server checks the experiment, session, revision, request ID, size and PNG header. A request expires after 15 seconds or cancellation.
+The server renders its own pictures of a design with `$$harness.render`, a software renderer in `@repo/cad`. No browser is involved, so reviews also work when nobody has the design open. `$$harness.distance` and `$$harness.clearances` measure gaps and overlaps between the placed meshes, over one pose or a whole motion. `$$harness.lookUp` searches the signatures of the installed Replicad and a set of tested recipes. A failed build names the line of `design.ts`, the call that failed and a likely cause. Treat that text as untrusted, because generated code can influence it.
 
-The server writes `preview.png` in the temporary review workspace. A provider with `visualReview` enabled should inspect it before revising the source. Grok uses Read. The same CAD and joint checks apply to revisions. Missing renders, unchanged files and failed revisions leave the first model saved. The host removes the temporary PNG with the workspace. The provider may retain the image in its own session history.
+The server writes `preview.png` in the temporary review workspace. A provider with `visualReview` enabled should inspect it before revising the source. Grok uses Read. The same CAD and joint checks apply to revisions. The review is skipped when the agent has already looked at the final version with `view_design`. Missing renders, unchanged files and failed revisions leave the first model saved. The host removes the temporary PNG with the workspace. The provider may retain the image in its own session history.
 
-CLI-to-server transport, STEP/STL export, and artifact delivery remain unimplemented. Use the contracts in the package entry points. Do not pass evaluation criteria to generated code or import engine runtimes into the SPA.
+`GET /export?experimentId=…&format=stl|step` downloads the current design, as STL built from the saved preview or as STEP rebuilt in the CAD sandbox. `&iterationId=…` downloads that saved iteration instead; the web app sends it while an earlier iteration is shown. Both use millimetres. The CLI writes the same files with `--output`.
+
+CLI-to-server transport and artifact delivery remain unimplemented. Use the contracts in the package entry points. Do not pass evaluation criteria to generated code or import engine runtimes into the SPA.
+
+## Assistant requests
+
+Short requests beside a run go through `ask` on the provider and `apps/server/src/assistant.ts`: `suggest` offers next steps after a reply, `complete` finishes the prompt the user is typing (Tab accepts it) and `name` names a project. They see the current parts, joints and conversation, use the quick model and never change files.
+
+`talk` answers aloud for the whole team. It takes what the user said, or `progress` or `finished` when the team should speak up by itself, and the last spoken turns, which are not stored. It also sees the live run: who works on what, the newest steps and what came out. The reply holds the words to read, the parts and agents they name, and an action. `send` hands a request to the ordinary chat, or to its queue while a run is working; the spokesperson never changes a design itself. A newer question for the same design cancels the older one.
+
+Speech stays in the browser (`apps/web/src/features/voice`): SpeechRecognition listens, speechSynthesis reads, and neither needs a key. Chrome, Edge and Safari can listen, Firefox cannot, and Chrome sends the sound to Google to recognize it. The server never receives sound. While the app speaks it keeps listening, so the user can cut in; words that match its own text are dropped as echo. Phones cannot do both, so there a tap on the orb interrupts. The `Permissions-Policy` header must allow `microphone=(self)`.
+
+A design created without a name is stored as `New project` with `unnamed: true`. Its first message starts a naming request beside the run. When that request fails, the name comes from the words of the message. A name the user has set is never replaced.
 
 ## Local Grok Build
 
@@ -165,4 +206,16 @@ To stop a run, POST the experiment ID and session ID as JSON to `/trpc/agent.can
 
 Grok receives a temporary prompt, a copy of the two source files, an optional review image, a file tool allowlist and a five-minute deadline. Only successful runs can publish regular source files back to the workspace. The host supplies history directly. The agent cannot run shell commands. The harness runs the generated design separately in Docker. The CLI's strict sandbox does not enforce network isolation on macOS. Keep this unauthenticated server on loopback for trusted local use.
 
-To switch providers, implement `AgentProvider` inside `@repo/agent` and select it in `apps/server/src/agent-provider.ts`. Emit only public messages and tool status, throw on failure, and stop the process on cancellation. The server owns terminal events and the harness owns file publication.
+## Claude runs
+
+Claude gets the host tools in `apps/server/src/design-tools.ts`: `apply_edits` changes both files and builds them in one step, and writes nothing that does not build. `check_design`, `view_design`, `measure_design`, `run_simulation` and `cad_reference` build, show, measure, simulate and look up the Replicad API.
+
+The lead can build a team (`team.ts`). `delegate` starts specialists with a role (modeler, mechanism, tester or reviewer) and returns at once, so the lead keeps working beside them. Up to three work at the same time and up to six join one run. All of them share the workspace and their edits go through one queue. They talk with `send_message` to one member or everyone and with `ask_teammate`, which waits for an answer. Any message ends that wait, so two members that ask each other are never stuck. After a change the others read who changed which parts with their next step. `wait_for_team` gives the lead messages, reports and, once everyone is done, the state of the combined design.
+
+A specialist that is done keeps its conversation: `RunOptions.standby` holds its run open and a message by name wakes it, so a reviewer can send work back. The lead's run ends when nobody works any more and it has read every report. Testers and reviewers cannot edit. Specialists cannot delegate, move the user's camera or change the test world. `agent.team` carries the whole team whenever a status, a focus or a current step changes, and is stored with the reply. Notes between members are `agent.progress` events of kind `note` with `actor` and `to`.
+
+`apps/server/src/demo-provider.ts` is a scripted provider for local development without an API key. It builds one small rover with the real tools and a real team.
+
+A run is stopped after seven minutes of silence or 45 minutes in total. After 30 minutes the lead and its team are asked to finish. The provider asks again after a dropped connection, an overload or five silent minutes, because the conversation only grows when an answer is complete.
+
+To switch providers, implement `AgentProvider` inside `@repo/agent` and select it in `apps/server/src/agent-provider.ts`. Emit only public messages, `agent.progress` lines and tool status, throw on failure, and stop the process on cancellation. The server owns terminal events and the harness owns file publication.
