@@ -266,6 +266,14 @@ What a run did, kept with the reply. Rows are one grid: a 16px icon or dot, the 
 - **Specialists** stand under the step that brought them in, each under its 16px mark and name. Elsewhere a specialist's row carries a square 8px chip in its color before the name. Square means who, round means state.
 - Replies from before the log keep Fluid ThinkingSteps.
 
+### Team panel (`TeamPanel.tsx`, `TeamNotes.tsx`, `TeamMap.tsx`)
+
+Who builds the design and what they tell each other. One line with the facts opens it; while it is open, a Fluid tab switch beside that line shows the exchange as **Notes** (a thread to read) or as a **Map** (who writes to whom). The choice is kept for every conversation. The member list stands with both.
+
+- **Map:** the members stand on a ring, the lead on top. A thin line leads from the lead to everyone it gave work; a line grows with the notes on it and carries their number, off any crossing. The number is a button: it opens the notes of that pair below the map and the other lines step back.
+- **Motion:** a note travels as its writer's mark along the line to its reader, whose chip answers with the pressed fill for 0.7 s. A dashed line runs between a member that waits and the one it waits for. With reduced motion nothing travels; only the reader's chip answers.
+- **Replay:** after the run the exchange plays again from the first task to the last report, with the note of each step in a block of fixed height.
+
 **The Team Color Rule.** A specialist's color comes from `memberColor` in `entities/team` and is the same in the log, the team panel and on the model. It fills a mark or a chip and nothing else: never text, a row or a border, and never one of the five status hues for a state.
 
 ### Directions (`WhereNext.tsx`)
