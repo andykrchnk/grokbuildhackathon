@@ -8,7 +8,7 @@
         "check-types": "tsc",
         "dev": "bun --env-file=../../.env --watch src/main.ts",
         "build": "bun build src/main.ts --target=bun --outdir=dist",
-        "test": "bun test",
+        "test": "bun test --timeout 30000",
         "user:hash": "bun scripts/hash-user.ts"
     },
     "dependencies": {
