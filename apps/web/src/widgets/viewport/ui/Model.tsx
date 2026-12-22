@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useState, useRef, type ReactNode, 
 import { useFrame, useThree } from '@react-three/fiber';
 import { type Group, Quaternion } from 'three';
 
-import { playback, useSimulation } from '@/entities/simulation';
+import { currentPose, playback } from '@/entities/simulation';
 import { createSurfaces, describeLook, prepareModel, pruneShapes, useAssembly, useMaterialTrial, type ShapeCache } from '@/entities/assembly';
 
 /** Outlines are for the eye only: a click goes to the part behind them. */
@@ -68,23 +68,17 @@ export function Model({ prepared, group, simple, children }: ModelProps) {
         scenery.current?.scale.copy(group.current.scale);
         playback.advance(delta);
 
-        const { time, result, live } = useSimulation.getState();
+        const pose = currentPose();
 
-        const index = result ? time / result.config.timeStep : 0;
-
-        const frame = result?.frames[Math.floor(index)];
-
-        const next = result?.frames[Math.ceil(index)];
+        const fraction = pose?.fraction ?? 0;
 
         for (const [i, part] of prepared.parts.entries()) {
 
             const mesh = group.current.children[i];
 
-            const from = live?.transforms[part.id] ?? frame?.transforms[part.id] ?? part.transform;
+            const from = pose?.from[part.id] ?? part.transform;
 
-            const to = live ? from : (next?.transforms[part.id] ?? from);
-
-            const fraction = index - Math.floor(index);
+            const to = pose?.to[part.id] ?? from;
 
             mesh.position.copy(from.position).lerp(to.position, fraction);
 

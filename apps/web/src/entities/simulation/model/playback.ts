@@ -2,7 +2,7 @@ import { create } from 'zustand';
 
 import type { SimulationResult } from '@repo/types';
 
-import { trackLive, type LiveFrame, type LivePose } from './followed.ts';
+import { advanceLive, trackLive, type LiveFrame, type LivePose, type Pose } from './followed.ts';
 
 export const speeds = [0.25, 0.5, 1, 2];
 interface PlaybackState {
@@ -17,6 +17,22 @@ export const useSimulation = create<PlaybackState>(() => ({ live: null, time: 0,
 
 const update = useSimulation.setState;
 
+/** The pose on screen: the agent's running simulation, or the recording at its current time. */
+export function currentPose({ live, result, time }: Pick<PlaybackState, 'live' | 'result' | 'time'> = useSimulation.getState()): Pose | undefined {
+
+    if (live) return live.shown;
+
+    if (!result) return undefined;
+
+    const index = time / result.config.timeStep;
+
+    const at = Math.floor(index);
+
+    const from = result.frames[at]?.transforms;
+
+    return from && { from, to: result.frames[Math.ceil(index)]?.transforms ?? from, fraction: index - at };
+}
+
 export const playback = {
     live: (frame: LiveFrame | null) => update(({ live }) => ({ live: frame && trackLive(live, frame) })),
     reset: () => update({ time: 0, playing: false }),
@@ -26,7 +42,14 @@ export const playback = {
     advance: (delta: number) =>
         update((state) => {
 
-            const { time, speed, playing, duration } = state;
+            const { live, time, speed, playing, duration } = state;
+
+            if (live) {
+
+                const next = advanceLive(live, delta);
+
+                return next === live ? state : { live: next };
+            }
 
             if (!playing) return state;
 

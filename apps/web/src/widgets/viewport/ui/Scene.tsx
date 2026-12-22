@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import { CameraControls, CameraControlsImpl, GizmoHelper, GizmoViewport, Grid } from '@react-three/drei';
@@ -57,7 +57,7 @@ const span = { width: 0.88, height: 0.76 };
 // Settling times in seconds. A release glides out in about a quarter second;
 // while dragging the camera trails the pointer only slightly. Reduced motion
 // moves instantly and focus or reset jump instead of flying.
-const smooth = { settle: 0.22, drag: 0.06 };
+const smooth = { settle: 0.22, drag: 0.06, climb: 0.2 };
 
 const { ACTION } = CameraControlsImpl;
 
@@ -111,41 +111,38 @@ function Controls({ prepared, inset, onCourse }: { prepared: ReturnType<typeof u
 
     const scratch = useMemo(() => ({ position: new Vector3(), target: new Vector3(), offset: new Vector3() }), []);
 
-    // Move camera and target together by a world offset, keeping any glide
-    // in progress (the end values carry it).
-    const shift = useCallback(
-        (offset: Vector3) => {
-
-            const controls = ref.current;
-
-            if (!controls) return;
-
-            controls.getPosition(scratch.position, true).add(offset);
-            controls.getTarget(scratch.target, true).add(offset);
-            void controls.setLookAt(scratch.position.x, scratch.position.y, scratch.position.z, scratch.target.x, scratch.target.y, scratch.target.z, false);
-        },
-        [scratch],
-    );
-
-    // A tracked vehicle carries the camera with it.
-    useFrame(() => {
+    // A tracked vehicle carries the camera with it. This runs after the model has moved (-2) and
+    // before the controls place the camera (-1), so both are drawn at the same moment.
+    useFrame((_, delta) => {
 
         const controls = ref.current;
 
         if (!controls) return;
 
-        const { x, y, z } = trackedOffset(prepared?.scale, scratch.offset, onCourse);
+        const offset = trackedOffset(prepared?.scale, scratch.offset, onCourse);
 
-        if (followed.current.equals(scratch.offset)) return;
+        const before = followed.current;
+
+        // The view rises with a slope but not with every bump the wheels take. A jump in time is no bump.
+        const rise = offset.y - before.y;
+
+        if (Math.abs(rise) > 0.001 && !reduced && Math.hypot(offset.x - before.x, offset.z - before.z) < 1) offset.y = before.y + rise * (1 - Math.exp(-delta / smooth.climb));
+
+        if (before.equals(offset)) return;
 
         // The stage bounds the orbit point only while the model stays home. Setting it moves a
         // point outside back to the edge, so the camera has to be home first.
         controls.setBoundary(undefined);
-        shift(new Vector3(x, y, z).sub(followed.current));
-        followed.current.set(x, y, z);
 
-        if (x === 0 && y === 0 && z === 0) controls.setBoundary(stage);
-    });
+        // Both the point the view turns around and the one it glides to move along. Setting a new
+        // view instead would end every turn, zoom and glide the user has under way.
+        scratch.target.subVectors(offset, before);
+        controls['_target'].add(scratch.target);
+        controls['_targetEnd'].add(scratch.target);
+        before.copy(offset);
+
+        if (offset.lengthSq() === 0) controls.setBoundary(stage);
+    }, -1.5);
 
     // Keep the user's orbit, pan and relative zoom when the canvas is resized or partly
     // covered. A cover glides in with its panel; a resize follows the window at once.
