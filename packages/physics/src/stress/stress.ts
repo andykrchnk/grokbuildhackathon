@@ -11,12 +11,13 @@ import {
     type StressTest,
 } from '@repo/types';
 
-import { bodies, coarsen, createGrid, type Grid, pick, THIN } from './grid.ts';
+import { bodies, coarsen, createGrid, type Grid, pick } from './grid.ts';
 import { addPush, addWeight, type Push, traction } from './load.ts';
 import { buckle, ring } from './modes.ts';
 import { type Field, freeSkin, moveSkin, principal, readField, stressAt, vonMises } from './recover.ts';
 import { cross, eigen, type Face, faceAt, halve, type Lattice, nameEdge, type Point, readSurface, refine, type Samples, sampleFaces, type Skin, type Surface } from './surface.ts';
-import { createSystem, gather, type Grip, gripOf, locate, product, refineAnswer, solve, type System } from './system.ts';
+import { createSystem, gather, type Grip, gripOf, type Level, locate, product, refineAnswer, solve, type System } from './system.ts';
+import { isWallFurthest, strainWalls, THIN } from './thin.ts';
 import { nameFace, nameMotion, point, short, showFace, spot, vector } from './words.ts';
 
 export interface StressProblem {
@@ -56,8 +57,30 @@ const HIDDEN = { hole: 3, rounding: 2 };
 /** Share of the deformation that may still be wrong before the numbers count as unsettled. */
 const UNSETTLED = 1e-3;
 
-/** Share of the highest stress from which a wall counts as one that carries the load. */
-const CARRIES = 0.25;
+/** How many of its lowest frequencies a part gets, unless walls that are too thin hide some. */
+const TONES = 3;
+
+/** Share of the highest stress from which a thin wall counts as one that carries the load, and how far off a guess at its bending may be. */
+const CARRIES = 0.75,
+    GUESS = 1.5;
+
+/** Below this share of its pull, bending does not matter: a wall that is only pulled comes out right, however thin it is. */
+const BENT = 0.2;
+
+/** A bend that the coarser grid shows less than half of is too thin for the cells, and may really be stressed this many times as much. */
+const GROWS = 2;
+
+/** How far below the skin, in cells, such a bend may end. */
+const SHALLOW = [1.5, 2, 2.5, 3];
+
+/** Share of the highest stress from which such a bend is worth a finer grid. */
+const RISING = 0.35;
+
+/** How far around a point, in cells, the wall has to look like that too. One point also reads low where larger cells cut a curved skin. */
+const AROUND = 4;
+
+/** Share of the highest stress from which bending makes a thin wall move, and not what it stands on. */
+const BENDS = 0.02;
 
 /** About how many points the picture of a part gets, and how many more go where the stress changes quickly. */
 const POINTS = 7000,
@@ -141,7 +164,7 @@ function attempt({ density, strength, test }: Omit<StressProblem, 'mesh'>, surfa
 
     const started = performance.now();
 
-    const { grid: whole, reach } = cut(surface, target);
+    const { grid: whole, used, reach } = cut(surface, target);
 
     const lattice = { origin: whole.origin, step: whole.size.map((edge) => edge / 2) };
 
@@ -195,6 +218,12 @@ function attempt({ density, strength, test }: Omit<StressProblem, 'mesh'>, surfa
 
     const before = wide && readSkin(system.levels[1], wide, close, touched, measure).value;
 
+    const readBefore = (spots: Spots) => (wide ? readSkin(system.levels[1], wide, spots, touched, measure).value : new Float64Array(spots.owners.length));
+
+    // When the highest stress sits in such a bend itself, nothing hides behind it.
+    const rising =
+        before && before[peak] * GROWS > closeStress[peak] ? findRising(grid, skin, stress, closeStress[peak], readBefore, (points) => markHolds(grid, held, points)) : 0;
+
     const change = before && closeStress[peak] ? Math.abs(closeStress[peak] - before[findPeak(before, nearHold)]) / closeStress[peak] : 0;
 
     const modulus = strength.youngGPa * 1000;
@@ -244,7 +273,7 @@ function attempt({ density, strength, test }: Omit<StressProblem, 'mesh'>, surfa
         ...(applied && work > 0 && { stiffnessNPerMm: short(applied.value ** 2 / work) }),
         ...(factor && { buckling: short(factor) }),
         // A part that is free to slide has no lowest frequency of its own.
-        frequenciesHz: known?.frequenciesHz ?? (drift ? [] : ring(system, modulus, density * 1e-12, 3).map(short)),
+        frequenciesHz: known?.frequenciesHz ?? (drift ? [] : ring(system, modulus, density * 1e-12, TONES).map(short)),
         massG: short(volume * density * 1e-6),
         volumeMm3: short(volume),
         sizeMm: short(Math.hypot(...surface.high.map((v, k) => v - surface.low[k]))),
@@ -261,7 +290,22 @@ function attempt({ density, strength, test }: Omit<StressProblem, 'mesh'>, surfa
 
     const hidden = findHidden({ surface, grid, held, skin, stress, peakMPa, edge });
 
-    const thin = findThin(grid, field, measure, peakMPa);
+    const thin = findThin(
+        fine,
+        field,
+        u,
+        strength.poisson,
+        measure,
+        peakMPa,
+        isWallFurthest(
+            grid,
+            held.map(({ samples }) => samples.at),
+            skin.points,
+            move,
+        ),
+    );
+
+    const isFlimsy = Boolean(snap?.wall ?? snap?.isRough);
 
     figures.doubts = doubtsOf(figures, {
         surface,
@@ -270,21 +314,28 @@ function attempt({ density, strength, test }: Omit<StressProblem, 'mesh'>, surfa
         peakFace: close.owners[peak],
         nearHold: nearHold[peak],
         dropped,
+        isPatched: surface.solids > bodies(whole).sizes.length,
         held,
         hidden,
         isSettled: left < UNSETTLED,
         isThin: Boolean(thin),
-        mayBuckle: Boolean(snap && !snap.isSettled && snap.factor),
+        isHiding: rising * GROWS > 1,
+        buckles: snap?.factor ? (snap.isSettled ? (isFlimsy ? 'sooner' : undefined) : 'somewhere') : undefined,
     });
 
     // A finer grid only helps with what it can show.
-    const finer = Math.cbrt(target / FINE_CELLS);
+    const finer = Math.cbrt(used / FINE_CELLS);
 
     return {
         isThin: Boolean(thin),
-        isSettled: !snap || snap.isSettled,
+        isSettled: (!snap || (snap.isSettled && !isFlimsy)) && (drift || figures.frequenciesHz.length === TONES),
         answer: { figures, field: pack(skin, surface, stress, move, reachMm) },
-        isUnclear: figures.check.change >= UNSURE || (thin && thin >= THIN * finer) || hidden.some(({ cells, least }) => cells < least && cells >= least * finer),
+        isUnclear:
+            used < FINE_CELLS &&
+            (figures.check.change >= UNSURE ||
+                (thin ? thin >= THIN * finer : rising > RISING) ||
+                (isFlimsy && (snap?.wall?.share ?? THIN) >= THIN * finer) ||
+                hidden.some(({ cells, least }) => cells < least && cells >= least * finer)),
     };
 }
 
@@ -317,23 +368,73 @@ interface Hidden {
     least: number;
 }
 
-/** Usual thickness of the walls that are too thin for the cells and carry a good part of the load, as a share of a cell. */
-function findThin({ index, thin }: Grid, field: Field, measure: Measure, peakMPa: number) {
+/** Usual thickness of the walls that are too thin for the cells and take a good part of the load or bend furthest, as a share of a cell. */
+function findThin(level: Level, field: Field, u: Float64Array, poisson: number, measure: Measure, peakMPa: number, isFurthest: boolean) {
+
+    const { index, thin } = level.grid;
 
     const shares: number[] = [];
 
-    for (const [place, share] of thin ?? []) {
+    for (const [place, bent] of strainWalls(level, field, u, poisson)) {
 
-        const cell = index[place];
+        const { share, isFoot } = thin!.get(place)!;
 
-        if (cell < 0) continue;
+        // The foot of a wall is pulled along by what it stands on.
+        const pulled = isFoot ? 0 : Math.max(...Array.from({ length: 8 }, (_, q) => index[place] * 8 + q).map((q) => (field.volume[q] ? measure(field.stress, q).value : 0)));
 
-        const isLoaded = Array.from({ length: 8 }, (_, q) => cell * 8 + q).some((q) => field.volume[q] && measure(field.stress, q).value > CARRIES * peakMPa);
+        const isPulled = bent < BENT * pulled;
 
-        if (isLoaded) shares.push(share);
+        if ((!isPulled && pulled + GUESS * bent > CARRIES * peakMPa) || (isFurthest && bent > BENDS * peakMPa)) shares.push(share);
     }
 
     return shares.sort((a, b) => a - b)[shares.length >> 1];
+}
+
+/** Whether the part ends a few cells below a point of its skin. */
+function isShallow({ index, counts, origin, size }: Grid, { points, normals }: Skin, v: number) {
+
+    return SHALLOW.some((depth) => {
+
+        const [x, y, z] = [0, 1, 2].map((k) => Math.floor((points[v * 3 + k] - origin[k]) / size[k] - depth * normals[v * 3 + k]));
+
+        const isInside = x >= 0 && y >= 0 && z >= 0 && x < counts[0] && y < counts[1] && z < counts[2];
+
+        return !isInside || index[x + counts[0] * (y + counts[1] * z)] < 0;
+    });
+}
+
+/** The highest stress in thin walls, away from the holds, that the coarser grid shows less than half of, as a share of the peak. */
+function findRising(grid: Grid, skin: Skin, stress: Float64Array, peakMPa: number, readBefore: (spots: Spots) => Float64Array, distanceOf: (points: Float64Array) => Float64Array) {
+
+    const owners = ownersOf(skin);
+
+    const high = [...stress.keys()].filter((v) => stress[v] > RISING * peakMPa && isShallow(grid, skin, v));
+
+    const pick = (list: Float64Array) => Float64Array.from(high.flatMap((v) => [list[v * 3], list[v * 3 + 1], list[v * 3 + 2]]));
+
+    const points = pick(skin.points);
+
+    const before = readBefore({ points, normals: pick(skin.normals), owners: high.map((v) => owners[v]) });
+
+    const nearHold = distanceOf(points);
+
+    const low = high.map((v, i) => nearHold[i] > 1.2 && before[i] * GROWS < stress[v]);
+
+    const isWall = (i: number) => {
+
+        let balance = 0;
+
+        for (let j = 0; j < high.length; j++) if ([0, 1, 2].every((k) => Math.abs(points[j * 3 + k] - points[i * 3 + k]) < AROUND * grid.size[k])) balance += low[j] ? 1 : -1;
+
+        return balance >= 0;
+    };
+
+    const worst = [...low.keys()]
+        .filter((i) => low[i])
+        .sort((i, j) => stress[high[j]] - stress[high[i]])
+        .find(isWall);
+
+    return worst === undefined ? 0 : stress[high[worst]] / peakMPa;
 }
 
 /** Small details that could really be the weakest spot: the stress around them is high enough for that. */
@@ -376,19 +477,25 @@ function findHidden(input: { surface: Surface; grid: Grid; held: HeldFace[]; ski
     return [];
 }
 
-/** Cuts the part into cells and says how far from its skin a point may lie. */
+/** Cuts the part into cells, more than asked when that opens a slot, and says how far from its skin a point may lie. */
 function cut(surface: Surface, target: number) {
 
-    let grid: Grid;
+    let grid: Grid,
+        used = target;
 
     try {
 
         grid = createGrid(surface, target);
 
-        // A slot that the cells shut would make one solid piece of two, so it is worth smaller ones.
-        const finer = grid.gaps?.slot !== undefined && target < FINE_CELLS ? createGrid(surface, FINE_CELLS) : undefined;
+        const { slot } = grid.gaps ?? {};
 
-        if (finer && finer.gaps?.slot === undefined) grid = finer;
+        // A slot that the cells shut would make one solid piece of two, so it is worth smaller ones, unless they shut it too.
+        if (slot !== undefined && target < FINE_CELLS && (!slot || slot > Math.min(...grid.size) * Math.cbrt(target / FINE_CELLS))) {
+
+            const finer = createGrid(surface, FINE_CELLS);
+
+            if (finer.gaps?.slot === undefined) [grid, used] = [finer, FINE_CELLS];
+        }
     } catch (error) {
 
         throw new DesignFormatError(error instanceof Error ? error.message : 'This part cannot be cut into cells.');
@@ -396,7 +503,7 @@ function cut(surface: Surface, target: number) {
 
     if (!grid.cells.length) throw new DesignFormatError('This part has no volume to test.');
 
-    return { grid, reach: Math.max(1, 0.03 * Math.hypot(...surface.high.map((v, k) => v - surface.low[k]))) };
+    return { grid, used, reach: Math.max(1, 0.03 * Math.hypot(...surface.high.map((v, k) => v - surface.low[k]))) };
 }
 
 function findFaces(surface: Surface, on: Hold['on'], reach: number, name: string) {
@@ -1174,15 +1281,19 @@ interface Case {
     /** Cells between the highest stress and the nearest hold. */
     nearHold: number;
     dropped: number;
+    /** The cells hold solids together that nothing in the drawing does. */
+    isPatched: boolean;
     held: HeldFace[];
     hidden: Hidden[];
     isSettled: boolean;
     isThin: boolean;
-    /** It buckles at some load that could not be worked out. */
-    mayBuckle: boolean;
+    /** A bend that hardly shows yet may be stressed more than the place with the highest stress. */
+    isHiding: boolean;
+    /** It buckles at a load that could not be worked out, or before the one that was. */
+    buckles?: 'somewhere' | 'sooner';
 }
 
-function doubtsOf(figures: StressFigures, { surface, grid, peakAt, peakFace, nearHold, dropped, held, hidden, isSettled, isThin, mayBuckle }: Case): Doubt[] {
+function doubtsOf(figures: StressFigures, { surface, grid, peakAt, peakFace, nearHold, dropped, isPatched, held, hidden, isSettled, isThin, isHiding, buckles }: Case): Doubt[] {
 
     const doubts: Doubt[] = [];
 
@@ -1205,7 +1316,14 @@ function doubtsOf(figures: StressFigures, { surface, grid, peakAt, peakFace, nea
 
     if (!isSettled) doubts.push({ kind: 'detail', text: 'The calculation did not settle, because the part is too intricate for it. Every number here is rough.' });
 
-    if (mayBuckle) doubts.push({ kind: 'detail', text: 'The part may buckle, but the load for that could not be worked out.' });
+    if (buckles)
+        doubts.push({
+            kind: 'detail',
+            text:
+                buckles === 'sooner'
+                    ? 'The part may buckle sooner than it says, because its walls are too thin for the cells of this calculation.'
+                    : 'The part may buckle, but the load for that could not be worked out.',
+        });
 
     const slot = grid.gaps?.slot;
 
@@ -1216,8 +1334,16 @@ function doubtsOf(figures: StressFigures, { surface, grid, peakAt, peakFace, nea
                 (slot ? 'A gap of ' + short(Number(slot.toPrecision(2))) + ' mm' : 'A narrow gap') +
                 ' is too narrow for this calculation and counts as solid, so the part is weaker than it says.',
         });
+    else if (isPatched)
+        doubts.push({
+            kind: 'detail',
+            text: 'The part is made of solids that touch or overlap but were never fused. They count as one here, so the numbers where they meet are rough.',
+        });
 
     if (isThin) doubts.push({ kind: 'detail', text: 'The walls are thinner than the cells of this calculation, so the part may bend further and be stressed more than it says.' });
+    // A sharp corner makes the highest stress just as rough.
+    else if (isHiding && !doubts.some(({ kind }) => kind === 'corner'))
+        doubts.push({ kind: 'detail', text: 'Some walls are hardly thicker than the cells of this calculation. They may really be stressed up to twice as much as it says.' });
 
     if (hidden.length) {
 

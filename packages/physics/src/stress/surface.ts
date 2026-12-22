@@ -36,6 +36,8 @@ export interface Surface {
     volume: number;
     /** Ends of the sharp inside edges, where the calculated stress has no limit. */
     corners: Float64Array;
+    /** How many solids it is made of, or a few more when they share a face. More than one when they were never fused. */
+    solids: number;
 }
 
 const CREASE = Math.cos((40 * Math.PI) / 180);
@@ -251,7 +253,44 @@ function split(points: Float64Array, triangles: Uint32Array, flats: Float64Array
         faceOf,
         faces: found.map(([, face]) => face),
         corners: insideCorners(points, triangles, flats, around),
+        solids: countSolids(points, triangles, around),
     };
+}
+
+/** Pieces that merely touch may share an edge too, but then four triangles meet there. */
+function countSolids(points: Float64Array, triangles: Uint32Array, around: Map<number, number[]>) {
+
+    const sets = createSets(triangles.length / 3);
+
+    let open: number | undefined;
+
+    for (const list of around.values()) {
+
+        if (list.length === 2) sets.join(list[0], list[1]);
+
+        // Where the mesh has a hole, nobody can tell the pieces apart.
+        if (list.length === 1) {
+
+            open ??= list[0];
+            sets.join(list[0], open);
+        }
+    }
+
+    const volumes = new Map<number, number>();
+
+    for (let t = 0; t * 3 < triangles.length; t++) {
+
+        const [a, b, c] = [0, 1, 2].map((e) => [0, 1, 2].map((k) => points[triangles[t * 3 + e] * 3 + k] - points[triangles[0] * 3 + k]) as Point);
+
+        const n = cross(b, c);
+
+        const root = sets.find(t);
+
+        volumes.set(root, (volumes.get(root) ?? 0) + a[0] * n[0] + a[1] * n[1] + a[2] * n[2]);
+    }
+
+    // The skin of a hollow faces the other way.
+    return [...volumes.values()].filter((volume) => volume > 0).length;
 }
 
 /** Edges where two faces meet like the inside of a box. */

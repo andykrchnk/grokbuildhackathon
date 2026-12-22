@@ -21,6 +21,21 @@ const TOUCHING = 1e-4;
 /** How many cells away the two sides of a gap may join for it to be a groove. */
 const SHALLOW = 3;
 
+/** The two sides of a groove face each other more than this. Parallel walls do it by 1, those of a notch of 60 degrees by a half and those of a square corner by 0. */
+const FACING = 0.45;
+
+/** A gap that leaves less than this share of the wall it is cut into makes the part weaker, so it is no groove. */
+const LEFT = 0.7;
+
+/** A cut up to this many cells wide is looked at even where the cells leave it open. In a wider one the thin wall left behind it shows by itself. */
+const WIDE = 3.5;
+
+/** What is left of a wall behind a cut comes out too stiff when it fills less than this share of a cell. */
+const HIDES = 0.9;
+
+/** One of the three axes always meets a wall steeper than this. */
+const STEEP = 0.57;
+
 /** How far a thin wall may be from where the line beside it says, in cells. */
 const SAME = 0.1;
 
@@ -218,10 +233,11 @@ function tellApart({ surface, axes, grid, nodes, lumps, lumpOf, cellOf, volume, 
 
     const { origin, size, counts, cells, index } = grid;
 
-    const reached = new Int32Array(lumpOf.length).fill(-1);
+    // The number of the group that each lump was last found in. Numbers only go up.
+    const groupOf = new Int32Array(lumpOf.length);
 
-    let visit = 0,
-        width = Infinity,
+    let groups = 0,
+        slot = Infinity,
         isShut = false;
 
     const isNear = (cell: number, node: number[], reach: number) => {
@@ -235,37 +251,47 @@ function tellApart({ surface, axes, grid, nodes, lumps, lumpOf, cellOf, volume, 
         return x >= -reach && x < reach && y >= -reach && y < reach && z >= -reach && z < reach;
     };
 
-    /** Marks what hangs together with a lump through cells no further away than this, and says how many cells it would fill. */
-    const spread = (from: number, node: number[], reach: number) => {
+    /** Puts these lumps into groups that hang together through cells no further away than this, and says how many cells each group would fill. */
+    const group = (list: number[], node: number[], reach: number) => {
 
-        visit++;
-        reached[from] = visit;
+        const first = groups + 1;
 
-        const queue = [from];
+        const sums = new Map<number, number>();
 
-        let sum = 0;
+        for (const start of list) {
 
-        while (queue.length) {
+            if (groupOf[start] >= first) continue;
 
-            const lump = queue.pop()!;
+            groupOf[start] = ++groups;
 
-            sum += volume[lump];
+            const queue = [start];
 
-            joined.each(lump, (other) => {
+            let sum = 0;
 
-                if (reached[other] === visit || !isNear(cellOf[other], node, reach)) return;
+            while (queue.length) {
 
-                reached[other] = visit;
-                queue.push(other);
-            });
+                const lump = queue.pop()!;
+
+                sum += volume[lump];
+
+                joined.each(lump, (other) => {
+
+                    if (groupOf[other] === groups || !isNear(cellOf[other], node, reach)) return;
+
+                    groupOf[other] = groups;
+                    queue.push(other);
+                });
+            }
+
+            sums.set(groups, sum);
         }
 
-        return sum;
+        return sums;
     };
 
-    const isReached = (lump: number) => reached[lump] === visit;
-
     const grooves: number[] = [];
+
+    const edge = Math.max(...size);
 
     const row = counts[0] + 1,
         level = row * (counts[1] + 1);
@@ -289,44 +315,86 @@ function tellApart({ surface, axes, grid, nodes, lumps, lumpOf, cellOf, volume, 
             if (cell >= 0) near.push(...lumps[cell]);
         }
 
-        if (near.length < 2) continue;
+        if (near.length < 2 || group(near, node, 1).size < 2) continue;
 
-        spread(near[0], node, 1);
+        let sides = group(near, node, SHALLOW);
 
-        if (near.every(isReached)) continue;
+        // A crumb at the skin that lost touch with its part does not make the gap a deep one.
+        for (const [id, sum] of sides) if (sum <= 1) sides.delete(id);
 
-        // A crumb at the skin that lost touch with its part does not close anything.
-        const sides = near.filter((lump) => spread(lump, node, SHALLOW) > 1);
-
-        if (sides.length < 2) continue;
-
-        spread(sides[0], node, SHALLOW);
-
-        const isShallow = sides.every(isReached);
+        const isDeep = sides.size > 1;
 
         // The two sides of a groove are known only from here, without its end.
-        if (isShallow) spread(sides[0], node, 1);
+        if (!isDeep) sides = group(near, node, 1);
 
-        const across = widthAt(surface, axes, grid, node, (p) => isReached(lumpOf[p]));
+        const way = findWay(surface, axes, grid, node, (p, q) => {
 
-        if (!isShallow) {
+            const [a, b] = [groupOf[lumpOf[p]], groupOf[lumpOf[q]]];
+
+            return a !== b && sides.has(a) && sides.has(b);
+        });
+
+        if (isDeep || (way && wallLeft(surface, axes[way.w], grid, way).share < LEFT)) {
 
             isShut = true;
-            width = Math.min(width, across);
+            slot = Math.min(slot, way?.width ?? Infinity);
         }
-        // The skin of a solid part goes in and out of the cells too, but no line leaves it and comes back.
-        else if (Number.isFinite(across)) grooves.push(...node.map((n, k) => origin[k] + n * size[k]));
+        // The skin of a smooth part goes in and out of the cells too, but it does not face itself there.
+        else if (way) grooves.push(...node.map((n, k) => origin[k] + n * size[k]));
     }
 
-    return { ...(isShut && { slot: Number.isFinite(width) ? width : 0 }), grooves: Float64Array.from(grooves) };
+    for (const way of narrowWays(surface, axes, grid)) {
+
+        // Only the narrowest one is told.
+        if (way.width > slot - TOUCHING) continue;
+
+        const { share, left } = wallLeft(surface, axes[way.w], grid, way);
+
+        // The cells leave a wide cut open. They only miss how much a thin rest of the wall bends behind it.
+        if (share >= LEFT || (way.width > edge && !(left > 0 && left < edge * HIDES))) continue;
+
+        isShut = true;
+        slot = way.width;
+    }
+
+    return { ...(isShut && { slot: Number.isFinite(slot) ? slot : 0 }), grooves: Float64Array.from(grooves) };
 }
 
-/** Narrowest way across a gap beside a corner of the cells, from material on one side of it to material on the other. */
-function widthAt({ flats }: Surface, axes: Stretches[], { size, counts }: Grid, node: number[], isOnOneSide: (piece: number) => boolean) {
+/** A way across a gap, from the end of stretch `s` on a line along axis `w` to the start of the next one. */
+interface Way {
+    w: number;
+    line: number;
+    s: number;
+    /** Across the gap at right angles, in mm. */
+    width: number;
+    /** Whether the line meets the walls steeply. One along them says little about a curved gap. */
+    isSteep: boolean;
+}
 
-    let width = Infinity;
+/**
+ * Measures the way across the gap behind a stretch. There is none when the walls on both sides do not face each
+ * other, as where a line runs along the skin of a smooth part and dips in and out of it.
+ */
+function measureWay({ flats }: Surface, { from, to, enter, leave }: Stretches, size: Grid['size'], w: number, line: number, s: number): Way | undefined {
 
-    axes.forEach(({ starts, from, to, enter, leave, pieces }, w) => {
+    const [a, b] = [leave[s] * 3, enter[s + 1] * 3];
+
+    const facing = -(flats[a] * flats[b] + flats[a + 1] * flats[b + 1] + flats[a + 2] * flats[b + 2]);
+
+    if (facing <= FACING) return undefined;
+
+    const lean = (flats[a + w] - flats[b + w]) / 2;
+
+    // At its round end a gap gets shorter to cross, but it is no narrower for that.
+    return { w, line, s, width: ((from[s + 1] - to[s]) * size[w] * lean) / facing, isSteep: lean > STEEP };
+}
+
+/** Finds the narrowest way across a gap beside a corner of the cells. */
+function findWay(surface: Surface, axes: Stretches[], { size, counts }: Grid, node: number[], isApart: (p: number, q: number) => boolean) {
+
+    let found: Way | undefined;
+
+    axes.forEach(({ starts, from, to, pieces }, w) => {
 
         const u = (w + 1) % 3,
             v = (w + 2) % 3;
@@ -337,19 +405,161 @@ function widthAt({ flats }: Surface, axes: Stretches[], { size, counts }: Grid, 
 
                 const line = j * counts[u] * SPLIT + i;
 
-                for (let s = starts[line]; s + 1 < starts[line + 1]; s++) {
+                const last = starts[line + 1] - 1;
 
-                    if (to[s] <= node[w] - 1 || from[s + 1] >= node[w] + 1 || isOnOneSide(pieces[s + 1] - 1) === isOnOneSide(pieces[s + 1])) continue;
+                // From the gap that ends behind the low side of these cells to the one that starts before their high side.
+                for (let s = Math.max(starts[line], firstAbove(from, starts[line], last + 1, node[w] - 1) - 1); s < last && to[s] < node[w] + 1; s++) {
 
-                    const lean = (flats[leave[s] * 3 + w] - flats[enter[s + 1] * 3 + w]) / 2;
+                    if (!isApart(pieces[s + 1] - 1, pieces[s + 1])) continue;
 
-                    width = Math.min(width, (from[s + 1] - to[s]) * size[w] * lean);
+                    const way = measureWay(surface, axes[w], size, w, line, s);
+
+                    if (way && (!found || (way.isSteep === found.isSteep ? way.width < found.width : way.isSteep))) found = way;
                 }
             }
         }
     });
 
-    return width;
+    return found as Way | undefined;
+}
+
+/**
+ * Ways across gaps that are only a few cells wide, one for every cell. In a wall with one layer of cells the two
+ * sides of a cut join inside the cell, so no corner tells of it.
+ */
+function* narrowWays(surface: Surface, axes: Stretches[], { size, counts }: Grid) {
+
+    for (const [w, stretches] of axes.entries()) {
+
+        const { starts, from, to } = stretches;
+
+        const { place, stride } = columns(counts, w);
+
+        const seen = new Set<number>();
+
+        for (let line = 0; line + 1 < starts.length; line++) {
+
+            for (let s = starts[line]; s + 1 < starts[line + 1]; s++) {
+
+                if (from[s + 1] - to[s] >= WIDE) continue;
+
+                const at = place(line) + Math.floor((to[s] + from[s + 1]) / 2) * stride;
+
+                if (seen.has(at)) continue;
+
+                const way = measureWay(surface, stretches, size, w, line, s);
+
+                if (!way) continue;
+
+                seen.add(at);
+                yield way;
+            }
+        }
+    }
+}
+
+/** Steps from a line to others beside it, in all directions. */
+const STEPS = [
+    [1, 0],
+    [2, 1],
+    [1, 1],
+    [1, 2],
+    [0, 1],
+    [-1, 2],
+    [-1, 1],
+    [-2, 1],
+];
+
+/**
+ * How much of a wall is left where the cells close a gap in it, as a share of the wall and in mm. Goes along the gap and
+ * straight on through the material at its ends. Load goes around a gap where most is left, so that direction counts.
+ */
+function wallLeft({ flats }: Surface, { starts, from, to, enter, leave }: Stretches, { size, counts }: Grid, { w, line, s, width }: Way) {
+
+    const u = (w + 1) % 3,
+        v = (w + 2) % 3;
+
+    const wide = counts[u] * SPLIT,
+        deep = counts[v] * SPLIT;
+
+    // Where a gap gets wider than a cell and than here, the cells leave it open.
+    const widest = Math.max(1, from[s + 1] - to[s]) + SAME;
+
+    const lean = (k: number) => flats[leave[s] * 3 + k] - flats[enter[s + 1] * 3 + k];
+
+    const shares = STEPS.map(([du, dv]) => {
+
+        const climb = -(du * lean(u) * size[u] + dv * lean(v) * size[v]) / lean(w) / SPLIT / size[w];
+
+        const longest = ((SHALLOW + 1) * SPLIT) / Math.max(Math.abs(du), dv);
+
+        const stride = Math.hypot(du * size[u], dv * size[v], climb * size[w] * SPLIT) / SPLIT;
+
+        let cut = 1,
+            left = 0,
+            closed = 0;
+
+        for (const way of [-1, 1]) {
+
+            const before = left;
+
+            let i = line % wide,
+                j = Math.floor(line / wide),
+                at = (to[s] + from[s + 1]) / 2,
+                length = 0;
+
+            while (length <= longest) {
+
+                i += way * du;
+                j += way * dv;
+                at += way * climb;
+
+                if (i < 0 || j < 0 || i >= wide || j >= deep) break;
+
+                const first = starts[j * wide + i],
+                    end = starts[j * wide + i + 1];
+
+                const next = firstAbove(to, first, end, at);
+
+                if (next < end && from[next] <= at) {
+
+                    left++;
+                    continue;
+                }
+
+                if (next === first || next === end || from[next] - to[next - 1] > widest) break;
+
+                at = (to[next - 1] + from[next]) / 2;
+                length++;
+            }
+
+            // The rest of a longer gap has corners of its own that tell about it.
+            if (length <= longest) cut += length;
+
+            if (left > before) closed++;
+        }
+
+        // A bore has material all around it and is no deeper than wide. The cells know how much of them it leaves empty.
+        if (closed > 1 && cut * stride < width * 1.5) return { share: 1, left: left * stride };
+
+        return { share: left / (left + cut), left: left * stride };
+    });
+
+    return shares.reduce((most, other) => (other.share > most.share ? other : most));
+}
+
+/** The first of some rising numbers that is above a value, or the end. */
+function firstAbove(list: Float64Array, first: number, end: number, value: number) {
+
+    while (first < end) {
+
+        const middle = (first + end) >> 1;
+
+        if (list[middle] > value) end = middle;
+        else first = middle + 1;
+    }
+
+    return first;
 }
 
 /**
@@ -383,8 +593,11 @@ function eachSliver({ flats }: Surface, axes: Stretches[], owners: Int32Array[],
 
             const facing = flats[wall * 3 + w];
 
-            return Math.abs(facing) < 0.57 ? NaN : ((-flats[wall * 3 + across] / facing) * size[across]) / SPLIT / size[w];
+            return Math.abs(facing) < STEEP ? NaN : ((-flats[wall * 3 + across] / facing) * size[across]) / SPLIT / size[w];
         };
+
+        // No wall climbs further than this.
+        const reach = (Math.sqrt(1 / STEEP ** 2 - 1) * size[across]) / SPLIT / size[w] + SAME;
 
         for (let line = 0; line + step + 1 < starts.length; line++) {
 
@@ -392,21 +605,25 @@ function eachSliver({ flats }: Surface, axes: Stretches[], owners: Int32Array[],
 
             if (step === 1 && !(other % wide)) continue;
 
+            let first = starts[other];
+
             for (let s = starts[line]; s < starts[line + 1]; s++) {
 
-                for (let t = starts[other]; t < starts[other + 1]; t++) {
+                while (first < starts[other + 1] && to[first] < from[s] - reach) first++;
+
+                for (let t = first; t < starts[other + 1] && from[t] < to[s] + reach; t++) {
 
                     const low = Math.max(from[s], from[t]),
                         high = Math.min(to[s], to[t]);
 
-                    const first = Math.ceil(low * SPLIT - 0.5),
-                        last = Math.floor(high * SPLIT - 0.5);
+                    const lowest = Math.ceil(low * SPLIT - 0.5),
+                        highest = Math.floor(high * SPLIT - 0.5);
 
-                    if (high > low && first <= last) {
+                    if (high > low && lowest <= highest) {
 
                         for (const [layer, k] of [
-                            [Math.floor(low), first],
-                            [Math.ceil(high) - 1, last],
+                            [Math.floor(low), lowest],
+                            [Math.ceil(high) - 1, highest],
                         ]) {
 
                             if (Math.floor(k / SPLIT) === layer) continue;
@@ -432,64 +649,8 @@ function eachSliver({ flats }: Surface, axes: Stretches[], owners: Int32Array[],
     }
 }
 
-/** Places of cells in walls that are thinner than this share of a cell, each with the thickness there as a share of a cell. */
-export function findThin({ flats }: Surface, axes: Stretches[], { size, counts }: Grid, limit: number) {
-
-    const found = new Map<number, number>();
-
-    axes.forEach(({ starts, from, to, enter, leave }, w) => {
-
-        const { place, stride } = columns(counts, w);
-
-        const seen = new Map<number, { lines: number; sum: number }>();
-
-        for (let line = 0; line + 1 < starts.length; line++) {
-
-            for (let s = starts[line]; s < starts[line + 1]; s++) {
-
-                if (to[s] - from[s] > 2 * limit) continue;
-
-                const [a, b] = [enter[s] * 3, leave[s] * 3];
-
-                // Halfway between how both sides face. They are parallel in a wall, and not at an edge.
-                const facing = [0, 1, 2].map((k) => (flats[b + k] - flats[a + k]) / 2);
-
-                if (Math.hypot(...facing) < 0.97 || facing[w] < 0.55) continue;
-
-                const share = ((to[s] - from[s]) * size[w] * facing[w]) / Math.hypot(...facing.map((n, k) => n * size[k]));
-
-                if (share >= limit) continue;
-
-                const at = place(line) + Math.floor((from[s] + to[s]) / 2) * stride;
-
-                const known = seen.get(at);
-
-                if (known) {
-
-                    known.lines++;
-                    known.sum += share;
-                } else seen.set(at, { lines: 1, sum: share });
-            }
-        }
-
-        for (const [at, { lines, sum }] of seen) if (lines >= SPLIT ** 2 / 4) found.set(at, Math.min(found.get(at) ?? Infinity, sum / lines));
-    });
-
-    // A wall goes on in two directions. A thin edge or tip has few thin cells around it.
-    const isWall = (at: number) => {
-
-        let around = 0;
-
-        for (let z = -1; z < 2; z++) for (let y = -1; y < 2; y++) for (let x = -1; x < 2; x++) if (found.has(at + x + counts[0] * (y + counts[1] * z))) around++;
-
-        return around > 6;
-    };
-
-    return new Map([...found].filter(([at]) => isWall(at)));
-}
-
 /** Where the lines along one axis are among the cells: the lowest cell of a line, and its place inside that. */
-function columns(counts: Grid['counts'], w: number) {
+export function columns(counts: Grid['counts'], w: number) {
 
     const strides = [1, counts[0], counts[0] * counts[1]];
 

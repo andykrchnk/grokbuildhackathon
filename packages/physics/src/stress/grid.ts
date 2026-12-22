@@ -1,7 +1,8 @@
 import { PIECES, SPLIT } from './element.ts';
-import { findGaps, findThin, type Gaps, listStretches } from './gaps.ts';
+import { findGaps, type Gaps, listStretches } from './gaps.ts';
 import { firstOf, link, separate } from './groups.ts';
 import { crossings, eachStretch } from './lines.ts';
+import { findWalls, type Wall } from './thin.ts';
 
 import type { Surface } from './surface.ts';
 
@@ -19,8 +20,8 @@ export interface Grid {
     fill: Uint8Array;
     /** Gaps too narrow for these cells, which join the material on both sides. */
     gaps?: Gaps;
-    /** Places of cells in walls that are too thin for them, each with the thickness there as a share of a cell. */
-    thin?: Map<number, number>;
+    /** The cells in walls that are too thin for them, by place. */
+    thin?: Map<number, Wall>;
     /** What hangs together, on a grid made by `coarsen`. Cells next to each other always do on the finest one. */
     joints?: Joints;
     /** How the cells of a finer grid went into these. */
@@ -46,9 +47,6 @@ interface Made {
 
 const FULL = 255;
 
-/** Walls that fill less than this share of a cell come out too stiff. */
-export const THIN = 0.9;
-
 /** A number of cells that halves evenly a few times, so that the coarse grids fit the part as well as the fine one. */
 function even(count: number) {
 
@@ -71,7 +69,7 @@ export function createGrid(surface: Surface, target: number): Grid {
 
     const stretches = listStretches(lines, grid);
 
-    return { ...grid, gaps: findGaps(surface, stretches, grid, joinAll(grid).nodes), thin: findThin(surface, stretches, grid, THIN) };
+    return { ...grid, gaps: findGaps(surface, stretches, grid, joinAll(grid).nodes), thin: findWalls(surface, stretches, grid) };
 }
 
 function fillGrid(surface: Surface, target: number, wider = 1) {
@@ -95,7 +93,8 @@ function fillGrid(surface: Surface, target: number, wider = 1) {
 
     const checked = lines.reduce((sum, { starts }) => sum + starts.reduce((n, start, i) => n + (i && start > starts[i - 1] ? 1 : 0), 0), 0);
 
-    if (lines.reduce((sum, { broken }) => sum + broken, 0) > checked * 0.02) throw new Error('The surface of this part is not closed, so its inside is not defined.');
+    if (lines.reduce((sum, { broken }) => sum + broken, 0) > checked * 0.02)
+        throw new Error('The surface of this part is not closed, or partly inside out, so its inside is not defined.');
 
     const index = new Int32Array(counts[0] * counts[1] * counts[2]).fill(-1);
 

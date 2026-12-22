@@ -108,11 +108,7 @@ export function crossings(surface: Surface, origin: Grid['origin'], step: Grid['
         const from = starts[line],
             to = starts[line + 1];
 
-        let sum = 0;
-
         for (let i = from; i < to; i++) {
-
-            sum += turns[i];
 
             for (let k = i; k > from && (at[k - 1] > at[k] || (at[k - 1] === at[k] && turns[k - 1] < turns[k])); k--) {
 
@@ -122,7 +118,18 @@ export function crossings(surface: Surface, origin: Grid['origin'], step: Grid['
             }
         }
 
-        if (sum) broken++;
+        let depth = 0,
+            isOdd = false;
+
+        for (let i = from; i < to; i++) {
+
+            depth += turns[i];
+
+            // A line that comes out before it went in passed a hole, or a body that is inside out.
+            if (depth < 0 && i + 1 < to && at[i + 1] - at[i] > step[w] * 1e-3) isOdd = true;
+        }
+
+        if (depth || isOdd) broken++;
     }
 
     return { starts, at, turns, walls, broken };
@@ -142,8 +149,10 @@ export function eachStretch(
 
         if (!depth && turns[i] > 0) entered = i;
 
+        const isInside = depth > 0;
+
         depth = Math.max(0, depth + turns[i]);
 
-        if (!depth && turns[i] < 0 && at[i] > at[entered]) visit(at[entered], at[i], entered, i);
+        if (isInside && !depth && at[i] > at[entered]) visit(at[entered], at[i], entered, i);
     }
 }

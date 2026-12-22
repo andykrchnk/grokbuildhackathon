@@ -1,6 +1,7 @@
 import { nodalStrain } from './element.ts';
 import { eigen } from './surface.ts';
 import { apply as stiff, guide, type Level, product, refineAnswer, type System } from './system.ts';
+import { type Wall, wallOf } from './thin.ts';
 
 import type { Field } from './recover.ts';
 
@@ -15,6 +16,15 @@ const NEAR = 5;
 /** A search that is still this many times too far off, or that hardly moves any more, will not get near what is worth finding. */
 const HOPELESS = { times: 10, moving: 0.02 };
 
+/** Walls that may bend this many times as easily as calculated ring too low for their frequency to be shown. */
+const SOFT = 1.25;
+
+/** Two grids tell what smaller cells would find, unless the larger cells make the part this many times as stiff. Then they are too large to go by. */
+const APART = 2.5;
+
+/** Below this share of the finest grid's answer, what both grids point to is only about right. */
+const ROUGH = 0.8;
+
 /** How much an answer may still move in one step before it counts as found: from nothing, and from a shape that is close already. */
 const SETTLED = 2e-4,
     FINISHED = 2e-3;
@@ -23,6 +33,7 @@ const SETTLED = 2e-4,
  * Largest values of xᵀBx / xᵀKx, all of them at once. Every step asks the coarse grids once per shape for
  * a better direction and picks the best mix of old and new, so the equations never have to be solved.
  * The search gives up early when nothing near `worth` shows up. Shapes found on a coarser grid give it a good start.
+ * It carries two shapes more than wanted and returns them too. Their values are only about right.
  */
 export function strongest(
     system: System,
@@ -67,6 +78,7 @@ export function strongest(
     });
 
     let ways: Triple[] = [],
+        values: number[] = [],
         found: number[] = [],
         calm = 0;
 
@@ -97,6 +109,8 @@ export function strongest(
 
         const last = ways.length ? mix.values.map((_, j): Triple => ({ x: join(shapes.length, j, 'x'), k: join(shapes.length, j, 'k'), b: join(shapes.length, j, 'b') })) : [];
 
+        values = mix.values.filter((value) => value > 0);
+
         const best = mix.values.slice(0, wanted);
 
         const [before = 0] = found;
@@ -104,7 +118,7 @@ export function strongest(
         calm = best.length === found.length && best.every((value, i) => Math.abs(value - found[i]) <= (start ? FINISHED : SETTLED) * Math.abs(best[0])) ? calm + 1 : 0;
         found = best;
 
-        if (calm > 1) return { values: found.filter((value) => value > 0), shapes: next.map(({ x }) => x), isSettled: true };
+        if (calm > 1) return { values, shapes: next.map(({ x }) => x), isSettled: true };
 
         if (step > 8 && best[0] < worth && (best[0] < worth / HOPELESS.times || best[0] - before < HOPELESS.moving * best[0])) return { values: [], shapes: [], isSettled: true };
 
@@ -122,7 +136,7 @@ export function strongest(
         ways = [...better, ...last];
     }
 
-    return { values: found.filter((value) => value > 0), shapes: shapes.map(({ x }) => x), isSettled: false };
+    return { values, shapes: shapes.map(({ x }) => x), isSettled: false };
 }
 
 /** The mixes of some shapes with the largest values, and shapes that say nothing new left out. */
@@ -171,6 +185,9 @@ function blend(all: { x: Float64Array; k: Float64Array; b: Float64Array }[], wan
     };
 }
 
+/** What a stiffness comes to with ever smaller cells. Those of the coarse grid are twice as large, and so about four times as far off. */
+const settle = (fine: number, coarse = fine) => (coarse > fine && coarse < APART * fine ? fine - (coarse - fine) / 3 : fine);
+
 /** Mass of every node in tonnes, for a density in t/mm³. */
 export function weigh(level: Level, density: number) {
 
@@ -188,7 +205,8 @@ export function weigh(level: Level, density: number) {
 
 /**
  * Lowest frequencies in hertz of a part with the given modulus, or none when they cannot be told.
- * They are looked for on the second grid if there is one, and finished on the finest.
+ * They are looked for on the second grid if there is one, and finished on the finest. Slanted walls hardly
+ * thicker than a cell come out too stiff on both, and the difference tells by how much.
  */
 export function ring(system: System, modulus: number, density: number, wanted: number) {
 
@@ -212,41 +230,83 @@ export function ring(system: System, modulus: number, density: number, wanted: n
 
     if (rough && !rough.isSettled) return [];
 
-    const { values, isSettled } = search(
+    const { values, shapes, isSettled } = search(
         0,
         rough?.shapes.map((shape) => refineAnswer(system, 1, shape)),
     );
 
-    return isSettled ? values.map((value) => Math.sqrt(modulus / value) / (2 * Math.PI)) : [];
+    if (!isSettled) return [];
+
+    const hertz = values.map((value, i) => Math.sqrt(settle(modulus / value, rough && modulus / rough.values[i])) / (2 * Math.PI)),
+        unknown = values.findIndex((value, i) => rough && value > APART * rough.values[i]),
+        walls = shapes.map((shape) => wallOf(system.levels[0], shape));
+
+    // A thin wall may really ring lower than calculated. Whatever lies above that might not be the lowest.
+    const least = Math.min(...hertz.map((value, i) => (walls[i] && walls[i].softer > SOFT ? value / Math.sqrt(walls[i].softer) : Infinity)));
+
+    return hertz.slice(0, unknown < 0 ? wanted : Math.min(wanted, unknown)).filter((value) => value < least);
+}
+
+interface Snap {
+    isSettled: boolean;
+    factor?: number;
+    /** A wall that is too thin for the cells and may really fold before the part does, or before it breaks. */
+    wall?: Wall;
+    /** The two grids are so far apart that the part may snap a little sooner still. */
+    isRough?: boolean;
 }
 
 /**
  * How many times the load the part takes before it snaps sideways, or no factor when it never does.
  * A search that ran out of steps can only have found too high a factor. The fields are those of the finest
- * grid and, if there is one, the next: its larger cells find the shape quickly but make thin walls a little
- * too stiff, so the finest grid has the last word where it counts, near the `safety` of the part.
+ * grid and, if there is one, the next: its larger cells find the shape quickly but make thin walls too stiff,
+ * so the finest grid has a say where it counts, near the `safety` of the part. It makes them a little too stiff
+ * as well, and the difference tells by how much.
  */
-export function buckle(system: System, [fine, coarse]: [Field, Field?], modulus: number, safety: number) {
+export function buckle(system: System, [fine, coarse]: [Field, Field?], modulus: number, safety: number): Snap {
 
-    const search = (at: number, field: Field, start?: Float64Array[]) =>
-        strongest(system, at, loosen(system.levels[at], field), 1, { worth: modulus / FAR, ...(start && { start }) });
+    const search = (at: number, field: Field, start?: Float64Array[]) => {
+
+        const { values, shapes, isSettled } = strongest(system, at, loosen(system.levels[at], field), 1, { worth: modulus / FAR, ...(start && { start }) });
+
+        const found = values.map((value, i) => {
+
+            const shape = at ? refineAnswer(system, at, shapes[i]) : shapes[i];
+
+            const factor = modulus / value,
+                wall = wallOf(system.levels[0], shape);
+
+            return { shape, factor, wall, least: factor / (wall?.softer ?? 1) };
+        });
+
+        return { found, isSettled };
+    };
 
     const rough = coarse && search(1, coarse);
 
-    const isEnough = rough && (!rough.values.length || !rough.isSettled || modulus / rough.values[0] > safety * NEAR);
+    const isEnough = rough && (!rough.isSettled || rough.found.every(({ least }) => least > safety * NEAR));
 
-    const {
-        values: [value],
-        isSettled,
-    } = isEnough
+    const { found, isSettled } = isEnough
         ? rough
         : search(
               0,
               fine,
-              rough?.shapes.map((shape) => refineAnswer(system, 1, shape)),
+              rough?.found.map(({ shape }) => shape),
           );
 
-    return { isSettled, ...(value && { factor: modulus / value }) };
+    const [first] = found;
+
+    // The search does not care for values that are too far off to matter, so they come out by chance.
+    if (!first || first.factor > FAR) return { isSettled };
+
+    // A thick post that folds first in the calculation must not hide a thin wall that really folds before it.
+    const wall = found.find(({ least }) => least < Math.min(safety, first.factor))?.wall;
+
+    const coarser = rough?.found[0]?.factor ?? 0;
+
+    const factor = settle(first.factor, coarser);
+
+    return { isSettled, factor, ...(wall && { wall }), isRough: factor < safety && (factor < ROUGH * first.factor || coarser > APART * first.factor) };
 }
 
 /** What the stress takes away from the stiffness of a part, as a map from how it moves to the forces that go with it. */

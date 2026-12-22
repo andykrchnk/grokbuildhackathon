@@ -82,6 +82,50 @@ function comb(count: number, leg: number, depth: number) {
     return prism([[0, 0], ...between, [115, low(count - 1)], [115, top], [0, top]], [...foot, ...legs], depth); // prettier-ignore
 }
 
+/** A block with a thin tab on its side, which starts `low` millimetres above the ground and sticks out by `reach`. */
+function tabbed([width, height, depth]: Point, { low, thick, reach }: { low: number; thick: number; reach: number }) {
+
+    const [high, end] = [low + thick, width + reach];
+
+    return prism(
+        [[0, 0], [width, 0], [width, low], [end, low], [end, high], [width, high], [width, height], [0, height]], // prettier-ignore
+        [[0, 0, width, low], [0, low, width, high], [0, high, width, height], [width, low, end, high]], // prettier-ignore
+        depth,
+    );
+}
+
+/** A strip of sheet metal along X that turns up along Y, with a rounded bend. */
+function bracket(thick: number, reach: number, width: number): MeshData {
+
+    const round = 3;
+
+    const bend = Array.from({ length: 9 }, (_, i) => ((270 - i * 11.25) * Math.PI) / 180).map((angle) => [Math.cos(angle), Math.sin(angle)]);
+
+    const middle = thick + round;
+
+    // Pairs of points on both sides of the sheet, from one end to the other.
+    const pairs = [
+        [[reach, 0], [reach, thick]], // prettier-ignore
+        ...bend.map(([c, s]) => [round + thick, round].map((r) => [middle + c * r, middle + s * r])),
+        [[0, reach], [thick, reach]], // prettier-ignore
+    ];
+
+    const vertices = pairs.flatMap(([[x, y], [u, v]]) => [at([x / 1000, y / 1000, 0]), at([u / 1000, v / 1000, 0]), at([x / 1000, y / 1000, width / 1000]), at([u / 1000, v / 1000, width / 1000])]); // prettier-ignore
+
+    const quads = pairs.slice(1).flatMap((_, i) => {
+
+        const [a, b] = [i * 4, i * 4 + 4];
+
+        return [[a, a + 1, b + 1, b], [a + 2, b + 2, b + 3, a + 3], [a, b, b + 2, a + 2], [a + 1, a + 3, b + 3, b + 1]]; // prettier-ignore
+    });
+
+    const last = pairs.length * 4 - 4;
+
+    quads.push([0, 2, 3, 1], [last, last + 1, last + 3, last + 2]);
+
+    return { vertices, triangles: quads.flatMap(([p, q, r, t]): MeshData['triangles'] => [[p, r, q], [p, t, r]]) }; // prettier-ignore
+}
+
 /** The same part turned about Z by some degrees, and a point or force turned with it. */
 function turned(degrees: number) {
 
@@ -144,6 +188,8 @@ const hold = (on: Point, kind: 'fixed' | 'slides' | 'rests' = 'fixed') => ({ id:
 const near = (value: number, wanted: number, share: number) => assert.ok(Math.abs(value / wanted - 1) < share, `${value} is not within ${share * 100}% of ${wanted}`);
 
 const run = (mesh: MeshData, setup: Pick<StressTest, 'holds' | 'loads' | 'gravity'>, extra = {}) => $$stress.test({ mesh, density: 7850, strength: steel, test: setup, ...extra });
+
+const doubtsIn = ({ doubts }: { doubts: { text: string }[] }) => doubts.map(({ text }) => text).join();
 
 test('a beam bends and carries as the textbook says', () => {
 
@@ -286,6 +332,26 @@ test('a slanted plate rings like a straight one', () => {
     near(ring(35), ring(0), 0.08);
 });
 
+test('a slanted sheet folds at the load that Euler found, although each wall is about one cell thick', () => {
+
+    const load = (Math.PI ** 2 * 200e3 * 40 * 2.4 ** 3) / 12 / 4 / 100 ** 2;
+
+    for (const degrees of [30, 45]) {
+
+        const { turn, mesh } = turned(degrees);
+
+        const { figures } = run(
+            mesh(block([0, 0, 0], [100, 2.4, 40])),
+            { holds: [hold(turn([0, 1.2, 20]))], loads: [force(turn([100, 1.2, 20]), turn([-load, 0, 0]))] },
+            { cells: 7000 },
+        );
+
+        // The cells alone would be up to 1.4 times too stiff.
+        near(figures.buckling!, 1, 0.08);
+        near(figures.frequenciesHz[0], 0.5596 * Math.sqrt(200e9 / 7850 / 12) * (0.0024 / 0.1 ** 2), 0.04);
+    }
+});
+
 test('a slot hardly wider than a cell is opened, and the end of a finger close to a wall is said', () => {
 
     const slot = run(fork(5, 1.4, 3), { holds: [hold([0, 5.7, 1.5])], loads: [force([120, 2.5, 1.5], [0, -2, 0])] }, { cells: 5000 }).figures;
@@ -324,6 +390,192 @@ test('a thin tab on a thick block is in doubt, although the part is thick on ave
     assert.ok(figures.doubts.some(({ text }) => text.startsWith('The walls are thinner')));
 });
 
+test('a thin tab that bends is in doubt although the block it sits on is stressed more', () => {
+
+    const press = (value: Point, { depth = 6, low = 20, thick = 0.6 } = {}) => {
+
+        const loads = [force([20, 40, depth / 2], [0, -4000 * depth, 0])];
+
+        if (Math.hypot(...value)) loads.push({ ...force([80, low + thick / 2, depth / 2], value), id: 'tab' });
+
+        return run(tabbed([40, 40, depth], { low, thick, reach: 40 }), { holds: [hold([20, 0, depth / 2])], loads }, { cells: 670 * depth }).figures;
+    };
+
+    // A tab of 3 mm is only two cells wide.
+    for (const depth of [6, 3]) {
+
+        // By hand 200 MPa in the tab, which the cells do not see at all.
+        const bent = press([0, -0.3 * depth, 0], { depth });
+
+        assert.match(doubtsIn(bent), /walls are thinner/);
+        assert.equal(judgeStress({ requiredSafety: 1.1 }, bent).rough, true);
+
+        // Pushed along itself it folds at 1.05 times this force.
+        assert.match(doubtsIn(press([-5.25 * depth, 0, 0], { depth })), /buckle sooner/);
+    }
+
+    // Hardly stressed, but by hand it bends 0.12 mm, and the cells say a third of that.
+    const light = press([0, -0.015, 0], { low: 20.2, thick: 0.3 });
+
+    assert.match(doubtsIn(light), /walls are thinner/);
+    assert.equal(judgeStress({ requiredSafety: 1.5, maxDeflectionMm: 0.06 }, light).rough, true);
+
+    const idle = press([0, 0, 0]);
+
+    assert.doesNotMatch(doubtsIn(idle), /walls|buckle/);
+    // The tab rings at 305 Hz. No number is better than one that may be far off.
+    assert.deepEqual(idle.frequenciesHz, []);
+});
+
+test('a thin sheet at 45 degrees to the cells is in doubt', () => {
+
+    const { turn, mesh } = turned(45);
+
+    const { figures } = run(mesh(block([0, 0, 0], [40, 0.4, 20])), { holds: [hold(turn([0, 0.2, 10]))], loads: [force(turn([40, 0.2, 10]), turn([0, -0.3, 0]))] }, { cells: 2000 });
+
+    // By hand it bends 0.3 mm and rings at 204 Hz. The cells say a fifth of the one and more than twice the other.
+    assert.match(doubtsIn(figures), /walls are thinner/);
+    assert.equal(judgeStress({ requiredSafety: 2 }, figures).rough, true);
+    assert.deepEqual(figures.frequenciesHz, []);
+});
+
+test('thin fins that carry nothing raise no doubt', () => {
+
+    // Where the fins stand, from left to right.
+    const feet = [20, 40, 60, 80].map((x) => [x, x + 0.8] as const);
+
+    for (const top of [30, 50]) {
+
+        const edges = [0, ...feet.flat(), 100];
+
+        const sink = prism(
+            [[0, 0], [100, 0], [100, 10], ...feet.toReversed().flatMap(([x, u]) => [[u, 10], [u, top], [x, top], [x, 10]] as const), [0, 10]], // prettier-ignore
+            [...edges.slice(1).map((x, i) => [edges[i], 0, x, 10] as const), ...feet.map(([x, u]) => [x, 10, u, top] as const)],
+            20,
+        );
+
+        const { figures } = run(sink, { holds: [hold([0, 5, 10])], loads: [force([100, 5, 10], [0, -300, 0])] }, { cells: 4000 });
+
+        near(figures.deflectionMm, 0.3, 0.03);
+        near(figures.peakMPa, 90, 0.08);
+        assert.doesNotMatch(doubtsIn(figures), /walls|buckle/);
+        assert.equal(judgeStress({ requiredSafety: 2 }, figures).rough, false);
+    }
+});
+
+test('a thick pad at the end of a thin leaf bends further than the cells see', () => {
+
+    const clip = prism(
+        [[0, 0], [80, 0], [80, 5], [110, 5], [110, 0], [118, 0], [118, 10], [110, 10], [110, 5.6], [80, 5.6], [80, 12], [0, 12]], // prettier-ignore
+        [[0, 0, 80, 5], [0, 5, 80, 5.6], [0, 5.6, 80, 12], [80, 5, 110, 5.6], [110, 0, 118, 5], [110, 5, 118, 5.6], [110, 5.6, 118, 10]], // prettier-ignore
+        10,
+    );
+
+    const press = (pull: number) =>
+        run(clip, { holds: [hold([0, 6, 5])], loads: [force([40, 12, 5], [0, -700, 0]), { ...force([118, 5, 5], [0, pull, 0]), id: 'pad' }] }, { cells: 5000 }).figures;
+
+    const [pulled, idle] = [press(-0.5), press(-0.001)];
+
+    // By hand the leaf lets its pad down by 0.25 mm. The arm is stressed far more than the leaf, so only the deflection tells.
+    assert.ok(pulled.deflectionMm - idle.deflectionMm < 0.2);
+    assert.match(doubtsIn(pulled), /walls are thinner/);
+    assert.deepEqual(idle.doubts, []);
+});
+
+test('a bent sheet raises no doubt about its bend', () => {
+
+    const { figures } = run(bracket(1.5, 60, 20), { holds: [hold([0.75, 60, 10])], loads: [force([60, 0.75, 10], [0, -7.5, 0])] }, { cells: 4000 });
+
+    // The leg above the bend carries the same 450 N mm all along.
+    near(figures.peakMPa, 450 / ((20 * 1.5 ** 2) / 6), 0.05);
+    assert.doesNotMatch(doubtsIn(figures), /walls/);
+});
+
+test('a short lip hardly thicker than a cell is in doubt when it may be stressed more than the rest', () => {
+
+    // The arm carries about 120 MPa at its hold.
+    const press = (pull: number) =>
+        run(
+            tabbed([80, 12, 6], { low: 5, thick: 1.6, reach: 6 }),
+            { holds: [hold([0, 6, 3])], loads: [force([80, 2, 3], [0, -324, 0]), { ...force([86, 5.8, 3], [0, pull, 0]), id: 'lip' }] },
+            { cells: 4000 },
+        ).figures;
+
+    // By hand 200 MPa at the root of the lip. The cells see hardly more than half of it.
+    const bent = press(85);
+
+    assert.ok(bent.peakMPa < 130);
+    assert.match(doubtsIn(bent), /hardly thicker than the cells/);
+    assert.equal(judgeStress({ requiredSafety: 1.5 }, bent).rough, true);
+
+    assert.deepEqual(press(10).doubts, []);
+});
+
+test('a thick post that folds first does not hide a thin tab that really folds before it', () => {
+
+    const part = prism(
+        [[0, 0], [40, 0], [40, 20], [80, 20], [80, 20.35], [40, 20.35], [40, 40], [25, 40], [25, 140], [15, 140], [15, 40], [0, 40]], // prettier-ignore
+        [[0, 0, 40, 20], [0, 20, 40, 20.35], [0, 20.35, 40, 40], [40, 20, 80, 20.35], [15, 40, 25, 140]], // prettier-ignore
+        6,
+    );
+
+    const { figures } = run(
+        part,
+        { holds: [hold([20, 0, 3])], loads: [force([20, 140, 3], [0, -6000, 0]), { ...force([80, 20.175, 3], [-10, 0, 0]), id: 'tab' }] },
+        { cells: 4000 },
+    );
+
+    // By hand the tab folds at 0.66 times this load and the post at 1.5 times.
+    assert.ok(figures.buckling! > 1);
+    assert.match(doubtsIn(figures), /buckle sooner/);
+});
+
+test('an arm gets no lowest frequency when a thin lip on it may ring lower', () => {
+
+    const ring = (reach: number) =>
+        run(tabbed([110, 12, 12], { low: 5.7, thick: 0.4, reach }), { holds: [hold([0, 3, 6])], loads: [force([110, 3, 6], [0, -100, 0])] }, { cells: 3000 }).figures.frequenciesHz;
+
+    // By hand the arm rings at 809 Hz and the lip at 566, but the cells say 1057 for the lip.
+    assert.deepEqual(ring(24), []);
+
+    // A short lip rings far above the arm.
+    near(ring(10)[0], 809, 0.03);
+});
+
+test('solids that only touch are in doubt, and a solid that is inside out is refused', () => {
+
+    const pair = (second: MeshData): MeshData => {
+
+        const first = block([0, 0, 0], [20, 20, 40]);
+
+        const start = first.vertices.length;
+
+        return {
+            vertices: [...first.vertices, ...second.vertices],
+            triangles: [...first.triangles, ...second.triangles.map(([a, b, c]): [number, number, number] => [a + start, b + start, c + start])],
+        };
+    };
+
+    const press = (mesh: MeshData) => run(mesh, { holds: [hold([10, 10, 0])], loads: [force([80, 10, 35], [0, 0, -50])] }, { cells: 4000 }).figures;
+
+    const arm = block([20, 0, 30], [80, 20, 40]);
+
+    assert.match(
+        press(pair(arm))
+            .doubts.map(({ text }) => text)
+            .join(),
+        /never fused/,
+    );
+
+    assert.throws(() => press(pair({ ...arm, triangles: arm.triangles.map(([a, b, c]) => [a, c, b]) })), /not closed/);
+
+    const angle = prism([[0, 0], [20, 0], [20, 30], [80, 30], [80, 40], [0, 40]], [[0, 0, 20, 30], [0, 30, 20, 40], [20, 30, 80, 40]], 20); // prettier-ignore
+
+    const fused = run(angle, { holds: [hold([10, 0, 10])], loads: [force([80, 35, 10], [0, -50, 0])] }, { cells: 4000 }).figures;
+
+    assert.doesNotMatch(fused.doubts.map(({ text }) => text).join(), /never fused/);
+});
+
 test('a solid part gets no warning about gaps or walls, however it is turned', () => {
 
     for (const degrees of [10, 25, 45]) {
@@ -333,7 +585,33 @@ test('a solid part gets no warning about gaps or walls, however it is turned', (
         const { figures } = run(mesh(block([0, 0, 0], [60, 20, 12])), { holds: [hold(turn([0, 10, 6]))], loads: [force(turn([60, 10, 6]), turn([0, -50, 0]))] }, { cells: 6000 });
 
         assert.deepEqual(figures.doubts, [], degrees + ' degrees');
+
+        // A square tube. Its skin goes in and out of the cells on both sides of the wall.
+        const bent = run(mesh(tube(20, 60, 17, 4)), { holds: [hold(turn([9.25, 9.25, 0]))], loads: [force(turn([9.25, 9.25, 60]), turn([0, -50, 0]))] }, { cells: 5000 });
+
+        assert.doesNotMatch(doubtsIn(bent.figures), /gap|groove|walls/, 'tube at ' + degrees + ' degrees');
     }
+});
+
+test('a deep cut in a thin plate makes it weaker, and a scratch only hides how high the stress gets there', () => {
+
+    const bend = (thick: number, deep: number, cells: number) => {
+
+        const low = thick - deep;
+
+        const plate = prism(
+            [[0, 0], [150, 0], [150, thick], [75.5, thick], [75.5, low], [75, low], [75, thick], [0, thick]], // prettier-ignore
+            [[0, 0, 75, low], [0, low, 75, thick], [75, 0, 75.5, low], [75.5, 0, 150, low], [75.5, low, 150, thick]], // prettier-ignore
+            100,
+        );
+
+        return doubtsIn(run(plate, { holds: [hold([0, low / 2, 50])], loads: [force([150, low / 2, 50], [0, -5, 0])] }, { cells }).figures);
+    };
+
+    // The plate is two cells thick in the first case and one in the second.
+    assert.match(bend(5, 4.4, 6000), /gap of 0\.5 mm is too narrow/);
+    assert.match(bend(2, 1.5, 6000), /gap of 0\.5 mm is too narrow/);
+    assert.doesNotMatch(bend(5, 0.8, 6000), /gap of/);
 });
 
 test('the stress beside a hole that is too small for the cells is in doubt', () => {
@@ -412,14 +690,35 @@ test('a material gets a grade only when its name says enough', () => {
         'Titanium grey PLA': 'pla',
         'Carbon fibre ABS': 'abs',
         'Carbon black rubber': 'rubber',
+        'Rubber coated steel': 'steel-s235',
+        'Bronze anodised aluminium': 'aluminium-6061',
+        'Glass bead blasted aluminium': 'aluminium-6061',
+        // Sizes, colours and other numbers that are no grade.
+        'Aluminium RAL 5010': 'aluminium-6061',
+        'Aluminium sheet 1000 x 2000': 'aluminium-6061',
+        'PLA 100% infill': 'pla',
+        S235JR: 'steel-s235',
+        'AISI 304 steel': 'stainless-304',
+        '7075-T73': 'aluminium-6061',
+        'Nehrdzavejúca oceľ': 'stainless-304',
+        Edelstahlrohr: 'stainless-304',
+        Ořech: 'oak',
+        '  STEEL\n(painted) ': 'steel-s235',
     };
 
     for (const [name, id] of Object.entries(grades)) assert.equal(gradeFor(name)?.id, id, name);
 
-    const unclear = ['Copper', 'PTFE plastic', 'Plastic', 'Steel grey plastic', 'Rubberwood', 'Fibreglass', 'Wood', 'Marine'];
+    // The last ones name two materials, or a grade of who knows what.
+    const unclear = ['Copper', 'PTFE plastic', 'Plastic', 'Steel grey plastic', 'Rubberwood', 'Fibreglass', 'Wood', 'Marine', '', 'Steel and glass', 'S235/S355 steel', 'Grade 5', 'steel '.repeat(10_000)]; // prettier-ignore
 
     // Weaker than the grade that its name would suggest.
     const weak = ['Aluminium 6063-T5', 'Pure aluminium', 'Čistý hliník', 'Aluminium 1050A', '6061-O', 'Die-cast aluminium', 'Liatina hliníková', 'Aluminium foam', 'Iron-filled PLA', 'Oak veneer MDF', 'Pórobetón']; // prettier-ignore
+
+    // One word that nobody here knows is enough to say nothing.
+    weak.push('Aluminium AA6063-T5', '6061 (T4)', 'Litý hliník', 'Aluminium geglüht', '20x20 aluminium', 'Aluminium\nannealed', 'Steel filled epoxy', 'Edelstahl-Optik', 'Foam covered in aluminium', 'Leather, titanium grey', 'PLA, 15 % výplň', 'Titanzink', 'Weicheisen', 'Glass wool', 'Recycled rubber'); // prettier-ignore
+
+    // Only looks like metal, says how weak it is, or is weaker in the usual form.
+    weak.push('Plastic painted steel', 'Foam finish aluminium', 'Aluminium 3003 x 2 mm', 'Stainless 430 x 2 mm', 'Aluminium UTS 100 MPa', 'C35 slab', 'Carbon plastic', 'Aluminium square tube 40x40x2', 'Hliníková rúrka', 'Aluminium 5754', 'CuZn10', 'Oak stained wood', 'A53 grade A', 'PLA Matte'); // prettier-ignore
 
     for (const name of [...unclear, ...weak]) assert.equal(gradeFor(name), undefined, name);
 });
