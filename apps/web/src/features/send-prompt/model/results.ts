@@ -2,6 +2,7 @@ import type { ExperimentEvent } from '@repo/types';
 import type { Part } from '@/entities/assembly';
 
 // Relative so node:test can load this module without the @/ alias.
+import { useAssembly } from '../../../entities/assembly/model/drive.ts';
 import { focusCamera } from '../../control-camera/model/camera.ts';
 import { playback } from '../../../entities/simulation/model/playback.ts';
 
@@ -31,7 +32,8 @@ export function resultForIteration(index: number): DesignResult {
     };
 }
 
-export function openDesignResult(result: DesignResult) {
+/** Rewinds the simulation and brings the result's part into view. */
+export function rewindTo(result: DesignResult) {
 
     playback.reset();
     focusCamera(result.command.partId);
@@ -60,5 +62,30 @@ export function noteEngineering(event: ExperimentEvent, current: DesignResult, s
     if (event.type === 'viewport.focus') {
 
         return { seenIterations, result: { ...current, command: { type: 'viewport.focus' as const, partId: event.partId } } };
+    }
+}
+
+/** Applies the agent's live viewport effects: simulated motion and the parts it points at. */
+export function applyViewport(event: ExperimentEvent) {
+
+    switch (event.type) {
+        case 'agent.motion':
+            playback.live({ time: event.time, transforms: event.transforms });
+            break;
+        case 'agent.preview':
+        case 'agent.completed':
+        case 'agent.failed':
+        case 'agent.cancelled':
+            playback.live(null);
+            break;
+        case 'viewport.highlight':
+            useAssembly.getState().select(event.partIds[0] ?? null);
+
+            if (!event.partIds.length) focusCamera(null);
+            break;
+        case 'viewport.focus':
+            useAssembly.getState().select(event.partId);
+            focusCamera(event.partId);
+            break;
     }
 }

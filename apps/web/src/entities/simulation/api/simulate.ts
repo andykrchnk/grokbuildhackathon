@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import { ExperimentZod, IterationZod, DesignPreviewZod, SimulationResultZod } from '@repo/types';
+import { apiFetch } from '@/shared/api/http';
 import type { AppRouter } from '@/shared/api/router';
 
 type Api = ReturnType<AppRouter['createCaller']>;
@@ -9,7 +10,7 @@ export class StalePreviewError extends Error {}
 
 export async function simulate(input: Parameters<Api['experiment']['simulate']>[0], signal: AbortSignal) {
 
-    const response = await fetch('/trpc/experiment.simulate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input), signal });
+    const response = await apiFetch('/trpc/experiment.simulate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input), signal });
 
     if (response.status === 409) throw new StalePreviewError();
 
@@ -20,7 +21,7 @@ export async function simulate(input: Parameters<Api['experiment']['simulate']>[
 
 async function read(path: 'get' | 'replay' | 'getIterations' | 'preview', input: { experimentId: string; iterationId?: string }, signal?: AbortSignal) {
 
-    const response = await fetch('/trpc/experiment.' + path + '?input=' + encodeURIComponent(JSON.stringify(input)), { signal, cache: 'no-store' });
+    const response = await apiFetch('/trpc/experiment.' + path + '?input=' + encodeURIComponent(JSON.stringify(input)), { signal, cache: 'no-store' });
 
     if (!response.ok) throw new Error('Could not load iteration');
 

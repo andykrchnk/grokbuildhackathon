@@ -1,3 +1,7 @@
 export * from './model/drive';
-export { prepareModel } from './model/geometry';
-export { renderReview } from './model/render-review';
+export { prepareModel, pruneShapes, type PreparedPart, type ShapeCache } from './model/geometry';
+export { describeLook, finishChoices, finishNames, type Look } from './model/look';
+export { createSurfaces, type Surfaces } from './model/surface';
+export { createStudio, lamps, studioToneMapping } from './model/studio';
+export { useMaterialTrial } from './model/trial';
+export { MaterialSample } from './ui/MaterialSample';

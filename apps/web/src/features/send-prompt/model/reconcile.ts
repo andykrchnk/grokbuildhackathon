@@ -1,4 +1,6 @@
-import type { ExperimentEvent } from '@repo/types';
+import { recordActivity, recordTeam, type ActivityEntry, type ExperimentEvent, type TeamMember } from '@repo/types';
+
+import { mergeActivity } from './activity.ts';
 
 import type { ToolStep } from './turns.ts';
 
@@ -22,14 +24,27 @@ export type RunState = {
     buffered: readonly ExperimentEvent[];
     parts: readonly Part[];
     tools: readonly ToolStep[];
+    /** Everything the run did, by the same rules the server stores it with. */
+    activity: readonly ActivityEntry[];
+    /** The agents working together on the run, as the server last described them. */
+    team: readonly TeamMember[];
     order: number;
     status: RunStatus;
     reason?: string;
-    /** The run finished with a model to load. */
+    /** The run left a model to load; a run that failed or was stopped can too. */
     built: boolean;
 };
 
-export function createRun(input: { designId: string; experimentId?: string; sessionId?: string; base?: string; since?: string; tools?: readonly ToolStep[] }): RunState {
+export function createRun(input: {
+    designId: string;
+    experimentId?: string;
+    sessionId?: string;
+    base?: string;
+    since?: string;
+    tools?: readonly ToolStep[];
+    activity?: readonly ActivityEntry[];
+    team?: readonly TeamMember[];
+}): RunState {
 
     return {
         designId: input.designId,
@@ -41,6 +56,8 @@ export function createRun(input: { designId: string; experimentId?: string; sess
         buffered: [],
         parts: [],
         tools: input.tools ?? [],
+        activity: input.activity ?? [],
+        team: input.team ?? [],
         order: 0,
         status: 'running',
         built: false,
@@ -91,6 +108,9 @@ function apply(run: RunState, event: ExperimentEvent): RunState {
         case 'agent.tool.started':
         case 'agent.tool.completed': {
 
+            // The reply is the lead's: what specialists do only shows in the activity log.
+            if (event.actor) return { ...run, order };
+
             const status = event.type === 'agent.tool.started' ? 'active' : event.success ? 'complete' : 'error';
 
             const parts = run.parts.some((item) => item.kind === 'tool' && item.callId === event.callId)
@@ -103,9 +123,9 @@ function apply(run: RunState, event: ExperimentEvent): RunState {
         case 'agent.completed':
             return { ...run, order, status: 'completed', built: Boolean(event.preview) };
         case 'agent.failed':
-            return { ...run, order, status: 'failed', reason: event.reason };
+            return { ...run, order, status: 'failed', reason: event.reason, built: Boolean(event.preview) };
         case 'agent.cancelled':
-            return { ...run, order, status: 'cancelled' };
+            return { ...run, order, status: 'cancelled', built: Boolean(event.preview) };
         default:
             return { ...run, order };
     }
@@ -137,7 +157,7 @@ export function receive(run: RunState, event: ExperimentEvent, openDesignId: str
 
     const seen = new Set(run.seen).add(event.eventId);
 
-    return { run: apply({ ...run, seen }, event), accepted: [event] };
+    return { run: apply({ ...run, seen, activity: recordActivity(run.activity, event), team: recordTeam(run.team, event) }, event), accepted: [event] };
 }
 
 /** Binds the run to the session sendMessage returned and releases buffered events. */
@@ -158,6 +178,19 @@ export function startSession(run: RunState, session: { experimentId: string; ses
     }
 
     return { run: next, accepted };
+}
+
+/** Continues a run from its stored reply after the stream dropped; only what came later stays on top of it. */
+export function rebase(run: RunState, stored: { content: string; updatedAt: string; activity?: readonly ActivityEntry[]; team?: readonly TeamMember[] }): RunState {
+
+    return {
+        ...run,
+        base: stored.content,
+        since: stored.updatedAt,
+        parts: run.parts.filter((part) => part.at > stored.updatedAt),
+        activity: mergeActivity(stored.activity, run.activity) ?? [],
+        team: stored.team ?? run.team,
+    };
 }
 
 /** The reply text: deltas in timestamp order, a paragraph break after each tool. */

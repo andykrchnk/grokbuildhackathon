@@ -85,6 +85,8 @@ export function HomeScreenDemo() {
         status: state === 'loading' ? 'loading' : state === 'error' ? 'error' : 'ready',
         onOpen: (id) => setLast(`open ${id}`),
         onCreate: () => setLast('create'),
+        onRename: ({ id }) => setLast(`rename ${id}`),
+        onDelete: ({ id }) => setLast(`delete ${id}`),
         onRetry: () => {
 
             setLast('retry');

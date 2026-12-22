@@ -1,12 +1,14 @@
 import { z } from 'zod';
 
 import {
+    AgentModelZod,
     ChatMessageZod,
     DesignPreviewZod,
     ExperimentEventZod,
     ExperimentZod,
     IdentifierZod,
     SendMessageResultZod,
+    SuggestionZod,
     type ExperimentEvent,
     type ExperimentInput,
     type SendMessageInput,
@@ -80,12 +82,11 @@ export async function createExperiment(requirements: string) {
 }
 
 type SendInput = { experimentId: string; message: string };
+
+/** Longer than any run, which can take 45 minutes. */
+const RUN_LIMIT = 50 * 60000;
+
 type Session = Parameters<Api['agent']['cancel']>[0];
-
-export async function submitScreenshot(input: Parameters<Api['viewport']['submitScreenshot']>[0]) {
-
-    await post('viewport.submitScreenshot', input);
-}
 
 export async function cancel(session: Session) {
 
@@ -124,7 +125,7 @@ export async function stream(input: SendInput, onStart: (session: Session) => vo
         if (event.type === 'agent.started') {
 
             clearTimeout(deadline);
-            deadline = setTimeout(disconnect, 390000);
+            deadline = setTimeout(disconnect, RUN_LIMIT);
         }
 
         onEvent(event);
@@ -158,7 +159,7 @@ export async function stream(input: SendInput, onStart: (session: Session) => vo
         async () => {
 
             clearTimeout(deadline);
-            deadline = setTimeout(disconnect, 390000);
+            deadline = setTimeout(disconnect, RUN_LIMIT);
 
             try {
 
@@ -201,6 +202,10 @@ function failure(status: number): never {
 
     if (status === 409) throw new ChatError('A request is already running. Please wait and try again.');
 
+    if (status === 429) throw new ChatError('The assistant is busy with other designs. Try again in a few minutes.');
+
+    if (status === 408) throw new ChatError('That took too long. Try again.');
+
     throw new ChatError('Could not reach the design agent. Check the server and try again.');
 }
 
@@ -232,13 +237,62 @@ export function loadHistory(designId: string, signal?: AbortSignal) {
     });
 }
 
+/** Models the design agent can run, default first; empty when the provider offers no choice. */
+export async function loadModels() {
+
+    const result = await call('agent.models', z.object({ models: z.array(AgentModelZod) }), { cache: 'no-store', signal: AbortSignal.timeout(15000) });
+
+    return result.models;
+}
+
+/** Rewrites a draft into a clearer prompt for the whole design; nothing is stored. */
+export async function enhancePrompt({ text, designId }: Parameters<Api['agent']['enhancePrompt']>[0]) {
+
+    const result = await call('agent.enhancePrompt', z.object({ text: z.string() }), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text, designId }),
+        signal: AbortSignal.timeout(70000),
+    });
+
+    return result.text;
+}
+
+/** Where the design could go next; empty when there is nothing to offer. */
+export async function suggestNext(designId: string, signal?: AbortSignal) {
+
+    const timeout = AbortSignal.timeout(30000);
+
+    const result = await call('agent.suggest', z.object({ suggestions: z.array(SuggestionZod) }), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ designId }),
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    });
+
+    return result.suggestions;
+}
+
+/** The text to append to a draft at the caret, exactly as returned; empty when nothing sensible follows. */
+export async function completeDraft(input: Parameters<Api['agent']['complete']>[0], signal: AbortSignal) {
+
+    const result = await call('agent.complete', z.object({ completion: z.string() }), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(input),
+        signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]),
+    });
+
+    return result.completion;
+}
+
 /** Stores the prompt and starts a run; retrying with the same clientMessageId is idempotent. */
 export function sendMessage(input: SendMessageInput) {
 
     return call('agent.sendMessage', SendMessageResultZod, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ designId: input.designId, clientMessageId: input.clientMessageId, message: input.message }),
+        body: JSON.stringify({ designId: input.designId, clientMessageId: input.clientMessageId, message: input.message, model: input.model }),
         signal: AbortSignal.timeout(20000),
     });
 }

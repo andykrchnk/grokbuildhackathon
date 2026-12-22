@@ -20,7 +20,8 @@ export function Markdown({ text }: { text: string }) {
     const blocks = parseBlocks(text);
 
     return (
-        <div className="typeset w-full">
+        // Typeset mutes running text; a reply is the main thing in the panel, above its log.
+        <div className="typeset w-full text-foreground">
             {blocks.map((block, index) => {
 
                 if (block.type === 'code') {
@@ -42,6 +43,33 @@ export function Markdown({ text }: { text: string }) {
                     const items = block.items.map((item, itemIndex) => <li key={itemIndex}>{inline(item)}</li>);
 
                     return block.ordered ? <ol key={index}>{items}</ol> : <ul key={index}>{items}</ul>;
+                }
+
+                if (block.type === 'table') {
+
+                    return (
+                        // Long cells wrap; a table that is still too wide scrolls on its own.
+                        <div key={index} className="typeset-scroll">
+                            <table className="min-w-full">
+                                <thead>
+                                    <tr>
+                                        {block.head.map((cell, column) => (
+                                            <th key={column}>{inline(cell)}</th>
+                                        ))}
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    {block.rows.map((row, rowIndex) => (
+                                        <tr key={rowIndex}>
+                                            {row.map((cell, column) => (
+                                                <td key={column}>{inline(cell)}</td>
+                                            ))}
+                                        </tr>
+                                    ))}
+                                </tbody>
+                            </table>
+                        </div>
+                    );
                 }
 
                 return <p key={index}>{inline(block.text)}</p>;

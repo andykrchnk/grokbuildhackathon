@@ -5,10 +5,10 @@ import { checkDesignName, DESIGN_NAME_MAX, useCreateDesign } from '@/entities/wo
 import { Banner, BannerDescription, BannerTitle } from '@/shared/ui/banner';
 import { Button } from '@/shared/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/shared/ui/dialog';
-import { Field, FieldError, FieldGroup, FieldLabel } from '@/shared/ui/field';
+import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '@/shared/ui/field';
 import { Input } from '@/shared/ui/input';
 
-/** Names and saves a new design. Stays open with the error when saving fails. */
+/** Saves a new design, named or not. Stays open with the error when saving fails. */
 export function NewProjectDialog({ open, onOpenChange, onCreated }: { open: boolean; onOpenChange: (open: boolean) => void; onCreated: (design: DesignRecord) => void }) {
 
     const [name, setName] = useState('');
@@ -41,7 +41,7 @@ export function NewProjectDialog({ open, onOpenChange, onCreated }: { open: bool
 
         if (!check.ok || create.isPending) return;
 
-        create.mutate(check.name, {
+        create.mutate(name, {
             onSuccess: (design) => {
 
                 onCreated(design);
@@ -60,7 +60,9 @@ export function NewProjectDialog({ open, onOpenChange, onCreated }: { open: bool
                     </DialogHeader>
                     <FieldGroup>
                         <Field data-invalid={invalid || undefined}>
-                            <FieldLabel htmlFor="new-design-name">Name</FieldLabel>
+                            <FieldLabel htmlFor="new-design-name">
+                                Name <span className="text-muted-foreground">(optional)</span>
+                            </FieldLabel>
                             <Input
                                 id="new-design-name"
                                 autoFocus
@@ -77,7 +79,11 @@ export function NewProjectDialog({ open, onOpenChange, onCreated }: { open: bool
                                     if (create.isError) create.reset();
                                 }}
                             />
-                            {invalid && !check.ok && <FieldError errors={[{ message: check.message }]} />}
+                            {invalid ? (
+                                <FieldError errors={[{ message: check.message }]} />
+                            ) : (
+                                <FieldDescription>Leave it empty and your first prompt names the project.</FieldDescription>
+                            )}
                         </Field>
                     </FieldGroup>
                     {create.isError && (

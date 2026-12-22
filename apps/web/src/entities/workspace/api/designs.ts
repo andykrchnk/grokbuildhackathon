@@ -1,23 +1,27 @@
 import { z } from 'zod';
 
-import { DesignRecordZod, type DesignCreateInput } from '@repo/types';
-import { apiFetch } from '@/shared/api/http';
+import { DesignIdInputZod, DesignRecordZod, type DesignCreateInput, type DesignRenameInput } from '@repo/types';
 
-export type DesignErrorKind = 'invalid' | 'not-found' | 'unavailable';
+// Relative so node:test can load this module without the @/ alias.
+import { apiFetch } from '../../../shared/api/http.ts';
+
+export type DesignErrorKind = 'invalid' | 'not-found' | 'busy' | 'unavailable';
 
 export class DesignError extends Error {
-    constructor(
-        readonly kind: DesignErrorKind,
-        message: string,
-    ) {
+    readonly kind: DesignErrorKind;
+
+    constructor(kind: DesignErrorKind, message: string) {
 
         super(message);
+        this.kind = kind;
     }
 }
 
 function fail(status: number): never {
 
-    if (status === 404) throw new DesignError('not-found', 'This design does not exist or was removed.');
+    if (status === 404) throw new DesignError('not-found', 'This project does not exist or was removed.');
+
+    if (status === 409) throw new DesignError('busy', 'The agent is working on this project. Wait until it finishes, then try again.');
 
     throw new DesignError('unavailable', 'Could not reach the server. Check your connection and try again.');
 }
@@ -44,6 +48,11 @@ function query<T>(path: string, schema: z.ZodType<T>, input?: unknown) {
     return request(path + (input === undefined ? '' : '?input=' + encodeURIComponent(JSON.stringify(input))), schema);
 }
 
+function mutate<T>(path: string, schema: z.ZodType<T>, input: unknown) {
+
+    return request(path, schema, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) });
+}
+
 export function listDesigns() {
 
     return query('design.list', z.array(DesignRecordZod));
@@ -56,9 +65,22 @@ export function getDesign(designId: string) {
 
 export function createDesign(input: DesignCreateInput) {
 
-    return request('design.create', DesignRecordZod, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: input.name }),
-    });
+    return mutate('design.create', DesignRecordZod, input);
+}
+
+export function renameDesign(input: DesignRenameInput) {
+
+    return mutate('design.rename', DesignRecordZod, input);
+}
+
+/** Takes the design away for everyone. A design that is already gone counts as removed. */
+export async function removeDesign(designId: string) {
+
+    try {
+
+        await mutate('design.remove', DesignIdInputZod, { designId });
+    } catch (error) {
+
+        if (!(error instanceof DesignError && error.kind === 'not-found')) throw error;
+    }
 }

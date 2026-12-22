@@ -11,6 +11,7 @@ import {
     useRef,
     useState,
     type ButtonHTMLAttributes,
+    type ComponentProps,
     type ReactElement,
     type ReactNode,
     type HTMLAttributes,
@@ -180,10 +181,13 @@ interface DialogContentProps extends HTMLAttributes<HTMLDivElement> {
      *  panel whose height follows its content (a command menu) keeps its top
      *  edge still. @default "center" */
     position?: 'center' | 'top';
+    /** Where the focus goes on close, when what opened the dialog may be gone.
+     *  @default the element that had it before */
+    finalFocus?: ComponentProps<typeof DialogPrimitive.Popup>['finalFocus'];
 }
 
 const DialogContent = forwardRef<HTMLDivElement, DialogContentProps>(
-    ({ className, children, size = 'sm', container, showCloseButton = true, position = 'center', ...props }, ref) => {
+    ({ className, children, size = 'sm', container, showCloseButton = true, position = 'center', finalFocus, ...props }, ref) => {
 
         const icons = useIcons();
 
@@ -249,6 +253,7 @@ const DialogContent = forwardRef<HTMLDivElement, DialogContentProps>(
                 />
                 <DialogPrimitive.Popup
                     ref={ref}
+                    finalFocus={finalFocus}
                     render={(popupProps, state) => {
 
                         const exiting = state.transitionStatus === 'ending';

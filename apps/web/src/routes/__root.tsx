@@ -1,18 +1,23 @@
-import { createRootRouteWithContext, HeadContent, Outlet, Scripts, Link } from '@tanstack/react-router';
+import { createRootRouteWithContext, HeadContent, Outlet, Scripts } from '@tanstack/react-router';
 
 import { Providers } from '@/app/providers';
+import { NotFound } from '@/pages/not-found';
 import { env } from '@/shared/config/env';
+import { shareMeta } from '@/shared/config/share';
 
 import type { QueryClient } from '@tanstack/react-query';
 import '@/app/styles/global.css';
 
 export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()({
     head: () => ({
-        links: ['/fonts/mona-sans-latin.woff2'].map((href) => ({ rel: 'preload', as: 'font', type: 'font/woff2', crossOrigin: 'anonymous' as const, href })),
-        meta: [{ charSet: 'utf-8' }, { name: 'viewport', content: 'width=device-width, initial-scale=1' }, { title: env.VITE_APP_NAME }],
+        links: [
+            { rel: 'icon', type: 'image/svg+xml', href: '/favicon.svg' },
+            { rel: 'preload', as: 'font', type: 'font/woff2', crossOrigin: 'anonymous', href: '/fonts/mona-sans-latin.woff2' },
+        ],
+        meta: [{ charSet: 'utf-8' }, { name: 'viewport', content: 'width=device-width, initial-scale=1' }, { title: env.VITE_APP_NAME }, ...shareMeta],
     }),
     component: Root,
-    notFoundComponent: () => <Link to="/">Return to workspace</Link>,
+    notFoundComponent: NotFound,
 });
 function Root() {
 

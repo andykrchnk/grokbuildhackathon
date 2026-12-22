@@ -1,15 +1,52 @@
-import { useEffect, useMemo, useRef } from 'react';
-import { useFrame } from '@react-three/fiber';
+import { useEffect, useLayoutEffect, useMemo, useState, useRef, type ReactNode, type RefObject } from 'react';
+import { useFrame, useThree } from '@react-three/fiber';
 import { type Group, Quaternion } from 'three';
 
 import { playback, useSimulation } from '@/entities/simulation';
-import { useAssembly, prepareModel } from '@/entities/assembly';
+import { createSurfaces, describeLook, prepareModel, pruneShapes, useAssembly, useMaterialTrial, type ShapeCache } from '@/entities/assembly';
 
-export function Model({ prepared }: { prepared: ReturnType<typeof prepareModel> }) {
+/** Outlines are for the eye only: a click goes to the part behind them. */
+const ignorePointer = () => undefined;
+
+/** Materials for the life of the canvas, so a new version of a design compiles no shader again. */
+function useSurfaces(simple: boolean) {
+
+    const surfaces = useMemo(() => createSurfaces({ simple }), [simple]);
+
+    const height = useThree((state) => state.size.height);
+
+    useLayoutEffect(() => surfaces.resize(height), [surfaces, height]);
+
+    useEffect(() => () => surfaces.dispose(), [surfaces]);
+
+    return surfaces;
+}
+
+interface ModelProps {
+    prepared: ReturnType<typeof prepareModel>;
+    /** Receives the group that holds the parts. */
+    group: RefObject<Group | null>;
+    /** The cheaper surfaces for phones. */
+    simple: boolean;
+    children?: ReactNode;
+}
+
+/**
+ * The design, fitted to the grid. `children` are world-metre scenery (the test
+ * environment) that share the fit but sit outside the part group, whose
+ * children map one to one onto the parts.
+ */
+export function Model({ prepared, group, simple, children }: ModelProps) {
 
     const { hidden, selected, select, model } = useAssembly();
 
-    const group = useRef<Group>(null);
+    const trial = useMaterialTrial();
+
+    const surfaces = useSurfaces(simple);
+
+    useEffect(() => surfaces.sweep());
+
+    const scenery = useRef<Group>(null);
 
     const mounted = useRef(false);
 
@@ -27,6 +64,8 @@ export function Model({ prepared }: { prepared: ReturnType<typeof prepareModel> 
         const scale = group.current.scale.x;
 
         group.current.scale.setScalar(scale + (prepared.scale - scale) * fit);
+        scenery.current?.position.copy(group.current.position);
+        scenery.current?.scale.copy(group.current.scale);
         playback.advance(delta);
 
         const { time, result, live } = useSimulation.getState();
@@ -57,24 +96,46 @@ export function Model({ prepared }: { prepared: ReturnType<typeof prepareModel> 
     }, -2);
 
     return (
-        <group ref={group}>
-            {prepared.parts.map(({ id, geometry, color }) => (
-                <mesh
-                    key={id}
-                    visible={!hidden.includes(id)}
-                    castShadow
-                    geometry={geometry}
-                    onClick={(event) => {
+        <>
+            <group ref={group}>
+                {prepared.parts.map((part, index) => {
 
-                        if (event.delta > 4) return;
-                        event.stopPropagation();
-                        select(id);
-                    }}
-                >
-                    <meshStandardMaterial color={color} metalness={0.55} roughness={0.35} emissive="#337aff" emissiveIntensity={selected === id ? 0.65 : 0} />
-                </mesh>
-            ))}
-        </group>
+                    const { id, geometry, edges } = part;
+
+                    const tried = trial.partId === id ? trial.material : null;
+
+                    const look = tried ? describeLook(tried, index) : part.look;
+
+                    const emphasis = selected === id ? 'selected' : 'none';
+
+                    return (
+                        <mesh
+                            key={id}
+                            visible={!hidden.includes(id)}
+                            castShadow={look.opacity === 1}
+                            receiveShadow
+                            geometry={geometry}
+                            // A material on trial shows without the glow of the selection.
+                            material={surfaces.face(look, tried ? 'none' : emphasis)}
+                            onClick={(event) => {
+
+                                if (event.delta > 4) return;
+                                event.stopPropagation();
+                                select(id);
+                            }}
+                        >
+                            <lineSegments geometry={edges} material={surfaces.edge(look, emphasis)} raycast={ignorePointer} />
+                        </mesh>
+                    );
+                })}
+            </group>
+            {children && (
+                // Starts at the fit, then follows the part group's glide every frame.
+                <group ref={scenery} position={prepared.offset} scale={prepared.scale}>
+                    {children}
+                </group>
+            )}
+        </>
     );
 }
 
@@ -82,15 +143,14 @@ export function usePreparedModel() {
 
     const model = useAssembly((state) => state.model);
 
-    const prepared = useMemo(() => model && prepareModel(model), [model]);
+    const [shapes] = useState<ShapeCache>(() => new Map());
 
-    useEffect(
-        () => () => {
+    const prepared = useMemo(() => model && prepareModel(model, shapes), [model, shapes]);
 
-            prepared?.parts.forEach(({ geometry }) => geometry.dispose());
-        },
-        [prepared],
-    );
+    // Parts that did not change keep their shape; the others leave the graphics card.
+    useEffect(() => pruneShapes(shapes, prepared ?? undefined), [shapes, prepared]);
+
+    useEffect(() => () => pruneShapes(shapes), [shapes]);
 
     return prepared;
 }

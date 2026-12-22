@@ -29,7 +29,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
 
             const target = event.target;
 
-            if (event.repeat || event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || event.isComposing || event.key.toLowerCase() !== 'd') return;
+            if (event.repeat || event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || event.isComposing || event.key.toLowerCase() !== 't') return;
 
             if (target instanceof HTMLElement && (target.isContentEditable || target.closest('input,textarea,select,[role="textbox"]'))) return;
             toggle();

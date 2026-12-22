@@ -10,7 +10,7 @@ const AuthBlockerZod = z.object({
     title: z.string(),
     detail: z.string(),
     steps: z.array(z.string()).min(1),
-    docsUrl: z.string().url().optional(),
+    docsUrl: z.url({ protocol: /^https$/ }).optional(),
 });
 
 const AuthStatusZod = z.object({
@@ -67,5 +67,5 @@ export async function fetchAuthStatus() {
 
 export async function startGrokLogin() {
 
-    return z.object({ url: z.string().url() }).parse(await post('agent.login'));
+    return z.object({ url: z.url({ protocol: /^https$/ }) }).parse(await post('agent.login'));
 }

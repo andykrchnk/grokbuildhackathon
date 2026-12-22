@@ -4,15 +4,9 @@ import { test } from 'node:test';
 import { checkDesignName, DESIGN_NAME_MAX } from './name.ts';
 import { formatRelative } from './time.ts';
 
-test('a blank or whitespace-only design name is rejected before any request', () => {
+test('a blank name is fine: the first prompt names the design', () => {
 
-    for (const name of ['', '   ', '\n\t']) {
-
-        const check = checkDesignName(name);
-
-        assert.equal(check.ok, false);
-        assert.ok(!check.ok && check.message.length > 0);
-    }
+    for (const name of ['', '   ', '\n\t']) assert.deepEqual(checkDesignName(name), { ok: true });
 });
 
 test('a design name is trimmed and capped at the shared maximum', () => {

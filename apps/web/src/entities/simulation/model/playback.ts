@@ -1,10 +1,12 @@
 import { create } from 'zustand';
 
-import type { SimulationResult, SimulationFrame } from '@repo/types';
+import type { SimulationResult } from '@repo/types';
+
+import { trackLive, type LiveFrame, type LivePose } from './followed.ts';
 
 export const speeds = [0.25, 0.5, 1, 2];
 interface PlaybackState {
-    live: { time: number; transforms: SimulationFrame['transforms'] } | null;
+    live: LivePose | null;
     time: number;
     playing: boolean;
     speed: number;
@@ -16,7 +18,7 @@ export const useSimulation = create<PlaybackState>(() => ({ live: null, time: 0,
 const update = useSimulation.setState;
 
 export const playback = {
-    live: (frame: PlaybackState['live']) => update({ live: frame }),
+    live: (frame: LiveFrame | null) => update(({ live }) => ({ live: frame && trackLive(live, frame) })),
     reset: () => update({ time: 0, playing: false }),
     toggle: () => update(({ playing, time, duration }) => ({ playing: duration > 0 && !playing, time: time >= duration ? 0 : time })),
     seek: (time: number) => update(({ duration }) => ({ time: Math.min(duration, Math.max(0, time)) })),

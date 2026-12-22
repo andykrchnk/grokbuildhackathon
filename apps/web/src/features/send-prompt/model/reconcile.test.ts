@@ -3,7 +3,7 @@ import { test } from 'node:test';
 
 import type { ExperimentEvent } from '@repo/types';
 
-import { createRun, receive, replyText, replyTools, startSession, type RunState } from './reconcile.ts';
+import { createRun, rebase, receive, replyText, replyTools, startSession, type RunState } from './reconcile.ts';
 
 const base = { experimentId: 'exp-1', sessionId: 'ses-1' };
 
@@ -108,4 +108,77 @@ test('terminal events settle the run', () => {
 
     assert.equal(built.status, 'completed');
     assert.equal(built.built, true);
+});
+
+test('the log follows the shared rules and a repeated event changes nothing', () => {
+
+    const run = createRun({ designId: 'design-1', ...base, activity: [{ id: 'e1', at: at(1), kind: 'thought', text: 'Planning the coil' }] });
+
+    const thought: ExperimentEvent = { ...base, eventId: 'e1', timestamp: at(1), type: 'agent.progress', kind: 'thought', message: 'Planning the coil' };
+
+    const status: ExperimentEvent = { ...base, eventId: 'e2', timestamp: at(2), type: 'agent.progress', kind: 'status', message: 'Thinking' };
+
+    const started: ExperimentEvent = { ...base, eventId: 'e3', timestamp: at(3), type: 'agent.tool.started', callId: 'c1', tool: 'check_design', label: 'Building the model' };
+
+    const done: ExperimentEvent = { ...base, eventId: 'e4', timestamp: at(5), type: 'agent.tool.completed', callId: 'c1', tool: 'check_design', success: true, detail: '7 parts' };
+
+    const { run: next } = feed(run, [thought, status, started, started, done]);
+
+    assert.deepEqual(next.activity, [
+        { id: 'e1', at: at(1), kind: 'thought', text: 'Planning the coil' },
+        { id: 'c1', at: at(3), kind: 'tool', tool: 'check_design', text: 'Building the model', status: 'complete', endedAt: at(5), detail: '7 parts' },
+    ]);
+});
+
+test('what specialists do is logged but stays out of the reply', () => {
+
+    const run = createRun({ designId: 'design-1', ...base });
+
+    const started: ExperimentEvent = { ...base, eventId: 'e2', timestamp: at(2), type: 'agent.tool.started', callId: 'c1', tool: 'apply_edits', actor: 'Spring modeler' };
+
+    const { run: next } = feed(run, [text('e1', 1, 'One '), started, text('e3', 3, 'sentence.')]);
+
+    assert.equal(replyText(next), 'One sentence.');
+    assert.deepEqual(replyTools(next), []);
+    assert.equal(next.activity[0]?.actor, 'Spring modeler');
+});
+
+test('a run that failed or was stopped can still leave a model', () => {
+
+    const run = createRun({ designId: 'design-1', ...base });
+
+    const failed: ExperimentEvent = { ...base, eventId: 'e1', timestamp: at(1), type: 'agent.failed', reason: 'Timed out' };
+
+    const stopped: ExperimentEvent = { ...base, eventId: 'e2', timestamp: at(1), type: 'agent.cancelled', preview: true };
+
+    assert.equal(feed(run, [failed]).run.built, false);
+    assert.equal(feed(run, [{ ...failed, preview: true }]).run.built, true);
+    assert.equal(feed(run, [stopped]).run.built, true);
+});
+
+test('a dropped stream continues from the stored reply without repeating text', () => {
+
+    const { run } = feed(createRun({ designId: 'design-1', ...base }), [text('e1', 1, 'First'), text('e2', 2, ' second'), text('e3', 6, ' later')]);
+
+    const next = rebase(run, { content: 'First second and missed', updatedAt: at(5), activity: [{ id: 'a', at: at(3), kind: 'thought', text: 'Missed' }] });
+
+    assert.equal(replyText(next), 'First second and missed later');
+    assert.equal(next.activity.length, 1);
+    assert.equal(replyText(feed(next, [text('e4', 7, '!')]).run), 'First second and missed later!');
+});
+
+test('the team follows the server and nobody stays at work after the run', () => {
+
+    const run = createRun({ designId: 'design-1', ...base });
+
+    const lead = { name: 'Lead', role: 'lead' as const, task: 'Desk lamp', status: 'working' as const, parts: [], focus: [], doing: 'Reviewing' };
+
+    const { run: live } = feed(run, [{ ...base, eventId: 'e1', timestamp: at(1), type: 'agent.team', members: [lead] }]);
+
+    assert.deepEqual(live.team, [lead]);
+
+    const { run: ended } = feed(live, [{ ...base, eventId: 'e2', timestamp: at(2), type: 'agent.cancelled' }]);
+
+    assert.equal(ended.team[0]?.status, 'stopped');
+    assert.equal(ended.team[0]?.doing, undefined);
 });

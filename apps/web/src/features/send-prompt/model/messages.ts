@@ -1,5 +1,6 @@
 import type { ChatMessage } from '@repo/types';
 
+import { mergeActivity } from './activity.ts';
 import { resultForIteration } from './results.ts';
 
 import type { ChatTurn } from './turns.ts';
@@ -22,6 +23,12 @@ export function toTurn(message: ChatMessage): ChatTurn {
         })),
         ...(message.iterationIndex === undefined ? {} : { result: resultForIteration(message.iterationIndex) }),
         status: message.status,
+        ...(message.role === 'assistant' ? { startedAt: message.createdAt } : {}),
+        ...(message.activity ? { activity: message.activity } : {}),
+        ...(message.team ? { team: message.team } : {}),
+        ...(message.reason ? { reason: message.reason } : {}),
+        ...(message.suggestions ? { suggestions: message.suggestions } : {}),
+        ...(message.finishedAt ? { finishedAt: message.finishedAt } : {}),
     };
 }
 
@@ -42,7 +49,8 @@ export function liveTail(messages: readonly ChatMessage[]) {
 
 /**
  * Server turns win; details only the live stream saw (tool arguments, the
- * result card it built) survive on turns with the same id.
+ * result card it built, log entries not stored yet) survive on turns with the
+ * same id.
  */
 export function mergeTurns(server: ChatTurn[], local: ChatTurn[]) {
 
@@ -56,6 +64,6 @@ export function mergeTurns(server: ChatTurn[], local: ChatTurn[]) {
 
         const tools = turn.tools.map((step) => ({ ...seen.tools.find((item) => item.callId === step.callId), ...step }));
 
-        return { ...turn, tools, result: turn.result ?? seen.result };
+        return { ...seen, ...turn, tools, result: turn.result ?? seen.result, activity: mergeActivity(turn.activity, seen.activity) };
     });
 }

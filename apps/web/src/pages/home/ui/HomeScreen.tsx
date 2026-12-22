@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from 'react';
 import { Plus, Search } from 'lucide-react';
 import { motion, useReducedMotion } from 'motion/react';
 
 import type { DesignRecord } from '@repo/types';
+import { AccountTools } from '@/features/sign-in';
 import { BrandMark } from '@/shared/components/brand-mark';
 import { useTheme } from '@/shared/components/theme';
 import { Tool } from '@/shared/components/tool';
@@ -20,12 +21,21 @@ import { Input } from '@/shared/ui/input';
 import { ProjectGrid, type ProjectGridHandle } from './ProjectGrid';
 import { ProjectGridSkeleton, ProjectLoadError, ProjectsEmpty } from './states';
 
+export interface HomeScreenHandle {
+    /** Where the focus belongs once the project that had it is gone. */
+    focusTarget: () => HTMLElement | null;
+}
+
 export interface HomeScreenProps {
+    ref?: Ref<HomeScreenHandle>;
     designs: DesignRecord[];
     status: 'loading' | 'error' | 'ready';
     onOpen: (designId: string) => void;
     /** Opens the New project dialog, which the caller owns. */
     onCreate: () => void;
+    /** Ask for a new name, or for a yes to deleting; the caller owns both dialogs. */
+    onRename: (design: DesignRecord) => void;
+    onDelete: (design: DesignRecord) => void;
     onRetry: () => void;
 }
 
@@ -57,9 +67,9 @@ function byLastEdit(a: DesignRecord, b: DesignRecord) {
 /**
  * Where the app opens: every project, newest edit first, and New project.
  * Presentational: the caller supplies the designs and their load status, and
- * owns opening and creating.
+ * owns opening, creating, renaming and deleting.
  */
-export function HomeScreen({ designs, status, onOpen, onCreate, onRetry }: HomeScreenProps) {
+export function HomeScreen({ ref, designs, status, onOpen, onCreate, onRename, onDelete, onRetry }: HomeScreenProps) {
 
     const { dark, toggle } = useTheme();
 
@@ -73,6 +83,11 @@ export function HomeScreen({ designs, status, onOpen, onCreate, onRetry }: HomeS
     const filterRef = useRef<HTMLInputElement>(null);
 
     const listRef = useRef<ProjectGridHandle>(null);
+
+    const mainRef = useRef<HTMLElement>(null);
+
+    // Deleting the last match or the last project leaves no card to go to.
+    useImperativeHandle(ref, () => ({ focusTarget: () => listRef.current?.current() ?? filterRef.current ?? mainRef.current }));
 
     const sorted = useMemo(() => [...designs].sort(byLastEdit), [designs]);
 
@@ -125,7 +140,7 @@ export function HomeScreen({ designs, status, onOpen, onCreate, onRetry }: HomeS
                     </span>
                 </Elevated>
                 <Elevated offset={2} shadowLevel={4} className="glass pointer-events-auto flex h-10 shrink-0 items-center rounded-xl p-1">
-                    <Tool label="Switch theme (D)" aria-keyshortcuts="D" className="h-8 w-8 rounded-lg" onClick={toggle}>
+                    <Tool label="Switch theme (T)" aria-keyshortcuts="T" className="h-8 w-8 rounded-lg" onClick={toggle}>
                         <span className="grid size-4">
                             <motion.span className="col-start-1 row-start-1 flex" initial={false} animate={dark ? glyphShown : glyphHidden} transition={dark ? enter : leave}>
                                 <Sun />
@@ -135,10 +150,11 @@ export function HomeScreen({ designs, status, onOpen, onCreate, onRetry }: HomeS
                             </motion.span>
                         </span>
                     </Tool>
+                    <AccountTools />
                 </Elevated>
             </header>
 
-            <main className="px-3 sm:px-6">
+            <main ref={mainRef} tabIndex={-1} className="px-3 outline-none sm:px-6">
                 <div className="mx-auto flex w-full max-w-6xl flex-col gap-5 pt-20 pb-16 sm:pt-28">
                     <div className="flex items-end justify-between gap-4">
                         <div className="flex min-w-0 flex-col gap-1">
@@ -206,7 +222,7 @@ export function HomeScreen({ designs, status, onOpen, onCreate, onRetry }: HomeS
                                 </Button>
                             </Elevated>
                         ) : (
-                            <ProjectGrid ref={listRef} designs={shown} onOpen={onOpen} onCreate={needle ? undefined : onCreate} />
+                            <ProjectGrid ref={listRef} designs={shown} onOpen={onOpen} onRename={onRename} onDelete={onDelete} onCreate={needle ? undefined : onCreate} />
                         )}
                     </div>
                 </div>

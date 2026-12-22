@@ -7,11 +7,32 @@ import type { Iteration, Objective } from '@repo/types';
 import { useAssembly } from '@/entities/assembly';
 import { useSimulation, playback, history, replay, revisionPreview, simulate, StalePreviewError, speeds } from '@/entities/simulation';
 import { Tool } from '@/shared/components/tool';
+import { Elevated } from '@/shared/lib/elevated';
+import { typeClass } from '@/shared/lib/size-context';
+import { cn } from '@/shared/lib/utils';
+import { Button } from '@/shared/ui/button';
 import { TooltipGroup } from '@/shared/ui/tooltip';
 import { Select, SelectTrigger, SelectItem, SelectContent } from '@/shared/ui/select';
 import { Slider } from '@/shared/ui/slider';
 
-export function SimulationTimeline() {
+// Seconds at a fixed width ("03.40"), so the readout never shifts while it plays.
+function seconds(value: number) {
+
+    return value.toFixed(2).padStart(5, '0');
+}
+
+// Every control is compact (28px). The card's 6px padding leaves 12 - 6 = 6px
+// for concentric corners, so items take rounded-md instead of their stock 8px.
+const item = 'rounded-md';
+
+/**
+ * The simulation as one floating card over the canvas. Before a run is loaded
+ * it is a single status row (CAD preview, live sketch or live simulation, with
+ * Retry or Reload when the run cannot load). Once loaded it holds the design
+ * iteration picker over the transport. Narrow (the 336px bottom-left card) the
+ * transport stacks into two rows on shared edges; from 520px it is one row.
+ */
+export function SimulationTimeline({ className }: { className?: string }) {
 
     const model = useAssembly((state) => state.model);
 
@@ -23,7 +44,7 @@ export function SimulationTimeline() {
 
     const iterations = useQuery({
         queryKey: ['iterations', experiment, saved?.iterationId],
-        enabled: Boolean(experiment && iteration),
+        enabled: Boolean(experiment),
         queryFn: ({ signal }) => history(experiment ?? '', signal),
         retry: false,
     });
@@ -60,27 +81,43 @@ export function SimulationTimeline() {
 
     if (!model) return null;
 
-    if (!query.data || loaded !== query.data)
-        return (
-            <section aria-label="CAD preview" className="shrink-0 flex items-center justify-between border-t bg-panel h-14 px-4 text-caption text-muted-foreground">
-                <span>{liveTime !== undefined ? 'Live simulation' : 'sketch' in model ? 'Live sketch' : 'CAD preview'}</span>
-                {query.error instanceof StalePreviewError ? (
-                    <button onClick={() => window.location.reload()}>Design changed · Reload</button>
-                ) : query.isError ? (
-                    <button onClick={() => void query.refetch()}>Simulation unavailable · Retry</button>
-                ) : (
-                    <span className="tabular-nums">
-                        {liveTime !== undefined ? liveTime.toFixed(2) + ' s' : 'sketch' in model ? 'Approximate geometry' : ready ? 'Simulating…' : 'Static model'}
-                    </span>
-                )}
-            </section>
-        );
+    const playable = query.data && loaded === query.data;
 
     return (
-        <>
-            {iteration && experiment && iterations.data && <IterationPicker experiment={experiment} iteration={iteration} {...iterations.data} />}
-            <PlaybackControls />
-        </>
+        <section aria-label="Simulation" className={cn('select-none tabular-nums', className)}>
+            <h2 className="sr-only">Simulation timeline</h2>
+            <Elevated offset={2} shadowLevel={4} className="glass @container rounded-xl p-1.5">
+                {playable ? (
+                    <>
+                        {experiment && iterations.data && <IterationPicker experiment={experiment} iteration={iteration} {...iterations.data} />}
+                        <PlaybackControls />
+                    </>
+                ) : (
+                    <div className={cn('flex h-7 items-center justify-between gap-3 pl-1.5', typeClass('caption'))}>
+                        <span className="truncate text-muted-foreground">{liveTime !== undefined ? 'Live simulation' : 'sketch' in model ? 'Live sketch' : 'CAD preview'}</span>
+                        {query.error instanceof StalePreviewError ? (
+                            <span className="flex shrink-0 items-center gap-1.5">
+                                <span className="text-muted-foreground">Design changed</span>
+                                <Button size="compact" variant="secondary" className={item} onClick={() => window.location.reload()}>
+                                    Reload
+                                </Button>
+                            </span>
+                        ) : query.isError ? (
+                            <span className="flex shrink-0 items-center gap-1.5">
+                                <span className="text-muted-foreground">Simulation unavailable</span>
+                                <Button size="compact" variant="secondary" className={item} onClick={() => void query.refetch()}>
+                                    Retry
+                                </Button>
+                            </span>
+                        ) : (
+                            <span className={cn('shrink-0 pr-1.5', liveTime !== undefined && 'font-mono')}>
+                                {liveTime !== undefined ? seconds(liveTime) + ' s' : 'sketch' in model ? 'Approximate geometry' : ready ? 'Simulating…' : 'Static model'}
+                            </span>
+                        )}
+                    </div>
+                )}
+            </Elevated>
+        </section>
     );
 }
 
@@ -89,17 +126,21 @@ function PlaybackControls() {
     const { playing, time, speed, duration } = useSimulation();
 
     return (
-        <section aria-label="Simulation" className="@container shrink-0 border-t bg-panel select-none tabular-nums">
-            <div className="flex flex-wrap items-center px-2 py-2 gap-y-1 @[448px]:px-3 @[448px]:gap-1">
+        <div className="flex flex-wrap items-center gap-1">
+            <div className="flex items-center gap-0.5">
                 <TooltipGroup>
-                    <Tool label={playing ? 'Pause' : 'Play'} onClick={playback.toggle} className="text-foreground">
+                    <Tool label={playing ? 'Pause' : 'Play'} onClick={playback.toggle} size="icon-compact" className={cn(item, 'text-foreground')}>
                         {playing ? <Pause fill="currentColor" /> : <Play fill="currentColor" />}
                     </Tool>
-                    <Tool label="Reset" onClick={playback.reset}>
+                    <Tool label="Reset" onClick={playback.reset} size="icon-compact" className={item}>
                         <RotateCcw />
                     </Tool>
                 </TooltipGroup>
-                <div className="order-first w-full px-2 @[448px]:order-none @[448px]:w-auto @[448px]:flex-1">
+            </div>
+            <div className="order-first flex min-w-0 basis-full items-center gap-2 @[520px]:order-none @[520px]:basis-0 @[520px]:grow @[520px]:px-1">
+                {/* The slider's 36px press target overhangs its row by 4px on
+                    each side, so the row lays out at the 28px control height. */}
+                <div className="-my-1 min-w-0 flex-1">
                     <Slider
                         size="compact"
                         className="mb-0"
@@ -118,24 +159,24 @@ function PlaybackControls() {
                         thumbColor="var(--fluid-accent)"
                     />
                 </div>
-                <div className="flex gap-1 items-baseline text-caption whitespace-nowrap">
-                    <span className="w-14 text-right font-mono">{time.toFixed(2).padStart(5, '0')} s</span>
-                    <span className="hidden @[390px]:inline font-mono text-muted-foreground">/ {duration.toFixed(2)} s</span>
-                </div>
-                <div className="ml-auto @[448px]:ml-1">
-                    <Select size="compact" value={String(speed)} onValueChange={(value) => playback.changeSpeed(Number(value))}>
-                        <SelectTrigger aria-label="Playback speed" variant="borderless" className="min-w-0 w-17 px-1.5" />
-                        <SelectContent className="min-w-24">
-                            {speeds.map((rate, index) => (
-                                <SelectItem index={index} key={rate} value={String(rate)}>
-                                    {rate + '×'}
-                                </SelectItem>
-                            ))}
-                        </SelectContent>
-                    </Select>
-                </div>
+                <p className={cn('flex shrink-0 items-baseline gap-1 whitespace-nowrap font-mono', typeClass('caption'))}>
+                    <span>{seconds(time)} s</span>
+                    <span className="text-muted-foreground">/ {seconds(duration)} s</span>
+                </p>
             </div>
-        </section>
+            <div className="ml-auto flex items-center">
+                <Select size="compact" value={String(speed)} onValueChange={(value) => playback.changeSpeed(Number(value))}>
+                    <SelectTrigger aria-label="Playback speed" variant="borderless" className={cn(item, 'w-15 min-w-0 px-1.5')} />
+                    <SelectContent className="min-w-24">
+                        {speeds.map((rate, index) => (
+                            <SelectItem index={index} key={rate} value={String(rate)}>
+                                {rate + '×'}
+                            </SelectItem>
+                        ))}
+                    </SelectContent>
+                </Select>
+            </div>
+        </div>
     );
 }
 
@@ -152,57 +193,76 @@ function measurement(item: Iteration, objective?: Objective) {
     return (name === metric.unit ? '' : name + ' ') + Number(metric.value.toFixed(3)) + (metric.unit === 'deg' ? '°' : ' ' + metric.unit);
 }
 
-function IterationPicker({ experiment, iteration, items, objectives, partial }: { experiment: string; iteration: string } & Awaited<ReturnType<typeof history>>) {
+// The design iteration and its secondary measurements, as the card's top row
+// over a hairline. The picker keeps its natural width and the measurements
+// truncate into the rest, with the full text in their title.
+/** Stands for the design as it is now when it differs from every iteration. */
+const EDITED = 'edited';
 
-    function label(item: Iteration, index: number) {
+function IterationPicker({ experiment, iteration, items, objectives, partial }: { experiment: string; iteration: string | undefined } & Awaited<ReturnType<typeof history>>) {
 
-        const outcome = item.evaluation.passed ? (partial ? 'Partial' : 'Passed') : 'Failed';
+    function label(entry: Iteration, index: number) {
 
-        return ['Iteration ' + String(index + 1).padStart(2, '0'), outcome, measurement(item, objectives[0])].filter(Boolean).join(' · ');
+        const outcome = entry.evaluation.passed ? (partial ? 'Partial' : 'Passed') : 'Failed';
+
+        return ['Iteration ' + String(index + 1).padStart(2, '0'), outcome, measurement(entry, objectives[0])].filter(Boolean).join(' · ');
     }
 
     const latest = useAssembly((state) => state.latest);
 
-    const current = items.find((item) => item.id === iteration);
+    const current = items.find((entry) => entry.id === iteration);
+
+    // A new material belongs to no iteration until the next run.
+    const edited = latest && !latest.iterationId;
 
     const change = useMutation({
-        mutationFn: (id: string) => revisionPreview(experiment, id),
+        mutationFn: async (id: string) => (id === EDITED && latest ? latest : revisionPreview(experiment, id)),
         onSuccess: (model) => {
 
             if (useAssembly.getState().latest === latest) useAssembly.getState().inspect(model.iterationId === latest?.iterationId ? (latest ?? model) : model);
         },
     });
 
-    if (!current) return null;
+    if (!items.length || (!current && !edited)) return null;
 
     const summary = objectives
         .slice(1)
-        .map((o) => measurement(current, o))
+        .map((o) => current && measurement(current, o))
+        .filter(Boolean)
         .join(' · ');
 
     return (
-        <div className="flex items-center justify-between border-t bg-panel px-3 h-10 text-caption shrink-0">
-            <Select
-                size="compact"
-                value={iteration}
-                disabled={change.isPending}
-                onValueChange={(value) => {
+        <div className="-mx-1.5 mb-1.5 border-b px-1.5 pb-1.5">
+            <div className={cn('flex h-7 items-center gap-2', typeClass('caption'))}>
+                <div className="min-w-0 shrink">
+                    <Select
+                        size="compact"
+                        value={current?.id ?? EDITED}
+                        disabled={change.isPending}
+                        onValueChange={(value) => {
 
-                    if (value) change.mutate(String(value));
-                }}
-            >
-                <SelectTrigger aria-label="Design iteration" variant="borderless" className="min-w-0 px-1.5" />
-                <SelectContent className="min-w-56">
-                    {items.map((item, index) => (
-                        <SelectItem index={index} key={item.id} value={item.id}>
-                            {label(item, index)}
-                        </SelectItem>
-                    ))}
-                </SelectContent>
-            </Select>
-            <span title={summary} className="text-muted-foreground truncate">
-                {change.isError ? 'Could not load iteration' : summary}
-            </span>
+                            if (value) change.mutate(String(value));
+                        }}
+                    >
+                        <SelectTrigger aria-label="Design iteration" variant="borderless" className={cn(item, 'min-w-0 px-1.5')} />
+                        <SelectContent className="min-w-56">
+                            {items.map((entry, index) => (
+                                <SelectItem index={index} key={entry.id} value={entry.id}>
+                                    {label(entry, index)}
+                                </SelectItem>
+                            ))}
+                            {edited && (
+                                <SelectItem index={items.length} value={EDITED}>
+                                    Current design · not tested yet
+                                </SelectItem>
+                            )}
+                        </SelectContent>
+                    </Select>
+                </div>
+                <span title={summary} className="min-w-0 flex-1 truncate pr-1.5 text-right text-muted-foreground">
+                    {change.isError ? 'Could not load iteration' : summary}
+                </span>
+            </div>
         </div>
     );
 }

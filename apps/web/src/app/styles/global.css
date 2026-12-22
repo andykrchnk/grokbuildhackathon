@@ -1,2 +1,9 @@
 @import '../../shared/fluid.css';
 @import '../../shared/theme.css';
+
+/* Phones and low windows, where the floating panels must leave room for the model. */
+@custom-variant cramped {
+    @media (max-height: 719px), (max-width: 639px) {
+        @slot;
+    }
+}

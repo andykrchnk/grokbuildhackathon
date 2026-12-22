@@ -6,7 +6,7 @@ import {
     DirectionalLight,
     Float32BufferAttribute,
     Mesh,
-    MeshStandardMaterial,
+    MeshPhysicalMaterial,
     PCFSoftShadowMap,
     PerspectiveCamera,
     PlaneGeometry,
@@ -22,6 +22,7 @@ import {
 } from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 
+import { describeLook } from '@/entities/assembly';
 import type { DesignPreview } from '@repo/types';
 
 // One offscreen WebGL context renders every card's model into an image, one
@@ -30,9 +31,6 @@ import type { DesignPreview } from '@repo/types';
 
 export const THUMB_WIDTH = 640;
 export const THUMB_HEIGHT = 400;
-
-// The viewport's part palette and finish, so a card reads as the same model.
-const PALETTE = ['#bac6d5', '#427fff', '#697888', '#c0925a'];
 
 // The viewport's default camera direction.
 const VIEW = new Vector3(4, 9, 10).normalize();
@@ -174,7 +172,10 @@ function draw(model: DesignPreview): Promise<Blob> {
 
         const geometry = geometryOf(part);
 
-        const material = new MeshStandardMaterial({ color: PALETTE[index % PALETTE.length], metalness: 0.55, roughness: 0.35 });
+        // The viewport's look without its relief, which is finer than a pixel at this size.
+        const { color, metalness, roughness, clearcoat, clearcoatRoughness, opacity } = describeLook(part.material, index);
+
+        const material = new MeshPhysicalMaterial({ color, metalness, roughness, clearcoat, clearcoatRoughness, opacity, transparent: opacity < 1 });
 
         const mesh = new Mesh(geometry, material);
 

@@ -219,6 +219,12 @@ interface InputMessageProps extends Omit<HTMLAttributes<HTMLDivElement>, 'onChan
      *  the draft is empty. Pressing Tab fills it into the composer — it doesn't
      *  send. Takes precedence over `placeholder`. */
     placeholderSuggestion?: string;
+    /** The likely rest of the draft, shown muted after the text while the caret
+     *  is at its end. Tab adds it and Escape drops it; without one, Tab moves
+     *  focus as usual. On touch a small button after it adds it. */
+    completion?: string;
+    /** Called when Escape drops the shown completion. */
+    onCompletionDismiss?: () => void;
     /** Suggested prompts listed under the action bar while the draft is empty.
      *  ArrowDown moves a highlight into the list (focus stays in the textarea),
      *  ArrowUp walks back up and out, Enter or click fills the highlighted
@@ -476,6 +482,32 @@ function SuggestionRow({ text, index, active, keyHint, optionId, registerItem, o
     );
 }
 
+// ─── Completion key ───────────────────────────────────────────────────────
+// How to accept what the field offers: a Tab cap, or on touch, where there is
+// no Tab key, a cap to tap. The press must not take focus (and the on-screen
+// keyboard) away from the field.
+function CompletionKey({ isTouch, label, onPress }: { isTouch: boolean; label: string; onPress: () => void }) {
+
+    if (!isTouch)
+        return (
+            <KeyCap aria-hidden className="mx-1.5 -translate-y-px align-middle">
+                Tab
+            </KeyCap>
+        );
+
+    return (
+        <button
+            type="button"
+            aria-label={label}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={onPress}
+            className="pointer-events-auto relative mx-1.5 inline-flex shrink-0 -translate-y-px align-middle outline-none before:absolute before:-inset-x-2 before:-inset-y-3"
+        >
+            <KeyCap>Add</KeyCap>
+        </button>
+    );
+}
+
 // ─── InputMessage ─────────────────────────────────────────────────────────
 
 const InputMessage = forwardRef<HTMLDivElement, InputMessageProps>(
@@ -506,6 +538,8 @@ const InputMessage = forwardRef<HTMLDivElement, InputMessageProps>(
             showQueue = true,
             history = [],
             placeholderSuggestion,
+            completion = '',
+            onCompletionDismiss,
             suggestions,
             className,
             style,
@@ -541,7 +575,7 @@ const InputMessage = forwardRef<HTMLDivElement, InputMessageProps>(
         // the field's own classes instead of replacing them.
         const { 'aria-describedby': textareaDescribedBy, className: textareaClassName, ...textareaRest } = textareaProps ?? {};
 
-        const restTextareaProps = omit(textareaRest, ['onFocus', 'onBlur']);
+        const restTextareaProps = omit(textareaRest, ['onFocus', 'onBlur', 'onSelect', 'onScroll', 'onCompositionStart', 'onCompositionEnd']);
 
         const filesArr = useMemo(() => files ?? [], [files]);
 
@@ -611,6 +645,29 @@ const InputMessage = forwardRef<HTMLDivElement, InputMessageProps>(
 
         const showGhost = !!placeholderSuggestion && value === '' && !(dragOver && supportsFiles);
 
+        // Inline completion (local addition to the registry's component). It only
+        // reads as a continuation where the next typed character would land: caret
+        // at the end, nothing selected, no input method composing.
+        const [caretAtEnd, setCaretAtEnd] = useState(false);
+
+        const [composing, setComposing] = useState(false);
+
+        const completionRef = useRef<HTMLDivElement>(null);
+
+        const [completionHint, setCompletionHint] = useState('');
+
+        const showCompletion = completion !== '' && value !== '' && caretAtEnd && !composing && !disabled;
+
+        const syncCaret = (el: HTMLTextAreaElement) => setCaretAtEnd(el.selectionStart === el.value.length && el.selectionEnd === el.value.length);
+
+        // Said once it rests: typing along would otherwise repeat it per character.
+        useEffect(() => {
+
+            const timer = setTimeout(() => setCompletionHint(showCompletion ? `Suggested ending: ${completion.trim()}. Press Tab to add it.` : ''), showCompletion ? 600 : 0);
+
+            return () => clearTimeout(timer);
+        }, [showCompletion, completion]);
+
         useEffect(() => {
 
             if (!suggestionsOpen) setActiveSuggestion(null);
@@ -647,6 +704,15 @@ const InputMessage = forwardRef<HTMLDivElement, InputMessageProps>(
 
             if (!el) return;
             el.style.height = 'auto';
+            el.style.paddingBottom = '';
+
+            // A completion that wraps gets its lines as padding, so it scrolls with
+            // the text instead of being cut at the field's last line.
+            const ghost = completionRef.current;
+
+            const extra = ghost ? Math.max(0, ghost.offsetHeight - el.scrollHeight) : 0;
+
+            if (extra) el.style.paddingBottom = `calc(${getComputedStyle(el).paddingBottom} + ${extra}px)`;
 
             let cache = lineHeightCache.current;
 
@@ -666,12 +732,17 @@ const InputMessage = forwardRef<HTMLDivElement, InputMessageProps>(
 
             el.style.height = `${next}px`;
             el.style.overflowY = el.scrollHeight > max ? 'auto' : 'hidden';
+
+            if (!ghost) return;
+
+            if (extra) el.scrollTop = el.scrollHeight;
+            ghost.style.transform = `translateY(${-el.scrollTop}px)`;
         }, [minRows, maxRows]);
 
         useIsoLayoutEffect(() => {
 
             resizeTextarea();
-        }, [value, resizeTextarea]);
+        }, [value, showCompletion, completion, resizeTextarea]);
 
         // Re-measure when the textarea's width changes. The mount-time pass can
         // run while an ancestor is still laid out at (near-)zero width — the
@@ -899,6 +970,22 @@ const InputMessage = forwardRef<HTMLDivElement, InputMessageProps>(
                     }
                 }
 
+                if (showCompletion && e.key === 'Tab' && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey) {
+
+                    e.preventDefault();
+                    acceptSuggestion(value + completion);
+
+                    return;
+                }
+
+                if (showCompletion && e.key === 'Escape') {
+
+                    e.preventDefault();
+                    onCompletionDismiss?.();
+
+                    return;
+                }
+
                 // Tab fills the suggested placeholder prompt into the empty composer
                 // (Shift+Tab still moves focus backward, and once the draft is
                 // non-empty Tab resumes normal focus traversal).
@@ -982,6 +1069,9 @@ const InputMessage = forwardRef<HTMLDivElement, InputMessageProps>(
                 setActiveSuggestion,
                 acceptSuggestion,
                 placeholderSuggestion,
+                showCompletion,
+                completion,
+                onCompletionDismiss,
             ],
         );
 
@@ -1288,7 +1378,28 @@ const InputMessage = forwardRef<HTMLDivElement, InputMessageProps>(
                                 // any suggestion highlight.
                                 setHistoryIndex(null);
                                 setActiveSuggestion(null);
+                                syncCaret(e.target);
                                 onValueChange(e.target.value);
+                            }}
+                            onSelect={(e) => {
+
+                                syncCaret(e.currentTarget);
+                                textareaProps?.onSelect?.(e);
+                            }}
+                            onScroll={(e) => {
+
+                                if (completionRef.current) completionRef.current.style.transform = `translateY(${-e.currentTarget.scrollTop}px)`;
+                                textareaProps?.onScroll?.(e);
+                            }}
+                            onCompositionStart={(e) => {
+
+                                setComposing(true);
+                                textareaProps?.onCompositionStart?.(e);
+                            }}
+                            onCompositionEnd={(e) => {
+
+                                setComposing(false);
+                                textareaProps?.onCompositionEnd?.(e);
                             }}
                             onKeyDown={handleKeyDown}
                             // Compose the consumer's textareaProps handlers with the internal
@@ -1297,12 +1408,14 @@ const InputMessage = forwardRef<HTMLDivElement, InputMessageProps>(
                             onFocus={(e) => {
 
                                 if (e.target.matches(':focus-visible')) setFocusVisible(true);
+                                syncCaret(e.target);
                                 textareaProps?.onFocus?.(e);
                             }}
                             onBlur={(e) => {
 
                                 setFocusVisible(false);
                                 setActiveSuggestion(null);
+                                setCaretAtEnd(false);
                                 textareaProps?.onBlur?.(e);
                             }}
                             placeholder={
@@ -1335,7 +1448,6 @@ const InputMessage = forwardRef<HTMLDivElement, InputMessageProps>(
                 exactly so it sits where typed text will. */}
                         {showGhost && (
                             <div
-                                aria-hidden="true"
                                 className={cn(
                                     'pointer-events-none absolute inset-0 overflow-hidden text-muted-foreground',
                                     // Mirror the textarea's step typography exactly so the ghost
@@ -1351,10 +1463,38 @@ const InputMessage = forwardRef<HTMLDivElement, InputMessageProps>(
                     with an ellipsis instead of wrapping into the clip (the
                     overlay is inset-0 over a possibly single-row textarea),
                     and the Tab chip never gets cut. */}
-                                <span className="flex max-w-full items-center gap-1.5">
-                                    <span className="min-w-0 truncate">{placeholderSuggestion}</span>
-                                    <KeyCap className="-translate-y-px">Tab</KeyCap>
+                                <span className="flex max-w-full items-center">
+                                    <span aria-hidden className="min-w-0 truncate">
+                                        {placeholderSuggestion}
+                                    </span>
+                                    <CompletionKey isTouch={isTouch} label="Use the suggested prompt" onPress={() => acceptSuggestion(placeholderSuggestion)} />
                                 </span>
+                            </div>
+                        )}
+                        {/* Inline completion: the draft again, invisible, so the muted rest
+                wraps exactly where typed text would. */}
+                        {showCompletion && (
+                            <div className="pointer-events-none absolute inset-0 overflow-hidden">
+                                <div
+                                    ref={completionRef}
+                                    className={cn(
+                                        'whitespace-pre-wrap wrap-break-word text-muted-foreground',
+                                        compactStep
+                                            ? 'text-[length:var(--fs-subtitle-compact,13px)] leading-[var(--lh-subtitle-compact,18px)] px-1.5 py-1.5'
+                                            : 'text-[length:var(--fs-subtitle,14px)] leading-[var(--lh-subtitle,20px)] px-2 py-2',
+                                        fieldTouchClass,
+                                        textareaClassName,
+                                    )}
+                                    style={{ fontVariationSettings: fontWeights.normal }}
+                                >
+                                    <span aria-hidden className="invisible">
+                                        {value}
+                                    </span>
+                                    <span aria-hidden data-im-completion>
+                                        {completion}
+                                    </span>
+                                    <CompletionKey isTouch={isTouch} label="Add the suggested ending" onPress={() => acceptSuggestion(value + completion)} />
+                                </div>
                             </div>
                         )}
                         {showGhost && (
@@ -1474,6 +1614,9 @@ const InputMessage = forwardRef<HTMLDivElement, InputMessageProps>(
                     {/* Politely announces auto-dispatch of queued messages. */}
                     <span className="sr-only" role="status" aria-live="polite">
                         {liveMsg}
+                    </span>
+                    <span className="sr-only" role="status" aria-live="polite">
+                        {completionHint}
                     </span>
                 </SurfaceProvider>
             </div>

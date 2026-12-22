@@ -1,16 +1,19 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState, type KeyboardEvent } from 'react';
-import { Plus } from 'lucide-react';
+import { Ellipsis, Pencil, Plus, Trash2 } from 'lucide-react';
 
 import type { DesignRecord } from '@repo/types';
 import { useExperimentPreview } from '@/entities/workspace';
 import { FluidHoverHighlight } from '@/shared/components/fluid-hover-highlight';
-import { isOwnEvent, useFluidHover } from '@/shared/hooks/use-fluid-hover';
+import { useFluidHover } from '@/shared/hooks/use-fluid-hover';
 import { Elevated } from '@/shared/lib/elevated';
 import { fontWeights } from '@/shared/lib/font-weight';
 import { KeyCap } from '@/shared/lib/key-cap';
 import { typeClass } from '@/shared/lib/size-context';
 import { cn } from '@/shared/lib/utils';
 import { Badge } from '@/shared/ui/badge';
+import { Button } from '@/shared/ui/button';
+import { DropdownContent, DropdownMenu, DropdownTrigger } from '@/shared/ui/dropdown';
+import { MenuItem } from '@/shared/ui/menu-item';
 import { Skeleton } from '@/shared/ui/skeleton';
 
 import { useSeen } from '../lib/in-view';
@@ -23,6 +26,8 @@ import { Stage } from './Stage';
 export interface ProjectGridHandle {
     /** Moves focus into the grid, onto its first card. */
     focusFirst: () => void;
+    /** The card that is the tab stop; after one is deleted, the card that took its place. */
+    current: () => HTMLElement | null;
 }
 
 /** The responsive track every card grid on this page shares. */
@@ -44,6 +49,11 @@ function columnsOf(cards: (HTMLElement | null)[]) {
     return Math.max(1, count);
 }
 
+function partsLabel(parts: number) {
+
+    return parts === 1 ? '1 part' : `${parts} parts`;
+}
+
 type Shown = { kind: 'model'; src: string; parts: number } | { kind: 'sketch'; label: string } | { kind: 'pending' };
 
 /** What a card's preview well shows, fetched and rendered once it nears the viewport. */
@@ -51,7 +61,8 @@ function usePreview(design: DesignRecord, seen: boolean): Shown {
 
     const preview = useExperimentPreview(design.experimentId, { version: design.updatedAt, enabled: seen });
 
-    const [src, setSrc] = useState<{ key: string; url: string } | null>(null);
+    // `url` is null when this browser cannot draw the model.
+    const [image, setImage] = useState<{ url: string | null; parts: number } | null>(null);
 
     const key = `${design.experimentId}:${design.updatedAt}`;
 
@@ -64,8 +75,8 @@ function usePreview(design: DesignRecord, seen: boolean): Shown {
         let live = true;
 
         renderThumbnail(key, model).then(
-            (url) => live && setSrc({ key, url }),
-            () => live && setSrc(null),
+            (url) => live && setImage({ url, parts: model.parts.length }),
+            () => live && setImage({ url: null, parts: model.parts.length }),
         );
 
         return () => {
@@ -76,7 +87,10 @@ function usePreview(design: DesignRecord, seen: boolean): Shown {
 
     if (!design.experimentId) return { kind: 'sketch', label: 'Draft' };
 
-    if (model && src?.key === key) return { kind: 'model', src: src.url, parts: model.parts.length };
+    // The picture of the version before stays until the new one is drawn.
+    if (image?.url) return { kind: 'model', src: image.url, parts: image.parts };
+
+    if (image) return { kind: 'sketch', label: partsLabel(image.parts) };
 
     if (preview.isError || model === null) return { kind: 'sketch', label: preview.isError ? 'Preview unavailable' : 'No model yet' };
 
@@ -102,11 +116,46 @@ function Thumb({ src }: { src: string }) {
     );
 }
 
+/** Rename and Delete behind one button in the card's corner. It shows under the pointer, with focus on the card and always on touch. */
+function CardMenu({ name, tabbable, onRename, onDelete }: { name: string; tabbable: boolean; onRename: () => void; onDelete: () => void }) {
+
+    return (
+        <DropdownMenu>
+            <Elevated
+                offset={2}
+                shadowLevel={3}
+                className="glass absolute top-2.5 right-2.5 z-20 rounded-lg opacity-0 transition-opacity duration-150 group-focus-within/card:opacity-100 group-hover/card:opacity-100 has-[[data-popup-open]]:opacity-100 pointer-coarse:opacity-100"
+            >
+                <DropdownTrigger
+                    render={
+                        // The hit area reaches past the button on touch, where a near miss would open the project.
+                        <Button
+                            variant="ghost"
+                            size="icon-compact"
+                            tabIndex={tabbable ? 0 : -1}
+                            aria-label={'Actions for ' + name}
+                            className="pointer-coarse:before:absolute pointer-coarse:before:-inset-2"
+                        >
+                            <Ellipsis />
+                        </Button>
+                    }
+                />
+            </Elevated>
+            <DropdownContent align="end" className="w-44">
+                <MenuItem index={0} icon={Pencil} label="Rename…" onSelect={onRename} />
+                <MenuItem index={1} icon={Trash2} label="Delete…" destructive onSelect={onDelete} />
+            </DropdownContent>
+        </DropdownMenu>
+    );
+}
+
 function ProjectCard({
     design,
     now,
     tabbable,
     onOpen,
+    onRename,
+    onDelete,
     onFocus,
     register,
 }: {
@@ -114,6 +163,8 @@ function ProjectCard({
     now: number;
     tabbable: boolean;
     onOpen: () => void;
+    onRename: () => void;
+    onDelete: () => void;
     onFocus: () => void;
     register: (element: HTMLButtonElement | null) => void;
 }) {
@@ -124,10 +175,10 @@ function ProjectCard({
 
     const shown = usePreview(design, seen);
 
-    const label = shown.kind === 'model' ? (shown.parts === 1 ? '1 part' : `${shown.parts} parts`) : shown.kind === 'sketch' ? shown.label : 'Experiment linked';
+    const label = shown.kind === 'model' ? partsLabel(shown.parts) : shown.kind === 'sketch' ? shown.label : 'Experiment linked';
 
     return (
-        <Elevated offset={2} shadowLevel={2} className="h-full rounded-xl">
+        <Elevated offset={2} shadowLevel={2} className="group/card relative h-full rounded-xl" onFocus={onFocus}>
             <button
                 ref={(element) => {
 
@@ -136,8 +187,7 @@ function ProjectCard({
                 }}
                 type="button"
                 tabIndex={tabbable ? 0 : -1}
-                className="group/card flex h-full w-full scroll-mt-16 scroll-mb-3 flex-col rounded-xl p-1 text-left outline-none focus-visible:ring-[1.5px] focus-visible:ring-(--focus-ring)"
-                onFocus={onFocus}
+                className="flex h-full w-full scroll-mt-16 scroll-mb-3 flex-col rounded-xl p-1 text-left outline-none focus-visible:ring-[1.5px] focus-visible:ring-(--focus-ring)"
                 onClick={onOpen}
             >
                 <Stage>
@@ -166,6 +216,7 @@ function ProjectCard({
                     </span>
                 </span>
             </button>
+            <CardMenu name={design.name} tabbable={tabbable} onRename={onRename} onDelete={onDelete} />
         </Elevated>
     );
 }
@@ -180,14 +231,21 @@ const MOVES: Record<string, (index: number, last: number, columns: number) => nu
 };
 
 /**
- * Projects as cards, newest edit first, then a New project tile. One tab
- * stop: arrows move in two dimensions, Home and End jump, Enter opens. A
- * ring glides from card to card under the pointer and follows focus.
+ * Projects as cards, newest edit first, then a New project tile. One card is
+ * a tab stop, its menu the next: arrows move between cards in two dimensions,
+ * Home and End jump, Enter opens. A ring glides from card to card under the
+ * pointer and follows focus.
  */
-export const ProjectGrid = forwardRef<ProjectGridHandle, { designs: DesignRecord[]; onOpen: (designId: string) => void; onCreate?: () => void }>(function ProjectGrid(
-    { designs, onOpen, onCreate },
-    handle,
-) {
+export const ProjectGrid = forwardRef<
+    ProjectGridHandle,
+    {
+        designs: DesignRecord[];
+        onOpen: (designId: string) => void;
+        onRename: (design: DesignRecord) => void;
+        onDelete: (design: DesignRecord) => void;
+        onCreate?: () => void;
+    }
+>(function ProjectGrid({ designs, onOpen, onRename, onDelete, onCreate }, handle) {
 
     const now = useNow();
 
@@ -213,13 +271,15 @@ export const ProjectGrid = forwardRef<ProjectGridHandle, { designs: DesignRecord
             setCurrent(0);
             cards.current[0]?.focus();
         },
+        current: () => cards.current[tabStop] ?? null,
     }));
 
     function onKeyDown(event: KeyboardEvent<HTMLUListElement>) {
 
         const move = MOVES[event.key];
 
-        if (!move || event.altKey || event.ctrlKey || event.metaKey || !isOwnEvent(event)) return;
+        // A card's menu button keeps its own arrow keys.
+        if (!move || event.altKey || event.ctrlKey || event.metaKey || !cards.current.some((card) => card === event.target)) return;
 
         event.preventDefault();
 
@@ -260,6 +320,8 @@ export const ProjectGrid = forwardRef<ProjectGridHandle, { designs: DesignRecord
                         }}
                         onFocus={focus(index)}
                         onOpen={() => onOpen(design.id)}
+                        onRename={() => onRename(design)}
+                        onDelete={() => onDelete(design)}
                     />
                 </li>
             ))}

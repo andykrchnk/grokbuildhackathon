@@ -2,7 +2,28 @@ export type MarkdownBlock =
     | { type: 'paragraph'; text: string }
     | { type: 'heading'; level: number; text: string }
     | { type: 'list'; ordered: boolean; items: string[] }
+    | { type: 'table'; head: string[]; rows: string[][] }
     | { type: 'code'; language?: string; code: string };
+
+/** The cells of a table row; an escaped bar belongs to its text. */
+function cells(line: string) {
+
+    return line
+        .trim()
+        .replace(/^\||(?<!\\)\|$/g, '')
+        .split(/(?<!\\)\|/)
+        .map((cell) => cell.trim().replaceAll('\\|', '|'));
+}
+
+/** A row of names with a row of dashes under it starts a table. */
+function startsTable(lines: readonly string[], index: number) {
+
+    const rule = lines[index + 1] ?? '';
+
+    return (
+        Boolean(lines[index]?.includes('|')) && /^\s*\|?(\s*:?-+:?\s*\|)*\s*:?-+:?\s*\|?\s*$/.test(rule) && rule.includes('|') && cells(rule).length === cells(lines[index]!).length
+    );
+}
 
 export function parseBlocks(source: string): MarkdownBlock[] {
 
@@ -73,6 +94,26 @@ export function parseBlocks(source: string): MarkdownBlock[] {
             continue;
         }
 
+        if (startsTable(lines, index)) {
+
+            const head = cells(line);
+
+            const rows: string[][] = [];
+
+            index += 2;
+
+            while (index < lines.length && lines[index]?.trim() && lines[index]?.includes('|')) {
+
+                const row = cells(lines[index] ?? '');
+
+                rows.push(head.map((_, column) => row[column] ?? ''));
+                index += 1;
+            }
+
+            blocks.push({ type: 'table', head, rows });
+            continue;
+        }
+
         const paragraph: string[] = [line];
 
         index += 1;
@@ -82,7 +123,8 @@ export function parseBlocks(source: string): MarkdownBlock[] {
             lines[index]?.trim() &&
             !lines[index]?.startsWith('```') &&
             !/^(#{1,3})\s+/.test(lines[index] ?? '') &&
-            !/^([-*]|\d+\.)\s+/.test(lines[index] ?? '')
+            !/^([-*]|\d+\.)\s+/.test(lines[index] ?? '') &&
+            !startsTable(lines, index)
         ) {
 
             paragraph.push(lines[index] ?? '');

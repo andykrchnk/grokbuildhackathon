@@ -446,7 +446,9 @@ function MessageScrollerButton({ label = 'Scroll to latest', className, onClick,
         <AnimatePresence initial={false}>
             {!atEnd && (
                 <motion.div
-                    className="pointer-events-none absolute inset-x-0 bottom-3 z-10 flex justify-center"
+                    // Sticky, since it renders inside the scrolling element: an absolute button
+                    // would scroll away with the rows. The negative margin takes up no space.
+                    className={cn('pointer-events-none sticky inset-x-0 bottom-3 z-10 flex justify-center', compact ? '-mt-7 h-7' : '-mt-9 h-9')}
                     initial={{ opacity: 0, scale: 0.9, y: 4 }}
                     animate={{ opacity: 1, scale: 1, y: 0 }}
                     exit={{

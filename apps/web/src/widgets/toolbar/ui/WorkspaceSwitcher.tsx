@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useNavigate, useSearch } from '@tanstack/react-router';
-import { ChevronsUpDown, LayoutGrid, Plus } from 'lucide-react';
+import { ChevronsUpDown, LayoutGrid, Pencil, Plus, Trash2 } from 'lucide-react';
 
 import { useDesign, useDesigns } from '@/entities/workspace';
 import { useConversation } from '@/features/send-prompt';
@@ -10,9 +10,10 @@ import { cn } from '@/shared/lib/utils';
 import { DropdownContent, DropdownLabel, DropdownMenu, DropdownSeparator, DropdownTrigger } from '@/shared/ui/dropdown';
 import { MenuItem } from '@/shared/ui/menu-item';
 
+import { ManageProjectDialogs, type ProjectAction } from './ManageProjectDialogs';
 import { NewProjectDialog } from './NewProjectDialog';
 
-/** The open project's name in the project bar, as a switcher: every project, New project and All projects. */
+/** The open project's name in the project bar, as a switcher: every project, Rename and Delete for the open one, New project and All projects. */
 export function WorkspaceSwitcher() {
 
     const { design: designId } = useSearch({ from: '/' });
@@ -27,6 +28,8 @@ export function WorkspaceSwitcher() {
 
     const [creating, setCreating] = useState(false);
 
+    const [action, setAction] = useState<ProjectAction | null>(null);
+
     const list = designs.data ?? [];
 
     const checked = list.findIndex((design) => design.id === designId);
@@ -36,6 +39,13 @@ export function WorkspaceSwitcher() {
     const label = current.data?.name ?? (designId ? 'Loading project…' : 'Choose a project');
 
     const shape = useShape();
+
+    const project = current.data;
+
+    // Rows are numbered in the order they show: projects, Try again, the open project's actions, then the rest.
+    const actions = list.length + (designs.isError ? 1 : 0);
+
+    const rest = actions + (project ? 2 : 0);
 
     return (
         <>
@@ -55,7 +65,7 @@ export function WorkspaceSwitcher() {
                     <h1 className={cn('relative min-w-0 truncate', typeClass('body'))}>{label}</h1>
                     <ChevronsUpDown className="relative size-3.5 shrink-0" aria-hidden />
                 </DropdownTrigger>
-                <DropdownContent align="start" sideOffset={8} checkedIndex={checked} className="min-w-64">
+                <DropdownContent align="start" sideOffset={8} checkedIndex={checked} className="max-h-[min(720px,var(--available-height))] min-w-64">
                     <DropdownLabel>{designs.isPending ? 'Loading projects…' : designs.isError ? 'Projects unavailable' : 'Projects'}</DropdownLabel>
                     {list.map((design, index) => (
                         <MenuItem
@@ -71,18 +81,28 @@ export function WorkspaceSwitcher() {
                         />
                     ))}
                     {designs.isError && <MenuItem index={list.length} label="Try again" onSelect={() => void designs.refetch()} />}
+                    {project && (
+                        <>
+                            <DropdownSeparator />
+                            <MenuItem index={actions} icon={Pencil} label="Rename project…" disabled={live} onSelect={() => setAction({ kind: 'rename', design: project })} />
+                            <MenuItem
+                                index={actions + 1}
+                                icon={Trash2}
+                                label="Delete project…"
+                                destructive
+                                disabled={live}
+                                onSelect={() => setAction({ kind: 'delete', design: project })}
+                            />
+                        </>
+                    )}
                     <DropdownSeparator />
-                    <MenuItem index={list.length + (designs.isError ? 1 : 0)} icon={Plus} label="New project…" disabled={live} onSelect={() => setCreating(true)} />
-                    <MenuItem
-                        index={list.length + (designs.isError ? 2 : 1)}
-                        icon={LayoutGrid}
-                        label="All projects"
-                        disabled={live}
-                        onSelect={() => void navigate({ search: {} })}
-                    />
+                    <MenuItem index={rest} icon={Plus} label="New project…" disabled={live} onSelect={() => setCreating(true)} />
+                    <MenuItem index={rest + 1} icon={LayoutGrid} label="All projects" disabled={live} onSelect={() => void navigate({ search: {} })} />
                 </DropdownContent>
             </DropdownMenu>
             <NewProjectDialog open={creating} onOpenChange={setCreating} onCreated={(design) => open(design.id)} />
+            {/* Replaced, so Back does not lead to the project that is gone. */}
+            <ManageProjectDialogs action={action} onClose={() => setAction(null)} onDeleted={() => void navigate({ search: {}, replace: true })} />
         </>
     );
 }

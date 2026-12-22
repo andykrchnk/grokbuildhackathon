@@ -1,5 +1,6 @@
 import { ArrowRight, Film, KeyRound, Package, RotateCw } from 'lucide-react';
 
+import { useAssembly } from '@/entities/assembly';
 import { openDesignResult, useAgentAuth, type ChatTurn, type DesignResult, type ToolStep } from '@/features/send-prompt';
 import { fontWeights } from '@/shared/lib/font-weight';
 import type { IconName } from '@/shared/lib/icon-context';
@@ -13,26 +14,33 @@ import { CodeBlock } from '@/shared/ui/code-block';
 import { Skeleton } from '@/shared/ui/skeleton';
 import { ThinkingStep, ThinkingStepDetails, ThinkingSteps, ThinkingStepsContent, ThinkingStepsHeader } from '@/shared/ui/thinking-steps';
 
-import { Markdown } from './Markdown';
+import { withoutNextPrompt } from '../lib/next-prompt';
 
-// The pieces of a conversation: tool steps, result cards, the Grok setup
-// banner, the empty state and the loading placeholder. The dock composes them.
+import { ActivityLog, type Activity } from './ActivityLog';
+import { Markdown } from './Markdown';
+import { TeamPanel } from './TeamPanel';
+
+// The pieces of a conversation: replies with their log, result cards, the Grok
+// setup banner, the empty state and the loading placeholder. The dock composes
+// them.
+
+// Only for replies from before the activity log existed; its entries name themselves.
 const toolCopy: Record<string, { label: string; icon: IconName }> = {
     read_file: { label: 'Read a file', icon: 'file' },
     Read: { label: 'Read a file', icon: 'file' },
+    write: { label: 'Write a file', icon: 'pencil' },
     Write: { label: 'Write a file', icon: 'pencil' },
+    search_replace: { label: 'Edit a file', icon: 'pencil' },
     Edit: { label: 'Edit a file', icon: 'pencil' },
     Bash: { label: 'Run a command', icon: 'play' },
     Grep: { label: 'Search the workspace', icon: 'search' },
     Search: { label: 'Search the workspace', icon: 'search' },
+    check_design: { label: 'Check the model', icon: 'search' },
+    run_simulation: { label: 'Run the simulation', icon: 'play' },
+    set_environment: { label: 'Build the test environment', icon: 'globe' },
+    view_design: { label: 'Look at the model', icon: 'file' },
+    show_parts: { label: 'Show parts', icon: 'dot' },
 };
-
-export const suggestions = [
-    'Lighten the driven gear further',
-    'Raise the reduction ratio to 3:1',
-    'Add an idler so the output turns the same way',
-    'Explain how this gear pair works',
-];
 
 export function describeTool(name: string) {
 
@@ -152,6 +160,8 @@ export function AgentSetup({ auth }: { auth: ReturnType<typeof useAgentAuth> }) 
 
 export function EmptyState({ auth }: { auth: ReturnType<typeof useAgentAuth> }) {
 
+    const blank = useAssembly((state) => !state.model?.parts.length);
+
     return (
         <div className="flex min-w-0 flex-col gap-6 pt-1">
             <AgentSetup auth={auth} />
@@ -160,59 +170,103 @@ export function EmptyState({ auth }: { auth: ReturnType<typeof useAgentAuth> }) 
                     No runs yet
                 </p>
                 <p className="text-pretty text-muted-foreground">
-                    Describe a change to the assembly{auth.blocked ? '' : ', or pick a suggestion under the composer'}. Each run edits the design, simulates it and adds an
-                    iteration you can open.
+                    {blank ? 'Describe what to build' : 'Describe a change to the assembly'}
+                    {blank && !auth.blocked ? ', or pick an idea above the composer' : ''}. Each run edits the design, simulates it and adds an iteration you can open.
                 </p>
             </div>
         </div>
     );
 }
 
-export function AssistantTurn({ turn, live }: { turn: ChatTurn; live: boolean }) {
+/** What a run that did not finish left behind, and the way on from there. */
+function Unfinished({ turn, onContinue }: { turn: ChatTurn; onContinue?: () => void }) {
 
-    const waiting = live && !turn.text && turn.tools.length === 0;
+    // The server's reason already says when a version was saved.
+    const saved = turn.kept && !turn.reason ? 'The latest version that builds is saved and shown in the viewport.' : '';
+
+    if (turn.status === 'cancelled' && !turn.kept && !onContinue) return <p className={cn('text-muted-foreground', typeClass('caption'))}>Stopped.</p>;
+
+    return (
+        <Banner status={turn.status === 'cancelled' ? 'default' : 'error'} size="compact">
+            <BannerTitle>{turn.status === 'cancelled' ? 'You stopped this run' : 'This run did not finish'}</BannerTitle>
+            {(turn.reason || saved) && <BannerDescription>{turn.reason ?? saved}</BannerDescription>}
+            {onContinue && (
+                <BannerActions>
+                    <BannerAction variant="secondary" trailingIcon={ArrowRight} onClick={onContinue}>
+                        Continue
+                    </BannerAction>
+                </BannerActions>
+            )}
+        </Banner>
+    );
+}
+
+interface AssistantTurnProps {
+    turn: ChatTurn;
+    /** Set while this reply's run is live. */
+    activity?: Activity;
+    /** Picks an unfinished run up again; only the latest reply offers it. */
+    onContinue?: () => void;
+}
+
+export function AssistantTurn({ turn, activity, onContinue }: AssistantTurnProps) {
+
+    const live = activity !== undefined;
+
+    const body = withoutNextPrompt(turn.text);
 
     const showResult = turn.result && (turn.text || turn.tools.length > 0 || !live);
 
-    const ended = live ? undefined : turn.status === 'failed' ? 'Run failed.' : turn.status === 'cancelled' ? 'Stopped.' : undefined;
-
     const steps = turn.tools.length === 1 ? '1 step' : turn.tools.length + ' steps';
 
+    // Replies from before the activity log only know their tools.
+    const logged = live || Boolean(turn.activity?.length);
+
     return (
-        <ChatMessage from="assistant" className="w-full max-w-full">
-            <div className="flex w-full flex-col gap-4">
-                {waiting && (
-                    <ThinkingSteps running className="w-full">
-                        <ThinkingStepsHeader>Starting run</ThinkingStepsHeader>
-                    </ThinkingSteps>
-                )}
-                {turn.tools.length > 0 && (
-                    <ThinkingSteps running={live} className="w-full">
-                        <ThinkingStepsHeader meta={steps}>{live ? 'Running' : 'Ran'}</ThinkingStepsHeader>
-                        <ThinkingStepsContent>
-                            {turn.tools.map((step, index) => {
+        <ChatMessage from="assistant" className="w-full max-w-full items-stretch">
+            <div className="flex w-full flex-col gap-3">
+                {logged ? (
+                    // Two lines that belong together once the run is over.
+                    <div className={cn('flex flex-col', live && 'gap-3')}>
+                        <ActivityLog
+                            entries={turn.activity ?? []}
+                            team={turn.team}
+                            activity={activity}
+                            status={turn.status}
+                            startedAt={turn.startedAt}
+                            finishedAt={turn.finishedAt}
+                        />
+                        {Boolean(turn.team?.length) && <TeamPanel team={turn.team ?? []} activity={turn.activity ?? []} running={live} />}
+                    </div>
+                ) : (
+                    turn.tools.length > 0 && (
+                        <ThinkingSteps className="w-full">
+                            <ThinkingStepsHeader meta={steps}>Ran</ThinkingStepsHeader>
+                            <ThinkingStepsContent>
+                                {turn.tools.map((step, index) => {
 
-                                const copy = describeTool(step.tool);
+                                    const copy = describeTool(step.tool);
 
-                                return (
-                                    <ThinkingStep
-                                        key={step.callId}
-                                        icon={copy.icon}
-                                        label={copy.label}
-                                        meta={step.status === 'active' ? 'Running' : step.status === 'error' ? 'Failed' : 'Done'}
-                                        status={step.status === 'active' ? 'active' : step.status === 'error' ? 'error' : 'complete'}
-                                        isLast={index === turn.tools.length - 1}
-                                    >
-                                        <ToolDetails step={step} />
-                                    </ThinkingStep>
-                                );
-                            })}
-                        </ThinkingStepsContent>
-                    </ThinkingSteps>
+                                    return (
+                                        <ThinkingStep
+                                            key={step.callId}
+                                            icon={copy.icon}
+                                            label={copy.label}
+                                            meta={step.status === 'active' ? 'Running' : step.status === 'error' ? 'Failed' : 'Done'}
+                                            status={step.status === 'active' ? 'active' : step.status === 'error' ? 'error' : 'complete'}
+                                            isLast={index === turn.tools.length - 1}
+                                        >
+                                            <ToolDetails step={step} />
+                                        </ThinkingStep>
+                                    );
+                                })}
+                            </ThinkingStepsContent>
+                        </ThinkingSteps>
+                    )
                 )}
-                {turn.text && <Markdown text={turn.text} />}
+                {body && <Markdown text={body} />}
                 {showResult && turn.result && <ResultCard result={turn.result} />}
-                {ended && <p className={cn('text-muted-foreground', typeClass('caption'))}>{ended}</p>}
+                {!live && (turn.status === 'failed' || turn.status === 'cancelled') && <Unfinished turn={turn} onContinue={onContinue} />}
             </div>
         </ChatMessage>
     );

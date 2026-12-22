@@ -1,0 +1,53 @@
+import { useEffect } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { create } from 'zustand';
+
+import { loadModels } from '../api/agent.ts';
+
+// Kept under the app's existing `axial.*` prefix like the other saved settings.
+const key = 'axial.agent.model';
+
+function read() {
+
+    try {
+
+        return localStorage.getItem(key) ?? undefined;
+    } catch {
+
+        return undefined;
+    }
+}
+
+/** The model picked in the chat bar; undefined means the provider's default. */
+export const useModelChoice = create<{ model?: string }>(() => ({ model: typeof localStorage === 'undefined' ? undefined : read() }));
+
+export function chooseModel(model: string | undefined) {
+
+    useModelChoice.setState({ model });
+
+    try {
+
+        if (model) localStorage.setItem(key, model);
+        else localStorage.removeItem(key);
+    } catch {
+
+        // Private mode or a full quota: the choice still applies for this visit.
+    }
+}
+
+/** The models the design agent offers, default first. A saved pick the server no longer offers is dropped. */
+export function useAgentModels() {
+
+    const query = useQuery({ queryKey: ['agent-models'], queryFn: loadModels, staleTime: Infinity, retry: false, refetchOnWindowFocus: false });
+
+    const models = query.data ?? [];
+
+    const model = useModelChoice((state) => state.model);
+
+    useEffect(() => {
+
+        if (query.data && model && !query.data.some((option) => option.id === model)) chooseModel(undefined);
+    }, [query.data, model]);
+
+    return { models, selected: models.find((option) => option.id === model) ?? models[0] };
+}

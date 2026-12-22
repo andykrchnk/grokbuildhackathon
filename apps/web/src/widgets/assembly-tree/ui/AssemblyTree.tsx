@@ -14,6 +14,8 @@ import { spring } from '@/shared/lib/springs';
 import { cn } from '@/shared/lib/utils';
 import type { Assembly, Component } from '@repo/types';
 
+import { PartDetails } from './PartDetails';
+
 type Group = Assembly['groups'][number];
 
 type Register = (index: number, element: HTMLElement | null) => void;
@@ -104,40 +106,6 @@ function Branch({ group, index, register }: { group: Group; index: number; regis
                     {group.components.map((part, i) => (
                         <PartRow key={part.id} part={part} index={index + 1 + i} register={register} />
                     ))}
-                </div>
-            )}
-        </div>
-    );
-}
-
-function PartDetails() {
-
-    const selected = useAssembly((state) => state.selected);
-
-    const model = useAssembly((state) => state.model);
-
-    const part = model?.assembly.groups.flatMap((group) => group.components).find((item) => item.id === selected);
-
-    // The footer keeps its height with or without a selection, so picking a
-    // part never resizes the window.
-    return (
-        <div className="flex h-13 shrink-0 items-center gap-2 border-t pr-1 pl-3">
-            {part ? (
-                <>
-                    <div className="grid min-w-0 flex-1">
-                        <h3 className={cn('truncate text-foreground', typeClass('body'))} style={{ fontVariationSettings: fontWeights.semibold }}>
-                            {part.name}
-                        </h3>
-                        <span className={cn('truncate text-muted-foreground', typeClass('caption'))}>{part.material}</span>
-                    </div>
-                    <Tool label="Focus part" size="icon-compact" onClick={() => focusCamera(part.id)}>
-                        <Focus />
-                    </Tool>
-                </>
-            ) : (
-                <div className="grid min-w-0 flex-1">
-                    <span className={cn('truncate text-muted-foreground', typeClass('body'))}>No part selected</span>
-                    <span className={cn('truncate text-muted-foreground', typeClass('caption'))}>Double-click a part to focus it</span>
                 </div>
             )}
         </div>

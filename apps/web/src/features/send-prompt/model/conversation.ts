@@ -2,21 +2,23 @@ import { useEffect } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { create } from 'zustand';
 
-import type { ChatMessage, DesignPreview, DesignRecord } from '@repo/types';
+import { CHAT_MESSAGE_MAX, type ChatMessage, type DesignPreview, type DesignRecord, type TeamMember } from '@repo/types';
 import { useAssembly } from '@/entities/assembly';
+import { history as loadIterations, playback, revisionPreview } from '@/entities/simulation';
 import { useRefreshDesign } from '@/entities/workspace';
 
 import { ChatError, cancel, loadDraft, loadHistory, loadPreview, sendMessage, watchEvents } from '../api/agent.ts';
 
+import { isWaiting } from './activity.ts';
 import { liveTail, mergeTurns, toTurn, toTurns } from './messages.ts';
-import { createRun, receive, replyText, replyTools, startSession, type RunState } from './reconcile.ts';
-import { resultForIteration, noteEngineering } from './results.ts';
+import { useModelChoice } from './models.ts';
+import { createRun, receive, replyText, replyTools, rebase, startSession, type RunState } from './reconcile.ts';
+import { applyViewport, resultForIteration, rewindTo, noteEngineering, type DesignResult } from './results.ts';
 
 import type { ChatTurn } from './turns.ts';
 
 export type { ChatTurn, ToolStep } from './turns.ts';
 export type { DesignResult } from './results.ts';
-export { openDesignResult } from './results.ts';
 
 // The open design's one conversation. The server stores it; this store holds
 // what the panel renders: the restored history plus the live run streaming
@@ -35,11 +37,18 @@ interface Conversation {
     turns: ChatTurn[];
     experimentId?: string;
     phase: Phase;
+    /** What the agent is doing right now, or how the last run ended. */
     notice: string;
+    /** When the notice last changed, for the elapsed time of the current step. */
+    noticeAt?: number;
+    /** When the live run began, for its elapsed time. */
+    startedAt?: number;
     session?: Session;
     seenIterations: number;
     /** A prompt the server never accepted; retrying reuses its id. */
-    failed?: { text: string; clientMessageId: string };
+    failed?: { text: string; clientMessageId: string; /** Messages from before it, which may say the same. */ known: readonly string[] };
+    /** The live view broke off while the run may still go on; its stored reply tells how it ends. */
+    lost?: boolean;
 }
 
 const initial: Conversation = { ready: false, loadError: '', turns: [], phase: 'idle', notice: '', seenIterations: 0 };
@@ -55,8 +64,21 @@ function busy(phase: Phase) {
     return phase === 'submitted' || phase === 'streaming';
 }
 
+/** Names what the agent is doing; saying the same thing again keeps its elapsed time. */
+function say(notice: string) {
+
+    if (get().notice !== notice) update({ notice, noticeAt: Date.now() });
+}
+
 /** Refreshes server state (history, design link) after a run; set by useDesignConversation. */
 let refreshServer: (designId: string) => void = () => {};
+
+/**
+ * Give up on a run after this long without events. A run can take 45 minutes and be quiet
+ * for much of it, so the limit is longer than any run; the stored reply, read whenever
+ * events go quiet, is what normally ends a run whose last event was missed.
+ */
+const QUIET_LIMIT = 50 * 60000;
 
 type Active = {
     controller: AbortController;
@@ -64,9 +86,12 @@ type Active = {
     assistantId: string;
     finished: PromiseWithResolvers<void>;
     lastEvent: number;
-    /** Give up after this long without events. */
-    limit: number;
     draft?: AbortController;
+    /** The open event stream. */
+    stream?: AbortController;
+    reconnecting?: boolean;
+    /** Stop was pressed before the server named the run. */
+    stopping?: boolean;
     showingDraft: boolean;
     saved: DesignPreview | null;
 };
@@ -86,6 +111,13 @@ function stopWatching() {
     active?.draft?.abort();
     active?.controller.abort(new ChatError('Closed'));
     active = undefined;
+    // The last simulated pose belongs to the run, not to the next model.
+    playback.live(null);
+}
+
+function hasEnded({ status }: ChatMessage) {
+
+    return status !== 'pending' && status !== 'streaming';
 }
 
 function patchTurn(id: string, patch: (turn: ChatTurn) => ChatTurn) {
@@ -102,10 +134,43 @@ function render(current: Active) {
     patchTurn(current.assistantId, (turn) => ({
         ...turn,
         text,
+        activity: current.run.activity,
+        team: current.run.team,
         tools: tools.map((step) => ({ ...turn.tools.find((item) => item.callId === step.callId), ...step })),
     }));
 
-    if ((text || tools.length > 0) && get().phase === 'submitted') update({ phase: 'streaming' });
+    if ((text || current.run.activity.length > 0) && get().phase === 'submitted') update({ phase: 'streaming' });
+}
+
+const toolNotices: Record<string, string> = {
+    read_file: 'Reading the design files…',
+    Read: 'Reading the design files…',
+    write: 'Writing the design files…',
+    Write: 'Writing the design files…',
+    search_replace: 'Editing the design files…',
+    Edit: 'Editing the design files…',
+    check_design: 'Checking the model…',
+    run_simulation: 'Running the simulation…',
+    set_environment: 'Building the test environment…',
+    view_design: 'Looking at the model…',
+    show_parts: 'Showing parts…',
+    apply_edits: 'Building the model…',
+    measure_design: 'Measuring the model…',
+    cad_reference: 'Reading the CAD reference…',
+    delegate: 'Bringing in specialists…',
+    wait_for_team: 'Waiting for the team…',
+};
+
+/** How the run ended, on the turn itself; the stored reply says the same once it is read again. */
+function finishTurn(current: Active, event: { timestamp: string; preview?: boolean }, status: ChatTurn['status'], reason?: string) {
+
+    patchTurn(current.assistantId, (turn) => ({
+        ...turn,
+        status,
+        finishedAt: event.timestamp,
+        ...(reason ? { reason } : {}),
+        ...(status !== 'complete' && event.preview ? { kept: true } : {}),
+    }));
 }
 
 function effect(current: Active, event: Parameters<typeof noteEngineering>[0]) {
@@ -120,15 +185,35 @@ function effect(current: Active, event: Parameters<typeof noteEngineering>[0]) {
         patchTurn(current.assistantId, (item) => ({ ...item, result: engineering.result }));
     }
 
+    applyViewport(event);
+
+    // While specialists work, the lead's line stays on the hand-over; the log shows who does what.
+    const aside = ('actor' in event && Boolean(event.actor)) || isWaiting(current.run.activity);
+
     switch (event.type) {
+        case 'agent.started':
+            update({ phase: 'streaming' });
+            break;
+        case 'agent.progress':
+            update({ phase: 'streaming' });
+
+            if (!aside && event.kind !== 'note') say(event.message);
+            break;
         case 'agent.message':
-            if (event.message) update({ phase: 'streaming', notice: '' });
+            if (!event.message) break;
+            update({ phase: 'streaming' });
+            say('Writing the reply…');
             break;
         case 'agent.tool.started':
-            update({ phase: 'streaming', notice: event.tool === 'read_file' || event.tool === 'Read' ? 'Reading design…' : 'Working on design…' });
+            update({ phase: 'streaming' });
+
+            if (!event.actor) say(event.label ?? toolNotices[event.tool] ?? 'Working on the design…');
+            break;
+        case 'agent.tool.completed':
+            if (!aside) say('Thinking…');
             break;
         case 'agent.building':
-            update({ notice: 'Building 3D model…' });
+            if (!aside) say('Building 3D model…');
             break;
         case 'agent.preview': {
 
@@ -147,23 +232,26 @@ function effect(current: Active, event: Parameters<typeof noteEngineering>[0]) {
                     current.showingDraft = true;
                     useAssembly.getState().display(draft);
 
-                    if (get().notice === 'Building 3D model…') update({ notice: 'Preview updated. Still designing…' });
+                    if (get().notice === 'Building 3D model…') say('Preview updated. Still designing…');
                 })
                 .catch(() => {
 
-                    if (!request.signal.aborted && isCurrent(current)) update({ notice: 'Waiting for the next preview…' });
+                    if (!request.signal.aborted && isCurrent(current) && !aside) say('Waiting for the next preview…');
                 });
             break;
         }
 
         case 'agent.completed':
+            finishTurn(current, event, 'complete');
             update(event.preview ? { session: undefined, notice: 'Loading model…' } : { notice: replyText(current.run).trim() ? '' : 'Request complete.' });
             break;
         case 'agent.failed':
+            finishTurn(current, event, 'failed', event.reason);
             update({ phase: 'error', notice: event.reason });
             break;
         case 'agent.cancelled':
-            update({ notice: 'Stopped.' });
+            finishTurn(current, event, 'cancelled');
+            update({ notice: '' });
             break;
     }
 }
@@ -194,15 +282,67 @@ function handlers(current: Active) {
         },
         onLost: () => {
 
-            if (!isCurrent(current)) return;
-
-            void storedReply(current).then((stored) => {
-
-                if (stored && stored.status !== 'pending' && stored.status !== 'streaming') current.finished.resolve();
-                else current.finished.reject(new ChatError('Lost the live connection. The run may still finish; its saved reply appears when it does.'));
-            });
+            if (isCurrent(current)) void reconnect(current);
         },
     };
+}
+
+/** Follows the run's events; a new stream takes the place of the one before it. */
+function listen(current: Active, experimentId: string) {
+
+    current.stream?.abort();
+    current.stream = new AbortController();
+
+    return watchEvents(experimentId, handlers(current), AbortSignal.any([current.controller.signal, current.stream.signal]));
+}
+
+/** Pauses before each new attempt, long enough together for a laptop to find its network after sleep. */
+const retries = [1500, 4000, 12000];
+
+/** A long run outlives a dropped connection: picks the stream up again while the server still works on the reply. */
+async function reconnect(current: Active) {
+
+    const { experimentId } = current.run;
+
+    if (current.reconnecting) return;
+    current.reconnecting = true;
+    say('Reconnecting to the run…');
+
+    for (const pause of retries) {
+
+        await new Promise((resolve) => setTimeout(resolve, pause));
+
+        if (!isCurrent(current) || !experimentId) return;
+
+        const connected = await listen(current, experimentId).then(
+            () => true,
+            () => false,
+        );
+
+        // Read once the stream is open, so nothing is lost between the two.
+        const stored = await storedReply(current);
+
+        if (!isCurrent(current)) return;
+
+        if (stored && hasEnded(stored)) {
+
+            current.finished.resolve();
+
+            return;
+        }
+
+        if (!connected || !stored) continue;
+        current.reconnecting = false;
+        current.run = rebase(current.run, stored);
+        current.lastEvent = Date.now();
+        render(current);
+
+        if (get().notice === 'Reconnecting to the run…') say('Working on the design…');
+
+        return;
+    }
+
+    current.finished.reject(new ChatError('Lost the live connection. The run may still finish; its saved reply appears when it does.'));
 }
 
 async function storedReply(current: Active): Promise<ChatMessage | undefined> {
@@ -216,7 +356,7 @@ async function storedReply(current: Active): Promise<ChatMessage | undefined> {
     }
 }
 
-function begin(run: RunState, assistantId: string, limit: number): Active {
+function begin(run: RunState, assistantId: string): Active {
 
     stopWatching();
 
@@ -228,7 +368,6 @@ function begin(run: RunState, assistantId: string, limit: number): Active {
         assistantId,
         finished: Promise.withResolvers<void>(),
         lastEvent: Date.now(),
-        limit,
         showingDraft: false,
         saved: useAssembly.getState().latest,
     };
@@ -251,8 +390,24 @@ async function waitForEnd(current: Active) {
 
         void storedReply(current).then((stored) => {
 
-            if (stored && stored.status !== 'pending' && stored.status !== 'streaming') current.finished.resolve();
-            else if (Date.now() - current.lastEvent > current.limit) {
+            if (stored && hasEnded(stored)) {
+
+                current.finished.resolve();
+
+                return;
+            }
+
+            if (!isCurrent(current)) return;
+
+            // The server logged steps that never arrived: the connection looks open but is dead.
+            if (stored?.activity?.some(({ id }) => !current.run.activity.some((entry) => entry.id === id))) {
+
+                void reconnect(current);
+
+                return;
+            }
+
+            if (Date.now() - current.lastEvent > QUIET_LIMIT) {
 
                 abandoned.add(current.assistantId);
                 current.finished.reject(new ChatError('The run stopped reporting progress. Its saved reply is shown.'));
@@ -276,8 +431,14 @@ async function settle(current: Active, error?: unknown) {
 
     if (!isCurrent(current)) return;
 
+    playback.live(null);
+
     if (error !== undefined)
-        update({ phase: 'error', notice: error instanceof ChatError ? error.message : 'Could not connect to the design agent. Check the server and try again.' });
+        update({
+            phase: 'error',
+            notice: error instanceof ChatError ? error.message : 'Could not connect to the design agent. Check the server and try again.',
+            lost: !get().failed,
+        });
 
     const { experimentId, built, status } = current.run;
 
@@ -290,7 +451,9 @@ async function settle(current: Active, error?: unknown) {
             if (!isCurrent(current)) return;
             useAssembly.getState().display(preview);
             current.showingDraft = false;
-            update({ notice: replyText(current.run).trim() ? '' : 'Model ready.' });
+
+            // Why a run did not finish stays in place; the model it left is shown either way.
+            if (status === 'completed') update({ notice: replyText(current.run).trim() ? '' : 'Model ready.' });
         } catch (failure) {
 
             if (!isCurrent(current)) return;
@@ -304,7 +467,8 @@ async function settle(current: Active, error?: unknown) {
 
     const phase = get().phase === 'error' || status === 'failed' ? 'error' : 'idle';
 
-    update({ phase, session: undefined });
+    // Without a last event nothing replaced the line about the work.
+    update({ phase, session: undefined, ...(phase === 'idle' && status === 'running' ? { notice: '' } : {}) });
     refreshServer(current.run.designId);
 }
 
@@ -312,7 +476,9 @@ async function follow(current: Active, experimentId: string) {
 
     try {
 
-        await watchEvents(experimentId, handlers(current), current.controller.signal);
+        await listen(current, experimentId);
+
+        if (get().notice === 'Reconnecting to the run…') say('Working on the design…');
         await waitForEnd(current);
         await settle(current);
     } catch (error) {
@@ -328,15 +494,28 @@ function resume(designId: string, experimentId: string, tail: ChatMessage) {
 
     const turn = toTurn(tail);
 
-    const run = createRun({ designId, experimentId, sessionId: tail.sessionId, base: tail.content, since: tail.updatedAt, tools: turn.tools });
-
-    const current = begin(run, tail.id, 60000);
-
-    update({ phase: 'streaming', session: { experimentId, sessionId: tail.sessionId }, notice: 'Reconnecting to the run…' });
-    void follow(current, experimentId).then(() => {
-
-        if (get().notice === 'Reconnecting to the run…') update({ notice: '' });
+    const run = createRun({
+        designId,
+        experimentId,
+        sessionId: tail.sessionId,
+        base: tail.content,
+        since: tail.updatedAt,
+        tools: turn.tools,
+        activity: turn.activity,
+        team: turn.team,
     });
+
+    const current = begin(run, tail.id);
+
+    update({
+        phase: 'streaming',
+        session: { experimentId, sessionId: tail.sessionId },
+        notice: 'Reconnecting to the run…',
+        noticeAt: Date.now(),
+        startedAt: Date.parse(tail.createdAt),
+        lost: false,
+    });
+    void follow(current, experimentId);
 }
 
 /** Puts stored history into the panel unless a live run owns it right now. */
@@ -344,16 +523,30 @@ function hydrate(designId: string, messages: ChatMessage[], experimentId: string
 
     const state = get();
 
-    if (state.designId !== designId || active) return;
+    if (state.designId !== designId) return;
+
+    if (active) {
+
+        // The reply ended while this page was away, or its last event never arrived.
+        const { assistantId, finished } = active;
+
+        if (messages.some((message) => message.id === assistantId && hasEnded(message))) finished.resolve();
+
+        return;
+    }
 
     let turns = mergeTurns(toTurns(messages), state.turns);
 
     const { failed } = state;
 
-    if (failed && !messages.some((message) => message.role === 'user' && message.content === failed.text))
+    if (failed && !messages.some((message) => message.role === 'user' && message.content === failed.text && !failed.known.includes(message.id)))
         turns = [...turns, { id: failed.clientMessageId, role: 'user', text: failed.text, tools: [] }];
 
     update({ turns, ready: true, loadError: '', experimentId: state.experimentId ?? experimentId });
+
+    const last = messages.at(-1);
+
+    if (state.lost && last && hasEnded(last)) update({ lost: false, ...(last.status === 'complete' ? { phase: 'idle', notice: '' } : { notice: last.reason ?? '' }) });
 
     const tail = liveTail(messages);
 
@@ -368,7 +561,35 @@ export function openDesign(designId: string | undefined) {
     if (get().designId === designId) return;
     stopWatching();
     useAssembly.getState().display(null);
-    update({ ...initial, designId });
+    // Replaces everything: a leftover experiment would point edits at the previous project.
+    update({ ...initial, designId }, true);
+}
+
+/** Shows the iteration a result card stands for, from its start. */
+export async function openDesignResult(result: DesignResult) {
+
+    const { experimentId } = get();
+
+    const { latest, model } = useAssembly.getState();
+
+    try {
+
+        const iteration = experimentId && (await loadIterations(experimentId, AbortSignal.timeout(15000))).items[result.iterationIndex]?.id;
+
+        if (experimentId && iteration && iteration !== model?.iterationId) {
+
+            const chosen = iteration === latest?.iterationId ? latest : await revisionPreview(experimentId, iteration);
+
+            // A run or another project may have changed the model meanwhile.
+            if (useAssembly.getState().latest !== latest) return;
+            useAssembly.getState().inspect(chosen);
+        }
+    } catch {
+
+        // The model on screen stays; the timeline's own list says when iterations do not load.
+    }
+
+    rewindTo(result);
 }
 
 async function send(text: string, clientMessageId: string) {
@@ -377,33 +598,37 @@ async function send(text: string, clientMessageId: string) {
 
     const designId = state.designId;
 
-    if (!text || !designId || !state.ready || busy(state.phase) || active) return;
+    // After an error the model of the last run may still be loading; the new run takes over.
+    if (!text || !designId || !state.ready || busy(state.phase)) return;
 
     const assistantId = 'reply-' + clientMessageId;
+
+    const known = state.turns.map((turn) => turn.id).filter((id) => id !== clientMessageId);
 
     update({
         turns: [
             ...state.turns.filter((turn) => turn.id !== clientMessageId),
             { id: clientMessageId, role: 'user', text, tools: [] },
-            { id: assistantId, role: 'assistant', text: '', tools: [] },
+            { id: assistantId, role: 'assistant', text: '', tools: [], startedAt: new Date().toISOString() },
         ],
         phase: 'submitted',
         notice: '',
+        noticeAt: Date.now(),
+        startedAt: Date.now(),
         failed: undefined,
+        lost: false,
     });
 
-    const current = begin(createRun({ designId, experimentId: state.experimentId }), assistantId, 390000);
-
-    const events = handlers(current);
+    const current = begin(createRun({ designId, experimentId: state.experimentId }), assistantId);
 
     let sent = false;
 
     try {
 
         // A linked experiment can be watched before sending, so no event is missed.
-        if (state.experimentId) await watchEvents(state.experimentId, events, current.controller.signal);
+        if (state.experimentId) await listen(current, state.experimentId);
 
-        const result = await sendMessage({ designId, clientMessageId, message: text });
+        const result = await sendMessage({ designId, clientMessageId, message: text, model: useModelChoice.getState().model });
 
         sent = true;
 
@@ -416,8 +641,13 @@ async function send(text: string, clientMessageId: string) {
             ),
             experimentId: result.experimentId,
             session: { experimentId: result.experimentId, sessionId: result.sessionId },
-            notice: current.saved ? 'Reviewing assembly…' : 'Reading request…',
         });
+
+        if (current.stopping) void stopPrompt();
+        else say(current.saved ? 'Reviewing the current design…' : 'Reading your request…');
+
+        // The first message links the experiment and gives an unnamed project its name.
+        if (!state.experimentId) refreshServer(designId);
 
         const started = startSession(current.run, result, designId);
 
@@ -430,11 +660,11 @@ async function send(text: string, clientMessageId: string) {
 
             // First message: the experiment exists only now. Anything emitted
             // before the stream connected is recovered from stored history.
-            await watchEvents(result.experimentId, events, current.controller.signal);
+            await listen(current, result.experimentId);
 
             const stored = await storedReply(current);
 
-            if (stored && stored.status !== 'pending' && stored.status !== 'streaming') current.finished.resolve();
+            if (stored && hasEnded(stored)) current.finished.resolve();
         }
 
         if (current.run.status !== 'running') current.finished.resolve();
@@ -444,16 +674,36 @@ async function send(text: string, clientMessageId: string) {
 
         if (!sent && isCurrent(current)) {
 
-            update({ failed: { text, clientMessageId }, turns: get().turns.filter((turn) => turn.id !== assistantId) });
+            update({ failed: { text, clientMessageId, known }, turns: get().turns.filter((turn) => turn.id !== assistantId) });
         }
 
         await settle(current, error);
     }
 }
 
-export function useSendPrompt() {
+const nobody: readonly TeamMember[] = [];
 
-    return ({ text }: { text: string }) => void send(text.trim(), crypto.randomUUID());
+/** The agents at work on the running reply, lead first; empty when no run or no team is live. */
+export function useLiveTeam(): readonly TeamMember[] {
+
+    return useConversation((state) => (busy(state.phase) ? (state.turns.at(-1)?.team ?? nobody) : nobody));
+}
+
+/** Returns false, and says why, when the prompt is too long to send. */
+export function sendPrompt(prompt: string) {
+
+    const text = prompt.trim();
+
+    if (text.length > CHAT_MESSAGE_MAX) {
+
+        update({ phase: 'error', notice: 'This prompt is too long. Shorten it to ' + CHAT_MESSAGE_MAX.toLocaleString('en-US') + ' characters.' });
+
+        return false;
+    }
+
+    void send(text, crypto.randomUUID());
+
+    return true;
 }
 
 /** Re-sends the prompt the server never accepted, with the same id. */
@@ -468,11 +718,23 @@ export async function stopPrompt() {
 
     const { session, phase } = get();
 
-    if (!session || !busy(phase)) return;
+    if (!busy(phase)) return;
+
+    if (!session) {
+
+        // Sent a moment ago; send() stops the run as soon as it has a name.
+        if (active?.run.status === 'running') {
+
+            active.stopping = true;
+            say('Stopping…');
+        }
+
+        return;
+    }
 
     const experimentId = session.experimentId;
 
-    update({ notice: 'Stopping…' });
+    say('Stopping…');
 
     try {
 
@@ -519,20 +781,24 @@ export function useDesignConversation(design: DesignRecord | undefined) {
         };
     }, [client, refreshDesign]);
 
+    const lost = useConversation((state) => Boolean(state.lost));
+
     const history = useQuery({
         queryKey: historyKey(designId ?? ''),
         queryFn: ({ signal }) => loadHistory(designId ?? '', signal),
         enabled: Boolean(designId),
         retry: 1,
         refetchOnWindowFocus: false,
+        refetchInterval: lost ? 10_000 : false,
     });
 
-    const { data, error, isError } = history;
+    const { data, dataUpdatedAt, error, isError } = history;
 
     useEffect(() => {
 
         if (designId && data) hydrate(designId, data, design?.experimentId);
-    }, [data, designId, design?.experimentId]);
+        // An unchanged answer is news as well: the panel may have skipped it while a run was live.
+    }, [data, dataUpdatedAt, designId, design?.experimentId]);
 
     useEffect(() => {
 
