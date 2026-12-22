@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { expect, test } from 'bun:test';
 
 import { $$grok, type AgentProvider, type HostTool, type RunOptions } from '@repo/agent';
-import { $$experiment, type DesignSandbox } from '@repo/harness';
+import { $$experiment, teamInstructions, type DesignSandbox } from '@repo/harness';
 import {
     recordActivity,
     recordTeam,
@@ -21,7 +21,7 @@ import {
 import { createAgentProvider } from './agent-provider.ts';
 import { $$designs } from './designs.ts';
 import { appRouter, createContext } from './index.ts';
-import { createSessions } from './sessions.ts';
+import { createSessions, type GenerationOptions } from './sessions.ts';
 import { createFakeDb } from './test-db.ts';
 
 const reference = new URL('../../../examples/wheel/', import.meta.url);
@@ -463,6 +463,7 @@ async function toolRun(
     act: (input: AgentRequest, tools: readonly HostTool[], options: { stopped: Promise<void> } & RunOptions) => AsyncGenerator<Partial<AgentEvent> & { type: string }>,
     limits = { idleMs: 60_000, wrapUpMs: 60_000, totalMs: 120_000 },
     before?: (target: { root: string; experimentId: string }) => Promise<void>,
+    options?: GenerationOptions,
 ) {
 
     const root = await mkdtemp(join(tmpdir(), 'tool-run-'));
@@ -513,7 +514,7 @@ async function toolRun(
 
     const sessions = createSessions(store, provider, { compile: fakeCompile }, { limits });
 
-    const { sessionId } = await sessions.sendMessage('draft', 'Build an axle');
+    const { sessionId } = await sessions.sendMessage('draft', 'Build an axle', options);
 
     return { target, events, sessionId, sessions, last: done.promise, cleanup: () => rm(root, { recursive: true, force: true }) };
 }
@@ -763,6 +764,38 @@ test('a team builds in the shared files, talks and leaves one design and its own
 
         await run.cleanup();
     }
+});
+
+test('the lead is told to bring in a team only when the user asked for one', async () => {
+
+    for (const withTeam of [true, undefined]) {
+
+        let rules = '';
+
+        const { last, sessions, cleanup } = await toolRun(
+            async function* ({ instructions }) {
+
+                rules = instructions;
+                yield { type: 'agent.message', message: 'Done.' };
+            },
+            undefined,
+            undefined,
+            { withTeam },
+        );
+
+        try {
+
+            await last;
+            expect(rules.includes(teamInstructions)).toBe(Boolean(withTeam));
+            expect(sessions.teams).toBe(true);
+        } finally {
+
+            await cleanup();
+        }
+    }
+
+    // An agent without the host's tools cannot start anyone, so nothing offers it.
+    expect(createSessions({ root: tmpdir() }, { async *run() {}, async cancel() {} }, { compile: fakeCompile }).teams).toBe(false);
 });
 
 test('near the time limit everyone is told to finish and nobody new starts', async () => {

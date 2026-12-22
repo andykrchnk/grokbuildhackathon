@@ -7,47 +7,62 @@ import { loadModels } from '../api/agent.ts';
 // Kept under the app's existing `axial.*` prefix like the other saved settings.
 const key = 'axial.agent.model';
 
-function read() {
+const teamKey = 'axial.agent.team';
+
+function read(name: string) {
 
     try {
 
-        return localStorage.getItem(key) ?? undefined;
+        return localStorage.getItem(name) ?? undefined;
     } catch {
 
         return undefined;
     }
 }
 
-/** The model picked in the chat bar; undefined means the provider's default. */
-export const useModelChoice = create<{ model?: string }>(() => ({ model: typeof localStorage === 'undefined' ? undefined : read() }));
-
-export function chooseModel(model: string | undefined) {
-
-    useModelChoice.setState({ model });
+function write(name: string, value: string | undefined) {
 
     try {
 
-        if (model) localStorage.setItem(key, model);
-        else localStorage.removeItem(key);
+        if (value) localStorage.setItem(name, value);
+        else localStorage.removeItem(name);
     } catch {
 
         // Private mode or a full quota: the choice still applies for this visit.
     }
 }
 
-/** The models the design agent offers, default first. A saved pick the server no longer offers is dropped. */
+/** The model picked in the chat bar; undefined means the provider's default. */
+export const useModelChoice = create<{ model?: string }>(() => ({ model: typeof localStorage === 'undefined' ? undefined : read(key) }));
+
+export function chooseModel(model: string | undefined) {
+
+    useModelChoice.setState({ model });
+    write(key, model);
+}
+
+/** Whether every run brings in specialists. Off, the lead decides, and it mostly builds alone. */
+export const useTeamChoice = create<{ team: boolean }>(() => ({ team: typeof localStorage !== 'undefined' && read(teamKey) === 'on' }));
+
+export function chooseTeam(team: boolean) {
+
+    useTeamChoice.setState({ team });
+    write(teamKey, team ? 'on' : undefined);
+}
+
+/** The models the design agent offers, default first, and whether it can lead a team. A saved pick the server no longer offers is dropped. */
 export function useAgentModels() {
 
     const query = useQuery({ queryKey: ['agent-models'], queryFn: loadModels, staleTime: Infinity, retry: false, refetchOnWindowFocus: false });
 
-    const models = query.data ?? [];
+    const models = query.data?.models ?? [];
 
     const model = useModelChoice((state) => state.model);
 
     useEffect(() => {
 
-        if (query.data && model && !query.data.some((option) => option.id === model)) chooseModel(undefined);
+        if (query.data && model && !query.data.models.some((option) => option.id === model)) chooseModel(undefined);
     }, [query.data, model]);
 
-    return { models, selected: models.find((option) => option.id === model) ?? models[0] };
+    return { models, selected: models.find((option) => option.id === model) ?? models[0], teams: query.data?.teams ?? false };
 }

@@ -206,8 +206,8 @@ export const appRouter = t.router({
 
             return ctx.auth.login();
         }),
-        /** Models the design agent can run, default first; empty when the provider offers no choice. */
-        models: procedure.query(({ ctx }) => ({ models: ctx.sessions?.models ?? [] })),
+        /** Models the design agent can run, default first; empty when the provider offers no choice. `teams` tells whether it can bring in specialists. */
+        models: procedure.query(({ ctx }) => ({ models: ctx.sessions?.models ?? [], teams: ctx.sessions?.teams ?? false })),
         /** Rewrites a draft into a clearer design prompt, one that fits the whole prototype when a design is given. Nothing is stored and no run starts. */
         enhancePrompt: procedure.input(z.object({ text: z.string().trim().min(1).max(4000), designId: IdentifierZod.optional() })).mutation(async ({ ctx, input }) => {
 

@@ -324,6 +324,7 @@ async function send({ ctx, input, intervalMs = CHAT_WRITE_INTERVAL_MS }: { ctx: 
                 live: true,
                 quickSketch: user.seq === 1 && !modelName,
                 model: input.model,
+                withTeam: input.team,
             }));
         } catch (error) {
 

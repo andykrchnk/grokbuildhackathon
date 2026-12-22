@@ -1,7 +1,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { conversationInstructions, designInstructions, noToolInstructions, sketchInstructions, specialistInstructions, toolInstructions } from './instructions.ts';
+import {
+    conversationInstructions,
+    designInstructions,
+    noToolInstructions,
+    sketchInstructions,
+    specialistInstructions,
+    teamInstructions,
+    toolInstructions,
+} from './instructions.ts';
 
 test('conversation rules keep greetings and questions free of tool use', () => {
 
@@ -11,7 +19,7 @@ test('conversation rules keep greetings and questions free of tool use', () => {
 
 test('no rule sends an agent to the engine command line, which no provider can run', () => {
 
-    for (const rules of [conversationInstructions, designInstructions, noToolInstructions, toolInstructions, sketchInstructions, specialistInstructions]) {
+    for (const rules of [conversationInstructions, designInstructions, noToolInstructions, toolInstructions, sketchInstructions, specialistInstructions, teamInstructions]) {
 
         assert.doesNotMatch(rules, /engine history/);
     }
@@ -33,4 +41,11 @@ test('specialists get the design rules without the conversation rules', () => {
 
     assert.match(specialistInstructions, /import only from "replicad"/);
     assert.doesNotMatch(specialistInstructions, /Only for design requests|LIVE SKETCH/);
+});
+
+test('a team the user asked for overrides the rule to build small changes alone', () => {
+
+    assert.match(toolInstructions, /build small designs and changes yourself/);
+    assert.match(teamInstructions, /This replaces every rule about building small designs and changes yourself/);
+    assert.match(teamInstructions, /questions .*still need no team/);
 });

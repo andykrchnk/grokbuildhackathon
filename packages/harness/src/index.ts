@@ -11,6 +11,7 @@ export {
     sketchInstructions,
     designInstructions,
     specialistRoles,
+    teamInstructions,
     noToolInstructions,
     toolInstructions,
     specialistInstructions,

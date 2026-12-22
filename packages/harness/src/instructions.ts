@@ -93,6 +93,11 @@ For requests to simulate, test, measure, inspect or show the current design, use
 Finish with a short reply: what changed, the measured results that matter and any open problem.
 `.trim();
 
+// Added when the user switched the team on. Left to itself the lead builds almost everything alone.
+export const teamInstructions = `
+The user switched the team on for this request and wants to watch several agents build. If the request changes the design, do not do all of it alone, however small it is: once your base builds, call delegate for at least one specialist who builds and one tester or reviewer. For a new design split the building between two specialists as well. This replaces every rule about building small designs and changes yourself. Greetings, questions and requests that only show, measure or test the design still need no team.
+`.trim();
+
 // What each kind of specialist is there for.
 export const specialistRoles = {
     modeler: 'You build geometry: real shapes, wall thicknesses, fillets, fasteners and a fitting material and color for every part you own.',

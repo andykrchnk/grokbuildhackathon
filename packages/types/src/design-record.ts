@@ -99,6 +99,8 @@ export const SendMessageInputZod = z.object({
     message: z.string().trim().min(1).max(CHAT_MESSAGE_MAX),
     /** The design agent's model for this run; absent means the provider's default. */
     model: ModelIdZod.optional(),
+    /** The lead brings in specialists for this run even when it would build alone. */
+    team: z.boolean().optional(),
 });
 export type SendMessageInput = z.infer<typeof SendMessageInputZod>;
 

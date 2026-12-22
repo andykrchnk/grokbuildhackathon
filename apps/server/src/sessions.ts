@@ -29,6 +29,7 @@ import {
     designInstructions,
     noToolInstructions,
     enhanceInstructions,
+    teamInstructions,
     toolInstructions,
     planningInstructions,
     reviewInstructions,
@@ -75,6 +76,8 @@ export interface GenerationOptions {
     quickSketch?: boolean;
     /** The AI model the user chose; absent means the provider's default. */
     model?: string;
+    /** The user wants specialists in this run, whatever the size of the request. */
+    withTeam?: boolean;
 }
 
 export interface SessionOptions {
@@ -117,7 +120,7 @@ export function createSessions(
 
     const active = new Map<string, { sessionId: string; controller: AbortController; draft?: { revision: number; model: DesignPreview } }>();
 
-    async function sendMessage(experimentId: string, message: string, { visualReview, autoEvaluate, live, quickSketch, model }: GenerationOptions = {}) {
+    async function sendMessage(experimentId: string, message: string, { visualReview, autoEvaluate, live, quickSketch, model, withTeam }: GenerationOptions = {}) {
 
         const target = await locate({ store, snapshots }, experimentId);
 
@@ -506,6 +509,8 @@ export function createSessions(
                         designInstructions +
                         ' ' +
                         (tools.length ? toolInstructions : noToolInstructions) +
+                        // A correction after a scored attempt goes to the lead; its team already built the design.
+                        (withTeam && tools.length && !roster.length ? '\n' + teamInstructions : '') +
                         (sketch && !quick ? sketchInstructions : '') +
                         (reviewImage
                             ? task.simulation
@@ -1152,5 +1157,5 @@ export function createSessions(
         }
     }
 
-    return { sendMessage, cancel, preview, isActive, isFull, enhance, models: provider.models ?? [] };
+    return { sendMessage, cancel, preview, isActive, isFull, enhance, models: provider.models ?? [], teams: Boolean(provider.hostTools && sandbox?.compile) };
 }

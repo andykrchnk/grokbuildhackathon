@@ -11,7 +11,7 @@ import { ChatError, cancel, loadDraft, loadHistory, loadPreview, sendMessage, wa
 
 import { isWaiting } from './activity.ts';
 import { liveTail, mergeTurns, toTurn, toTurns } from './messages.ts';
-import { useModelChoice } from './models.ts';
+import { useModelChoice, useTeamChoice } from './models.ts';
 import { advanceProgress, type RunProgress } from './progress.ts';
 import { createRun, receive, replyText, replyTools, rebase, startSession, type RunState } from './reconcile.ts';
 import { applyViewport, resultForIteration, rewindTo, noteEngineering, type DesignResult } from './results.ts';
@@ -706,7 +706,7 @@ async function send(text: string, clientMessageId: string) {
         // A linked experiment can be watched before sending, so no event is missed.
         if (state.experimentId) await listen(current, state.experimentId);
 
-        const result = await sendMessage({ designId, clientMessageId, message: text, model: useModelChoice.getState().model });
+        const result = await sendMessage({ designId, clientMessageId, message: text, model: useModelChoice.getState().model, team: useTeamChoice.getState().team || undefined });
 
         sent = true;
 

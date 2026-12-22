@@ -13,6 +13,7 @@ import {
     RotateCw,
     Sparkles,
     TriangleAlert,
+    Users,
     WandSparkles,
     X,
     Zap,
@@ -22,6 +23,7 @@ import {
 import { useAssembly } from '@/entities/assembly';
 import {
     chooseModel,
+    chooseTeam,
     draftWith,
     historyKey,
     openDesignResult,
@@ -36,6 +38,7 @@ import {
     useEnhancePrompt,
     sendPrompt,
     useSuggestions,
+    useTeamChoice,
     type ChatTurn,
     type ToolStep,
 } from '@/features/send-prompt';
@@ -54,6 +57,7 @@ import { ChatMessage } from '@/shared/ui/chat-message';
 import { InputMessage, type QueuedMessage } from '@/shared/ui/input-message';
 import { MessageScroller, MessageScrollerButton, MessageScrollerContent, MessageScrollerItem } from '@/shared/ui/message-scroller';
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger } from '@/shared/ui/select';
+import { Tooltip } from '@/shared/ui/tooltip';
 
 import { starters } from '../lib/next-prompt';
 
@@ -117,6 +121,33 @@ function ModelPicker({ disabled }: { disabled: boolean }) {
                 </span>
             )}
         </div>
+    );
+}
+
+/** Asks for specialists in every run; hidden when the provider cannot lead a team. */
+function TeamSwitch({ disabled }: { disabled: boolean }) {
+
+    const { teams } = useAgentModels();
+
+    const team = useTeamChoice((state) => state.team);
+
+    if (!teams) return null;
+
+    return (
+        <Tooltip content={team ? 'Several agents build together. Takes longer and uses more.' : 'Let several agents build together'}>
+            <Button
+                variant="ghost"
+                size="compact"
+                leadingIcon={Users}
+                active={team}
+                aria-pressed={team}
+                disabled={disabled}
+                onClick={() => chooseTeam(!team)}
+                className={cn('shrink-0', team && 'text-foreground')}
+            >
+                Team
+            </Button>
+        </Tooltip>
     );
 }
 
@@ -824,7 +855,16 @@ export function AgentDock({ designId, open, onOpenChange, compact = false, side 
                                 maxRows={open ? 8 : 14}
                                 // 12px: the dock's 16px corner less its 4px inset.
                                 className="rounded-xl bg-surface-2/50"
-                                leftSlot={dictation.on ? <LanguagePicker /> : <ModelPicker disabled={!ready || blocked || live} />}
+                                leftSlot={
+                                    dictation.on ? (
+                                        <LanguagePicker />
+                                    ) : (
+                                        <div className="flex min-w-0 items-center gap-1">
+                                            <ModelPicker disabled={!ready || blocked || live} />
+                                            <TeamSwitch disabled={!ready || blocked || live} />
+                                        </div>
+                                    )
+                                }
                                 rightSlot={
                                     <>
                                         {!next.shown && ready && !live && (blank || turns.length > 0) && (

@@ -237,12 +237,13 @@ export function loadHistory(designId: string, signal?: AbortSignal) {
     });
 }
 
-/** Models the design agent can run, default first; empty when the provider offers no choice. */
-export async function loadModels() {
+/** Models the design agent can run, default first and empty when the provider offers no choice, and whether it can lead a team. */
+export function loadModels() {
 
-    const result = await call('agent.models', z.object({ models: z.array(AgentModelZod) }), { cache: 'no-store', signal: AbortSignal.timeout(15000) });
-
-    return result.models;
+    return call('agent.models', z.object({ models: z.array(AgentModelZod), teams: z.boolean().default(false) }), {
+        cache: 'no-store',
+        signal: AbortSignal.timeout(15000),
+    });
 }
 
 /** Rewrites a draft into a clearer prompt for the whole design; nothing is stored. */
@@ -292,7 +293,7 @@ export function sendMessage(input: SendMessageInput) {
     return call('agent.sendMessage', SendMessageResultZod, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ designId: input.designId, clientMessageId: input.clientMessageId, message: input.message, model: input.model }),
+        body: JSON.stringify({ designId: input.designId, clientMessageId: input.clientMessageId, message: input.message, model: input.model, team: input.team }),
         signal: AbortSignal.timeout(20000),
     });
 }
