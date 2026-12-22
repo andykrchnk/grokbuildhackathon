@@ -34,6 +34,7 @@ import {
     summarizeActivity,
     useAgentAuth,
     useAgentModels,
+    useAsked,
     useCompletion,
     useConversation,
     useEnhancePrompt,
@@ -206,6 +207,7 @@ function stepWord(step: ToolStep | undefined) {
         show_parts: 'Showing',
         apply_edits: 'Building',
         measure_design: 'Measuring',
+        stress_test: 'Testing',
         cad_reference: 'Reading',
         delegate: 'Teamwork',
         wait_for_team: 'Teamwork',
@@ -507,6 +509,8 @@ export interface AgentDockProps {
     compact?: boolean;
     /** The project it writes to. Mount it anew for another one. */
     designId: string | undefined;
+    /** Something else needs the height, so the bar keeps its suggestions to itself. */
+    brief?: boolean;
     /** The dock stands at the left, so the conversation takes the height of the window. */
     side?: boolean;
     /** The bar's CSS width in the middle and at the side. */
@@ -521,7 +525,7 @@ const drafts = new Map<string, { value: string; queue: QueuedMessage[] }>();
 registerPrivateReset(() => drafts.clear());
 
 /** The agent's floating bar: run strip, composer, and the conversation that opens above them. It places itself across the width of its parent. */
-export function AgentDock({ designId, open, onOpenChange, compact = false, side = false, widths, onHeight }: AgentDockProps) {
+export function AgentDock({ designId, open, onOpenChange, compact = false, brief = false, side = false, widths, onHeight }: AgentDockProps) {
 
     const [value, setValue] = useState(() => drafts.get(designId ?? '')?.value ?? '');
 
@@ -715,9 +719,12 @@ export function AgentDock({ designId, open, onOpenChange, compact = false, side 
         setHeld('This run is about to end, so your message goes out right after it.');
     };
 
+    /** The last message that came from elsewhere on the page; the next one replaces it. */
+    const asked = useRef('');
+
     const pick = (prompt: string) => {
 
-        setValue(draftWith(value, prompt, directions));
+        setValue((draft) => draftWith(draft, prompt, asked.current ? [...directions, { kind: 'improve', title: '', prompt: asked.current }] : directions));
 
         // After the new text is in the field, with the caret behind it.
         requestAnimationFrame(() => {
@@ -728,6 +735,16 @@ export function AgentDock({ designId, open, onOpenChange, compact = false, side 
             field?.setSelectionRange(field.value.length, field.value.length);
         });
     };
+
+    useEffect(() =>
+        useAsked.subscribe(({ prompt }) => {
+
+            if (!prompt) return;
+            pick(prompt);
+            asked.current = prompt;
+            useAsked.setState({ prompt: null });
+        }),
+    );
 
     // Each of the two buttons goes away when it is used, so the keyboard moves on to the other.
     const toggleDirections = (shown: boolean) => {
@@ -846,7 +863,7 @@ export function AgentDock({ designId, open, onOpenChange, compact = false, side 
                     <Elevated offset={2} shadowLevel={5} className="glass flex flex-col gap-0.5 rounded-2xl p-1">
                         <RunStrip status={status} activity={activity} open={open} controls={panel} toggle={toggle} onToggle={() => onOpenChange(!open)} action={action} />
                         <AnimatePresence initial={false}>
-                            {next.shown && !talking && (next.loading || directions.length > 0) && (
+                            {next.shown && !talking && !brief && (next.loading || directions.length > 0) && (
                                 <motion.div
                                     key="next"
                                     initial={{ height: 0, opacity: 0 }}

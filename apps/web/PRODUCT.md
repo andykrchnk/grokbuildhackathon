@@ -20,13 +20,14 @@ Grok Build edits CAD geometry and assembly data. The engineering harness evaluat
 
 ## Operating Context
 
-A project opens into a 3D workspace. A new project starts empty. Use the assembly tree to inspect parts, the chat to direct changes and the timeline to compare saved runs. Keep the current model visible during edits.
+A project opens into a 3D workspace. A new project starts empty. Use the assembly tree to inspect parts, the stress test to load one of them, the chat to direct changes and the timeline to compare saved runs. Keep the current model visible during edits.
 
 ## Capabilities and Constraints
 
 - A live sketch shows approximate geometry. A validated CAD preview and a scored simulation have different meanings.
 - Stream agent activity through the local Bun server. Preserve the distinction between an invalid design, a failed check and an unverified requirement.
-- Motion tests use rigid bodies. A passing result says nothing about structural strength or manufacturing readiness.
+- Motion tests use rigid bodies. A passing motion test says nothing about structural strength or manufacturing readiness.
+- The stress test estimates how much load one part takes on its own. It leaves out screws, glue, welds, impact, heat, vibration, wear and how a print is filled. Call its result an estimate, show its doubts and never use it as proof that a part is safe.
 
 ## Brand Commitments
 

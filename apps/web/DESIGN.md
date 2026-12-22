@@ -121,9 +121,9 @@ The displayed product name is always read from `env.VITE_APP_NAME` (`src/shared/
 
 **Creative North Star: "The Model Owns the Screen"**
 
-The 3D assembly fills the viewport edge to edge on a flat stage, and every tool floats over it as a small glass surface: project pill top-left, tool pill top-center, Assembly window top-right, simulation card bottom-left, the agent's dock bottom-center, moving to the left side while the conversation is open. Chrome is compact, quiet and precise, in the register of a pro instrument rather than a chat app. Dark graphite is the demo default; light is a cool paper stage, and both are finished.
+The 3D assembly fills the viewport edge to edge on a flat stage, and every tool floats over it as a small glass surface: project pill top-left, tool pill top-center, Assembly window or stress test top-right, simulation card bottom-left, the agent's dock bottom-center, moving to the left side while the conversation is open. Chrome is compact, quiet and precise, in the register of a pro instrument rather than a chat app. Dark graphite is the demo default; light is a cool paper stage, and both are finished.
 
-Color carries meaning, not decoration. One blue marks selection, live state and focus; status hues appear only as small dots and tints. Depth comes from Fluid's layered hairline-ring shadows plus a frosted glass that lets the model's color bleed into the panels. No glow, no gradients, no "AI" iconography.
+Color carries meaning, not decoration. One blue marks selection, live state and focus; status hues appear only as small dots and tints. Depth comes from Fluid's layered hairline-ring shadows plus a frosted glass that lets the model's color bleed into the panels. No glow, no "AI" iconography, and no gradient except the heat map that measures a part.
 
 **Key Characteristics:**
 
@@ -156,6 +156,10 @@ Neutral graphite or cool paper, one blue, and a strict status vocabulary.
 
 **The One Blue Rule.** Blue means "selected, live or focused." Primary actions do not take it: the primary button is a foreground fill (`button.tsx:116-117`).
 
+**The Heat Map Exception.** The stress test draws a measured quantity on the part, from blue through green and yellow to red (`ramp.ts`). This is the only gradient in the workspace. It appears in two places: on the tested part and in the legend that gives it numbers. It is never a background, a button or a decoration. Red with dark stripes means loaded beyond the strength of the material, so the worst state does not depend on color alone.
+
+**Marks of a test** (`widgets/viewport/lib/stress/look.ts`) take colors that the heat map does not have. Loads are violet (`#7d2a94` light, `#dfa0f2` dark). Holds have no hue (`#262b34` light, `#f4f5f7` dark). Both carry an outline in the color of the stage and an icon for their kind.
+
 ## Typography
 
 **Body Font:** Mona Sans (variable 200-900, self-hosted, `theme.css:1-18`)
@@ -167,7 +171,7 @@ Neutral graphite or cool paper, one blue, and a strict status vocabulary.
 
 Fluid's ladder (`src/shared/lib/type-scale.ts`), each role with a compact step one notch down:
 
-- **Display** (600, 28px/34px): page titles; not used in the workspace chrome.
+- **Display** (600, 28px/34px): page titles. In the workspace chrome only the safety factor of a stress test has this size, in the mono font.
 - **Title** (600, 16px/22px): dialog and section headings. `h1-h3` are forced to 600 with -0.005em tracking (`theme.css:99-107`).
 - **Subtitle** (550 variation, 14px/20px): empty-state heading, card titles.
 - **Body** (400, 13px/20px): control labels and running text. The conversation loosens leading to 22px (`AgentDock.tsx:351`).
@@ -189,8 +193,10 @@ A full-viewport canvas (`h-dvh`, `Workspace.tsx:144`) with chrome absolutely pos
 - **Compact (<960px):** the Assembly window docks as a full-width panel under the top bar (`top: 60px`, `AssemblyWindow.tsx:123`); opening it closes the conversation and vice versa; the simulation card stands above the closed dock and hides while the conversation is open; the gizmo moves top-left; strip actions become icon-only.
 - **Open conversation (≥960px):** a column at the left edge, 440px wide or 384px when stacked, from under the top bar down to the dock. The dock glides there on the slow spring; the conversation fades in place, and the simulation card fades out and back in beside the dock, so nothing crosses the model. A growing draft shortens the message list, not the model's area.
 - **Open conversation (<960px):** stands above the centered dock, a 40px header over `clamp(12rem, 100dvh − 30rem, 24rem)` of messages, which leaves the model a strip above it.
-- **Model framing:** the picture shifts and scales so the model stays centered in the area the chrome leaves free: between the conversation and the Assembly window, above the closed dock, or above the conversation on a phone. The orbit point stays on the model, and zoom aims at the cursor (`StageInset`, `Scene.tsx`).
+- **Model framing:** the picture shifts and scales so the model stays centered in the area the chrome leaves free: between the conversation and the Assembly window or the stress test, above the closed dock, or above the conversation on a phone. The orbit point stays on the model, and zoom aims at the cursor (`StageInset`, `Scene.tsx`).
 - **Cramped (height <720px or width <640px, the `cramped:` variant in `global.css`):** the directions become one row that scrolls sideways under a fade, without their heading. With a coarse pointer their targets grow from 28px to 36px.
+- **Stress test (≥960px):** a panel at the right edge, 340px wide, as tall as its content down to the gizmo. It takes the place of the Assembly window, which comes back after it. Under 1240px it starts below the top bar and the dock moves into what is left beside it. Under 1100px the simulation card steps aside while the conversation is open too.
+- **Stress test (<960px):** a sheet above the dock, up to half the screen, so that the model keeps the upper half. It replaces the simulation card. Opening the conversation or the Assembly window closes it and the other way round.
 - **Rhythm:** 4px insets inside chrome, 8px gaps between stacked chrome, 28px compact and 32px icon controls inside 40px pills.
 
 ## Elevation & Depth
@@ -296,6 +302,22 @@ An outlined Fluid Card: part name, an iteration badge, summary, mono artifact an
 
 A glass card with a 6px inset and 12px radius: an iteration picker over a hairline, then play/reset, the time slider in blue, mono `t s / total s`, and a borderless speed select. A container query moves the slider onto its own row under 520px.
 
+### Stress test (`src/widgets/stress-panel`)
+
+How much load one part takes. A `.glass-dense` panel with a fixed header and footer around its own scroll, opened from the tool pill or with X. Escape first cancels placing a mark, then closes the panel.
+
+- **Header:** the part and its saved tests as two compact selects. The dot of a test is its outcome; gray means that it no longer fits the part.
+- **Verdict:** the safety factor in the Display size, a badge with the outcome and one sentence. The number is the limit that comes first, strength or buckling. The meter below has a stretched scale from 0 to 100× with 1× and the required value marked. The digits keep their left edge and the block its height at every load.
+- **Outcomes:** estimated pass (green), estimated fail (red), rough estimate (amber). The word "estimated" stays. A rough estimate is never shown as a pass.
+- **Doubts** stand open right under the verdict on an amber tint with an amber dot. They are never behind a click.
+- **Figures:** peak stress, deflection, max load and where it gives way, in a two by two grid with hairlines. The name of a figure explains it in a tooltip.
+- **View:** three ways to color the part, the legend, and the load. The slider runs to a little beyond the point where the part gives way, on a stretched scale when that point is far. It stops at the load as set, at the most that keeps every limit and where the part gives way. The track is amber from the second and red from the third. A double click returns to the load as set.
+- **Setup** stands open until there is an answer. A hold or a load is one row that opens in place. A mark picked in the model opens its row and selects its size.
+- **Details:** stiffness, frequencies, what the holds push back with, the material, ten bars that show how hard the material works, and how the calculation was made.
+- **Footer:** one line about the state and one action. Primary while there is something to run ("Run test", "Run again"), secondary once there is an answer ("Ask the agent"). The latter fills the composer and never sends.
+- **Freshness:** a changed setup or part fades the answer to 45% and offers another run. A changed limit or name does not fade anything and saves by itself.
+- What the test leaves out stands once, muted, at the end.
+
 ### Motion (`src/shared/lib/springs.ts`)
 
 Three tiers only: **fast** 80ms (icon swaps, hovers), **moderate** 160ms critically damped (popovers, windows, status word, chevron), **slow** 240ms with 0.12 bounce (the conversation). Each has a shorter exit.
@@ -318,7 +340,8 @@ Three tiers only: **fast** 80ms (icon swaps, hovers), **moderate** 160ms critica
 ### Don't:
 
 - **Don't** rebuild a three-column IDE (tree | viewport | chat) under a toolbar strip; the model owns the screen.
-- **Don't** use glow, gradients, sparkles, gradient orbs or glowing chat bubbles. The voice orb is the one exception: it exists only while someone talks to the team, and all its motion is the voice.
+- **Don't** use glow, gradients, sparkles, gradient orbs or glowing chat bubbles. There are two exceptions. The voice orb exists only while someone talks to the team, and all its motion is the voice. The heat map of a stress test is a measurement (see The Heat Map Exception).
+- **Don't** call the result of a stress test safe, proven or passed without "estimated", and don't hide a doubt.
 - **Don't** introduce a second accent, or color a primary action blue.
 - **Don't** set status words, specialist names, labels or body text in color; only the dot, chip or tint takes the hue.
 - **Don't** use a monospace for labels or prose.

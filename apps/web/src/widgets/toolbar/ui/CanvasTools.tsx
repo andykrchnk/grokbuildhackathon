@@ -1,4 +1,4 @@
-import { Download, Focus, Grid2X2, ListTree, Rotate3d } from 'lucide-react';
+import { Download, Focus, Grid2X2, ListTree, Rotate3d, Weight } from 'lucide-react';
 import { motion } from 'motion/react';
 import { useState } from 'react';
 
@@ -23,6 +23,9 @@ import { CameraSettings } from './CameraSettings';
 const Sun = fluidIcons.sun,
     Moon = fluidIcons.moon;
 
+// Eight tools and the project share the top of a phone.
+const square = 'h-8 w-8 max-[380px]:w-7';
+
 const toggled = 'aria-pressed:text-foreground aria-pressed:bg-hover';
 
 // The icon swap recipe on opacity and scale: the arriving glyph takes the
@@ -37,7 +40,7 @@ const leave = { type: 'tween' as const, ...spring.fast.exit, ease: 'easeIn' as c
 
 function Divider() {
 
-    return <span aria-hidden className="mx-1 h-4 w-px shrink-0 bg-border" />;
+    return <span aria-hidden className="mx-1 h-4 w-px shrink-0 bg-border max-[480px]:hidden" />;
 }
 
 /** A ghost icon button sized to the pill, its tooltip below it and its name in both. */
@@ -50,7 +53,7 @@ function CanvasTool({ label, shortcut, className, children, ...props }: Omit<But
                 size="icon"
                 aria-label={label}
                 aria-keyshortcuts={shortcut ? ariaKeyShortcuts(shortcut) : undefined}
-                className={cn('h-8 w-8', className)}
+                className={cn(square, className)}
                 {...props}
             >
                 {children}
@@ -103,7 +106,7 @@ function ExportModel() {
                     <DropdownTrigger
                         disabled={disabled}
                         render={
-                            <Button variant="ghost" size="icon" aria-label={label} loading={pending} className="h-8 w-8">
+                            <Button variant="ghost" size="icon" aria-label={label} loading={pending} className={square}>
                                 <Download />
                             </Button>
                         }
@@ -127,8 +130,17 @@ function ExportModel() {
     );
 }
 
-/** The canvas's floating tools: grid, camera, the assembly panel, export and the theme. */
-export function CanvasTools({ grid, onGrid, assembly, onAssembly }: { grid: boolean; onGrid: () => void; assembly: boolean; onAssembly: () => void }) {
+interface CanvasToolsProps {
+    grid: boolean;
+    onGrid: () => void;
+    assembly: boolean;
+    onAssembly: () => void;
+    stress: boolean;
+    onStress: () => void;
+}
+
+/** The canvas's floating tools: grid, camera, the assembly panel, the stress test, export and the theme. */
+export function CanvasTools({ grid, onGrid, assembly, onAssembly, stress, onStress }: CanvasToolsProps) {
 
     const selected = useAssembly((state) => state.selected);
 
@@ -158,6 +170,9 @@ export function CanvasTools({ grid, onGrid, assembly, onAssembly }: { grid: bool
                 <Divider />
                 <CanvasTool label="Toggle assembly" aria-pressed={assembly} className={toggled} onClick={onAssembly}>
                     <ListTree />
+                </CanvasTool>
+                <CanvasTool label="Stress test" shortcut="X" aria-pressed={stress} className={toggled} onClick={onStress}>
+                    <Weight />
                 </CanvasTool>
                 <ExportModel />
                 <Divider />

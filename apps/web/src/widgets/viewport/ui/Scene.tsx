@@ -13,10 +13,13 @@ import { useConversation } from '@/features/send-prompt';
 import { useTheme } from '@/shared/components/theme';
 
 import { useAwake } from '../lib/awake';
+import { viewSpot } from '../lib/stress/focus';
+import { clickBeside, useTestedPart } from '../lib/stress/stage';
 import { trackedOffset } from '../lib/tracking';
 
 import { AgentPresence, AgentTags } from './AgentPresence';
 import { Model, usePreparedModel } from './Model';
+import { StressMotion, StressTags } from './stress';
 import { ContactShadow, Studio } from './Studio';
 import { TestEnvironment } from './TestEnvironment';
 
@@ -440,13 +443,18 @@ function Controls({ prepared, inset, onCourse }: { prepared: ReturnType<typeof u
     // Focus a part, or frame the whole model, with a glide on the slow tier.
     useLayoutEffect(() => {
 
-        function frame({ target }: ReturnType<typeof useCameraCommand.getState>, animate: boolean) {
+        function frame({ target, at }: ReturnType<typeof useCameraCommand.getState>, animate: boolean) {
 
             const controls = ref.current;
 
             if (!controls) return;
 
-            const sphere = prepared?.parts.find((part) => part.id === target)?.sphere;
+            const focused = prepared?.parts.find((part) => part.id === target);
+
+            // A spot on a part is seen from its own side and from close by.
+            if (at && prepared && focused) return void controls.setLookAt(...viewSpot(focused, at, prepared, controls.camera, limits.min), animate && !reduced);
+
+            const sphere = focused?.sphere;
 
             const look = (sphere?.center ?? prepared?.center ?? new Vector3()).clone().add(followed.current);
 
@@ -556,6 +564,8 @@ export default function Scene({ experimentId, grid, gizmo, inset }: { experiment
 
     const awake = useAwake();
 
+    const tested = useTestedPart();
+
     const parts = useRef<Group>(null);
 
     // Phones skip the contact shadow while parts move: it is drawn anew for every frame.
@@ -570,7 +580,7 @@ export default function Scene({ experimentId, grid, gizmo, inset }: { experiment
                 gl={renderer}
                 frameloop={awake ? 'always' : 'demand'}
                 camera={{ position: [4, 9, 10], fov: 36 }}
-                onPointerMissed={() => useAssembly.getState().select(null)}
+                onPointerMissed={() => clickBeside() || useAssembly.getState().select(null)}
                 fallback={<p>WebGL is unavailable. Enable hardware acceleration and reload.</p>}
             >
                 <Controls prepared={prepared} inset={inset} onCourse={Boolean(track)} />
@@ -581,10 +591,11 @@ export default function Scene({ experimentId, grid, gizmo, inset }: { experiment
                             {track ? <primitive object={track.group} /> : environment?.objects.length ? <TestEnvironment environment={environment} dark={dark} /> : null}
                         </Model>
                         <AgentPresence prepared={prepared} gizmo={gizmo} />
+                        {tested !== null && <StressMotion gizmo={gizmo} />}
                         {grounded && (
                             <ContactShadow
                                 model={parts}
-                                version={prepared.parts.map(({ geometry }) => geometry.uuid).join() + hidden.join()}
+                                version={prepared.parts.map(({ geometry }) => geometry.uuid).join() + hidden.join() + (tested ?? '')}
                                 moving={moving}
                                 height={floor ? 0.006 : -0.01}
                                 dark={dark}
@@ -619,6 +630,7 @@ export default function Scene({ experimentId, grid, gizmo, inset }: { experiment
                 </GizmoHelper>
             </Canvas>
             <AgentTags />
+            <StressTags />
         </>
     );
 }

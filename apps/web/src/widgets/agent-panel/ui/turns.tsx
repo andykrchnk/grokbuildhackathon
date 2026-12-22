@@ -38,6 +38,7 @@ const toolCopy: Record<string, { label: string; icon: IconName }> = {
     check_design: { label: 'Check the model', icon: 'search' },
     run_simulation: { label: 'Run the simulation', icon: 'play' },
     set_environment: { label: 'Build the test environment', icon: 'globe' },
+    stress_test: { label: 'Stress test a part', icon: 'search' },
     view_design: { label: 'Look at the model', icon: 'file' },
     show_parts: { label: 'Show parts', icon: 'dot' },
 };

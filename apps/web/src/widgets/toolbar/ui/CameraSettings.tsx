@@ -26,6 +26,7 @@ const shortcuts: { keys: readonly string[]; label: string }[] = [
     { keys: ['Ctrl'], label: 'With 1 3 7: opposite side' },
     { keys: ['F'], label: 'Focus selection' },
     { keys: ['Home'], label: 'Frame the model' },
+    { keys: ['X'], label: 'Stress test' },
 ];
 
 const percent = (value: number) => Math.round(value * 100) + '%';
@@ -42,7 +43,12 @@ export function CameraSettings() {
             <Tooltip content="Camera sensitivity" side="bottom">
                 <Popover.Trigger
                     render={
-                        <Button variant="ghost" size="icon" aria-label="Camera sensitivity" className="h-8 w-8 data-[popup-open]:bg-hover data-[popup-open]:text-foreground">
+                        <Button
+                            variant="ghost"
+                            size="icon"
+                            aria-label="Camera sensitivity"
+                            className="h-8 w-8 max-[380px]:w-7 data-[popup-open]:bg-hover data-[popup-open]:text-foreground"
+                        >
                             <SlidersHorizontal />
                         </Button>
                     }

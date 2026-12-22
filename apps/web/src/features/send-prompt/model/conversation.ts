@@ -178,6 +178,7 @@ const toolNotices: Record<string, string> = {
     show_parts: 'Showing parts…',
     apply_edits: 'Building the model…',
     measure_design: 'Measuring the model…',
+    stress_test: 'Testing how much a part can take…',
     cad_reference: 'Reading the CAD reference…',
     delegate: 'Bringing in specialists…',
     wait_for_team: 'Waiting for the team…',

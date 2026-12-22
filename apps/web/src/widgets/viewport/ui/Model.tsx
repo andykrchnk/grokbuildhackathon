@@ -1,12 +1,17 @@
 import { useEffect, useLayoutEffect, useMemo, useState, useRef, type ReactNode, type RefObject } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
-import { type Group, Quaternion } from 'three';
+import { type Group, Mesh, Quaternion } from 'three';
 
 import { currentPose, playback } from '@/entities/simulation';
 import { createSurfaces, describeLook, prepareModel, pruneShapes, useAssembly, useMaterialTrial, type ShapeCache } from '@/entities/assembly';
+import { useStress } from '@/entities/stress';
+import { useTheme } from '@/shared/components/theme';
 
-/** Outlines are for the eye only: a click goes to the part behind them. */
-const ignorePointer = () => undefined;
+import { ignorePointer, OVERLAY, unseen } from '../lib/stress/heat';
+import { pictureOf } from '../lib/stress/picture';
+import { clickPart, leavePart, pointAtPart, useTestedPart } from '../lib/stress/stage';
+
+import { ghostLook, StressPart, useStressLines } from './stress';
 
 /** Materials for the life of the canvas, so a new version of a design compiles no shader again. */
 function useSurfaces(simple: boolean) {
@@ -45,6 +50,15 @@ export function Model({ prepared, group, simple, children }: ModelProps) {
     const surfaces = useSurfaces(simple);
 
     useEffect(() => surfaces.sweep());
+
+    const tested = useTestedPart();
+
+    // Its own surface makes way for the coloured one as soon as there is an answer.
+    const colored = useStress(({ run }) => prepared.parts.some((part) => part.id === tested && pictureOf(run, part)));
+
+    const lines = useStressLines();
+
+    const { dark } = useTheme();
 
     const scenery = useRef<Group>(null);
 
@@ -100,25 +114,45 @@ export function Model({ prepared, group, simple, children }: ModelProps) {
 
                     const look = tried ? describeLook(tried, index) : part.look;
 
-                    const emphasis = selected === id ? 'selected' : 'none';
+                    // During a stress test the tested part already stands out, and blue belongs to the mark that is picked.
+                    const emphasis = selected === id && tested === null ? 'selected' : 'none';
+
+                    const isTested = tested === id;
+
+                    // During a stress test the other parts step back.
+                    const isGhost = tested !== null && !isTested;
+
+                    const isColored = isTested && colored;
+
+                    const layer = isGhost ? OVERLAY : 0;
 
                     return (
                         <mesh
                             key={id}
                             visible={!hidden.includes(id)}
-                            castShadow={look.opacity === 1}
-                            receiveShadow
+                            layers={layer}
+                            castShadow={look.opacity === 1 && !isGhost}
+                            receiveShadow={!isGhost}
                             geometry={geometry}
                             // A material on trial shows without the glow of the selection.
-                            material={surfaces.face(look, tried ? 'none' : emphasis)}
+                            material={isColored ? unseen : isGhost ? surfaces.face(ghostLook(look, dark), 'none') : surfaces.face(look, tried ? 'none' : emphasis)}
+                            raycast={isColored ? ignorePointer : Mesh.prototype.raycast}
                             onClick={(event) => {
 
-                                if (event.delta > 4) return;
+                                if (event.delta > 4 || clickPart(event, id)) return;
                                 event.stopPropagation();
                                 select(id);
                             }}
+                            onPointerMove={isTested ? pointAtPart : undefined}
+                            onPointerOut={isTested ? leavePart : undefined}
                         >
-                            <lineSegments geometry={edges} material={surfaces.edge(look, emphasis)} raycast={ignorePointer} />
+                            <lineSegments
+                                geometry={edges}
+                                layers={isColored ? OVERLAY : layer}
+                                material={isColored ? lines.rest : isGhost ? lines.ghost : surfaces.edge(look, emphasis)}
+                                raycast={ignorePointer}
+                            />
+                            {isTested && <StressPart part={part} outline={lines.rest} />}
                         </mesh>
                     );
                 })}

@@ -62,7 +62,8 @@ export function WorkspaceSwitcher() {
                         aria-hidden
                         className="absolute inset-px rounded-[inherit] bg-transparent shadow-[0_0_0_1px_transparent] transition-[box-shadow,background-color] [transition-duration:180ms,80ms] [transition-timing-function:cubic-bezier(0.23,1,0.32,1),ease] group-hover/switch:bg-hover group-hover/switch:shadow-[0_0_0_1px_var(--hover)] group-active/switch:bg-active group-active/switch:shadow-[0_0_0_0px_var(--active)] group-active/switch:[transition-duration:80ms,80ms] group-data-[popup-open]/switch:bg-active group-data-[popup-open]/switch:shadow-[0_0_0_1px_var(--active)]"
                     />
-                    <h1 className={cn('relative min-w-0 truncate', typeClass('body'))}>{label}</h1>
+                    {/* A phone has room for a letter or two of it, which is worse than none. */}
+                    <h1 className={cn('relative min-w-0 truncate max-[420px]:sr-only', typeClass('body'))}>{label}</h1>
                     <ChevronsUpDown className="relative size-3.5 shrink-0" aria-hidden />
                 </DropdownTrigger>
                 <DropdownContent align="start" sideOffset={8} checkedIndex={checked} className="max-h-[min(720px,var(--available-height))] min-w-64">

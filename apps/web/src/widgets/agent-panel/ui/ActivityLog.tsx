@@ -16,6 +16,7 @@ import {
     Search,
     Terminal,
     Users,
+    Weight,
     Wrench,
     type LucideIcon,
 } from 'lucide-react';
@@ -49,6 +50,7 @@ const toolIcons: Record<string, LucideIcon> = {
     set_environment: Globe,
     view_design: Eye,
     measure_design: Ruler,
+    stress_test: Weight,
     cad_reference: BookOpen,
     show_parts: ScanSearch,
     delegate: Users,

@@ -157,7 +157,8 @@ function usePartMeshes(prepared: Prepared) {
 
                 const id = object instanceof Mesh ? ids.get(object.geometry as BufferGeometry) : undefined;
 
-                if (id !== undefined) meshes.set(id, object as Mesh);
+                // The stress test draws on the same shape, inside the part, which comes first.
+                if (id !== undefined && !meshes.has(id)) meshes.set(id, object as Mesh);
             });
         };
 
