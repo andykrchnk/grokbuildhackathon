@@ -5,7 +5,8 @@
     "exports": "./src/index.ts",
     "scripts": {
         "lint": "eslint src",
-        "check-types": "tsc"
+        "check-types": "tsc",
+        "test": "node --experimental-strip-types --test src/*.test.ts"
     },
     "dependencies": {
         "@repo/types": "workspace:*",

@@ -180,6 +180,9 @@ export function inspectDesign(design: CompiledDesign) {
 
         if (gap > tolerance) warnings.push(label + 'anchors differ by ' + (gap * 1000).toFixed(2) + ' mm. Align them within 0.5 mm.');
 
+        if (joint.type !== 'fixed' && [frameA, frameB].some(({ rotation }) => Math.abs(rotation.w) < 0.999999))
+            warnings.push(label + 'a moving joint needs unrotated frames. Set both frame rotations to 0, 0, 0, 1 and turn the axis instead.');
+
         if (joint.type === 'revolute') {
 
             if (dot(rotate(a.transform, joint.axis), rotate(b.transform, joint.axis)) < 0.99999) warnings.push(label + 'align the hinge axes.');

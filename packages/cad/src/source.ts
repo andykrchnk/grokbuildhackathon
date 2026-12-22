@@ -25,7 +25,12 @@ function geometryMap(text: string, required: string[]): { keys: Set<string>; des
 
     const [diagnostic] = program.getSyntacticDiagnostics(file);
 
-    if (diagnostic) throw new DesignFormatError('design.ts: invalid TypeScript on line ' + (file.getLineAndCharacterOfPosition(diagnostic.start ?? 0).line + 1));
+    if (diagnostic) {
+
+        const line = file.getLineAndCharacterOfPosition(diagnostic.start ?? 0).line + 1;
+
+        throw new DesignFormatError('design.ts: invalid TypeScript on line ' + line + ': ' + ts.flattenDiagnosticMessageText(diagnostic.messageText, ' ').slice(0, 200));
+    }
 
     const functions = file.statements.filter(ts.isFunctionDeclaration).filter((fn) => fn.name?.text === 'design');
 
