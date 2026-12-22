@@ -151,6 +151,7 @@ function Tree({ groups }: { groups: Group[] }) {
                     ? groups[0].components.map((part, index) => <PartRow key={part.id} part={part} index={index} register={hover.registerItem} />)
                     : groups.map((group, i) => <Branch key={group.name} group={group} index={starts[i]} register={hover.registerItem} />)}
             </div>
+            <PartDetails />
         </>
     );
 }
