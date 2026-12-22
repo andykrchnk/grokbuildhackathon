@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
@@ -8,17 +9,31 @@ import {
     DesignFormatError,
     DesignPreviewZod,
     EnvironmentSpecZod,
+    HoldKindZod,
     IdentifierZod,
     JointZod,
+    StressTestZod,
     expandLinkage,
+    gradeFor,
+    gradeOf,
+    grades,
+    judgeStress,
+    meshMiddle,
+    placePoint,
+    roundSafety,
+    showSafety,
     type CompiledDesign,
     type DesignPreview,
     type DesignSource,
     type SimulationConfig,
     type SimulationFrame,
+    type StressReport,
+    type StressTest,
+    type StressVerdict,
+    type Vector3,
 } from '@repo/types';
 import type { HostTool, HostToolResult } from '@repo/agent';
-import { $$environment, $$experiment, $$harness, $$viewport, summarizeDesign, type DesignSandbox, type Workspace } from '@repo/harness';
+import { $$environment, $$experiment, $$harness, $$stressTest, $$viewport, summarizeDesign, type DesignSandbox, type Workspace } from '@repo/harness';
 
 // The engineering tools a design session lends its agents: change, build, simulate,
 // look at, measure and point at the draft in the shared scratch workspace. Nothing here
@@ -87,8 +102,54 @@ const EditInputZod = z.strictObject({
 
 type EditInput = z.infer<typeof EditInputZod>;
 
+const TripleZod = z.tuple([z.number(), z.number(), z.number()]);
+
+type Triple = z.infer<typeof TripleZod>;
+
+// Most holds and loads touch one face, so a single point without the outer list is understood too.
+const OnZod = z.union([z.array(TripleZod).min(1).max(12), TripleZod.transform((at) => [at])]);
+
+const placeLabel = z.string().trim().min(1).max(60).optional();
+
+const StressInputZod = z.strictObject({
+    part: IdentifierZod,
+    name: z.string().trim().min(1).max(80).optional(),
+    holds: z
+        .array(z.strictObject({ on: OnZod, kind: HoldKindZod.optional(), label: placeLabel }))
+        .min(1)
+        .max(12)
+        .optional(),
+    loads: z
+        .array(
+            z
+                .strictObject({
+                    on: OnZod,
+                    force: TripleZod.optional(),
+                    radius_mm: z.number().positive().max(1e4).optional(),
+                    torque: TripleZod.optional(),
+                    mpa: z.number().optional(),
+                    label: placeLabel,
+                })
+                .refine(({ force, torque, mpa }) => [force, torque, mpa].filter((value) => value !== undefined).length === 1, 'Give exactly one of force, torque or mpa')
+                .refine(({ force, radius_mm }) => force !== undefined || radius_mm === undefined, 'radius_mm belongs to a force'),
+        )
+        .max(12)
+        .optional(),
+    weight: z.boolean().optional(),
+    required_safety: z.number().min(1).max(100).optional(),
+    max_deflection_mm: z.number().positive().max(1e6).optional(),
+    material: z.string().trim().min(1).max(60).optional(),
+    allowance: z.number().min(0.05).max(1).optional(),
+});
+
+type StressInput = z.infer<typeof StressInputZod>;
+
 // The model sees the spec's bounds and defaults; the host still parses every call.
 const environmentInputSchema = { type: 'object' as const, properties: z.toJSONSchema(EnvironmentSpecZod, { io: 'input' }).properties ?? {}, additionalProperties: false };
+
+const vectorSchema = { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3 };
+
+const pointsSchema = { type: 'array', items: vectorSchema, minItems: 1, description: 'One [x, y, z] for each face.' };
 
 // Enough moments to catch a collision during a turn without measuring every frame.
 const MEASURED_POSES = 12;
@@ -217,6 +278,229 @@ function touched(before: CompiledDesign | undefined, after: CompiledDesign) {
     return [...changed.map((part) => part.id), ...old.keys()];
 }
 
+type PlacedPart = DesignPreview['parts'][number];
+
+const triple = ({ x, y, z }: Vector3): Triple => [x, y, z];
+
+/** Ways the faces of a part can look, by the names that the stress test gives them. */
+const sides: [string, Triple][] = [
+    ['left', [-1, 0, 0]],
+    ['right', [1, 0, 0]],
+    ['bottom', [0, -1, 0]],
+    ['top', [0, 1, 0]],
+    ['back', [0, 0, -1]],
+    ['front', [0, 0, 1]],
+];
+
+/**
+ * Between the assembled model, whose millimetres every other tool speaks, and the part's own frame,
+ * which a stress test is calculated and stored in.
+ */
+export function frameOf({ transform: { position, rotation } }: PlacedPart) {
+
+    const middle = { x: 0, y: 0, z: 0 },
+        start = { x: position.x * 1000, y: position.y * 1000, z: position.z * 1000 },
+        back = { x: -rotation.x, y: -rotation.y, z: -rotation.z, w: rotation.w };
+
+    const wayIn = ([x, y, z]: Triple) => placePoint({ position: middle, rotation: back }, { x, y, z });
+
+    const wayOut = (way: Vector3) => triple(placePoint({ position: middle, rotation }, way));
+
+    const pointIn = ([x, y, z]: Triple) => wayIn([x - start.x, y - start.y, z - start.z]);
+
+    const pointOut = (at: Vector3) => triple(placePoint({ position: start, rotation }, at)).map((value) => Math.round(value * 100) / 100 + 0);
+
+    /** Which side of the assembled model a side of the part is on. */
+    const sideOut = ([x, y, z]: Triple) => {
+
+        const way = wayOut({ x, y, z });
+
+        return sides.find(([, side]) => side.reduce((sum, value, axis) => sum + value * way[axis]!, 0) > 0.98)?.[0];
+    };
+
+    /** The stress test names points, sides and axes as the part sees them. */
+    const speak = (text: string) =>
+        text
+            .replace(/(?<= at \()(-?[\d.]+), (-?[\d.]+), (-?[\d.]+)(?=\))/g, (_, x, y, z) => pointOut({ x: Number(x), y: Number(y), z: Number(z) }).join(', '))
+            .replace(/(?<=^|× |\bits )(left|right|bottom|top|back|front)(?= face)/gi, (name: string) => {
+
+                const side = sideOut(sides.find(([known]) => known === name.toLowerCase())![1]) ?? 'slanted';
+
+                return name[0] === name[0]!.toUpperCase() ? side[0]!.toUpperCase() + side.slice(1) : side;
+            })
+            .replace(/\bits ([XYZ]) axis/g, (own, axis: string) => {
+
+                const side = sideOut(sides['XYZ'.indexOf(axis) * 2 + 1]![1]);
+
+                return side ? 'the ' + 'XYZ'[Math.floor(sides.findIndex(([known]) => known === side) / 2)] + ' axis' : own;
+            });
+
+    return { pointIn, wayIn, pointOut, wayOut, speak };
+}
+
+type Frame = ReturnType<typeof frameOf>;
+
+/** Three digits: more would promise an accuracy that an estimate does not have. */
+const rough = (value: number) => Number(value.toPrecision(3)) + 0;
+
+/** Rounded too, but never onto the limit it has to be told apart from: 1.99× is not 2×. */
+function against(value: number, limit: number, digits = 3) {
+
+    for (let more = digits; more < 8; more++) {
+
+        const rounded = Number(value.toPrecision(more));
+
+        if (rounded !== limit) return rounded;
+    }
+
+    return limit;
+}
+
+/** A direction without what a rotation or the calculation left behind in the other axes. */
+const clean = (way: Triple, noise = 1e-3 * Math.hypot(...way)) => way.map((value) => (Math.abs(value) <= noise ? 0 : rough(value)));
+
+/** What each hold carries. The calculation balances to about a thousandth, so anything smaller is no real force. */
+function showReactions({ figures, holds }: StressReport, { mesh }: PlacedPart, { wayOut }: Frame) {
+
+    const middle = meshMiddle(mesh);
+
+    const size = 2 * mesh.vertices.reduce((far, { x, y, z }) => Math.max(far, Math.hypot(x - middle.x, y - middle.y, z - middle.z)), 0);
+
+    return figures.reactions.map(({ hold, forceN, momentNm }) => {
+
+        const noise = 2e-3 * (Math.hypot(...triple(forceN)) + Math.hypot(...triple(momentNm)) / size);
+
+        return { hold: holds.find(({ id }) => id === hold)?.label ?? hold, forceN: clean(wayOut(forceN), noise), momentNm: clean(wayOut(momentNm), noise * size) };
+    });
+}
+
+/** The same part and name always give the same ID, so a repeated test takes the place of the last one. */
+const stressId = (part: string, name: string) =>
+    'agent-' +
+    createHash('sha256')
+        .update(part + '\n' + name.toLowerCase())
+        .digest('hex')
+        .slice(0, 24);
+
+/** A test is never more than an estimate, and a rough one never counts as a pass. */
+export function readStress(report: StressReport) {
+
+    const verdict = judgeStress(report, report.figures);
+
+    return { verdict, outcome: !verdict.passed ? 'Estimated fail' : verdict.rough ? 'Rough estimate' : 'Estimated pass' };
+}
+
+/** What the figures themselves say about a part that fails. */
+function nextStep({ requiredSafety, allowance = 1, figures }: StressReport, { rules, deflectionMm }: StressVerdict, weakest: string) {
+
+    const failed = new Map(rules.filter(({ passed }) => !passed).map((rule) => [rule.id, rule]));
+
+    const steps: string[] = [];
+
+    if (failed.has('strength'))
+        steps.push(
+            'The weakest spot is ' +
+                weakest +
+                '. It needs ' +
+                rough(requiredSafety / figures.safety) +
+                ' times the strength there: more thickness, a fillet or a rib' +
+                (figures.strength.brittle ? '.' : ', or a grade of at least ' + Math.ceil((figures.peakMPa * requiredSafety) / allowance) + ' MPa.'),
+        );
+
+    if (failed.has('buckling')) steps.push('It buckles too early, which a stronger grade of the same material does not change. Make it shorter or thicker, or support it.');
+
+    if (failed.has('deflection'))
+        steps.push(
+            'It bends ' +
+                rough(deflectionMm / failed.get('deflection')!.limit) +
+                ' times too far. A deeper section, a rib or a shorter span makes it stiffer; a stronger grade of the same material does not.',
+        );
+
+    return steps.join(' ') || undefined;
+}
+
+/** The setup in words of the assembled model, for an agent that did not write it itself. */
+function showSetup({ holds, loads, gravity }: StressTest, { pointOut, wayOut }: Frame) {
+
+    const on = (points: Vector3[]) => points.map(pointOut);
+
+    return {
+        holds: holds.map(({ label, kind, on: points }) => ({ label, kind, on: on(points) })),
+        loads: loads.map((load) => ({
+            label: load.label,
+            on: on(load.on),
+            ...('force' in load && { force: clean(wayOut(load.force)) }),
+            ...(load.kind === 'spot' && { radius_mm: load.radiusMm }),
+            ...(load.kind === 'torque' && { torque: clean(wayOut(load.torque)) }),
+            ...(load.kind === 'pressure' && { mpa: load.pressureMPa }),
+        })),
+        weight: gravity !== undefined,
+    };
+}
+
+/** The figures of a test that decide something, in the coordinates of the assembled model. */
+function describeStress(report: StressReport, part: PlacedPart, frame: Frame) {
+
+    const { figures } = report;
+
+    const { verdict, outcome } = readStress(report);
+
+    const { strength, applied } = figures;
+
+    const grade = report.grade ? gradeOf(report.grade) : gradeFor(part.material.name);
+
+    const weakest = frame.speak(figures.peakOn);
+
+    const peakAt = frame.pointOut(figures.peakAt);
+
+    // Buckling far away from these loads says nothing about the part.
+    const rules = verdict.rules.filter(({ id, passed, value, limit }) => id !== 'buckling' || !passed || value < limit * 3);
+
+    const times = (factor: number) => rough(factor) + ' times ' + (applied ? 'this load (' + rough(applied.value * factor) + ' ' + applied.unit + ')' : 'its own weight');
+
+    const summary = {
+        test: report.name,
+        part: part.id,
+        result: outcome,
+        safety: roundSafety(verdict.safety),
+        rules: rules.map(({ id, value, limit, unit, passed }) => ({
+            rule: id,
+            measured: unit === '×' ? showSafety(value) + unit : against(value, limit) + ' ' + unit,
+            needed: (unit === '×' ? 'at least ' : 'at most ') + limit + (unit === '×' ? '×' : ' ' + unit),
+            passed,
+        })),
+        peak: { mpa: rough(figures.peakMPa), on: weakest, atMm: peakAt, ...(strength.brittle && { by: figures.peakBy }) },
+        strength: {
+            grade: strength.name,
+            limitMPa: rough(strength.limitMPa),
+            ...(!report.grade && { assumedFrom: part.material.name }),
+            ...(grade?.note && { note: grade.note }),
+        },
+        deflection: { mm: rough(figures.deflectionMm), atMm: frame.pointOut(figures.deflectionAt) },
+        meetsEveryRuleUpTo: times(verdict.reach),
+        givesWayAt: times(verdict.limit),
+        reactions: showReactions(report, part, frame),
+        doubts: verdict.doubts.map(({ text }) => text),
+        next: nextStep(report, verdict, 'the ' + weakest[0]!.toLowerCase() + weakest.slice(1) + ', at (' + peakAt.join(', ') + ')'),
+    };
+
+    const failed = (rule: StressVerdict['rules'][number]['id']) => rules.some(({ id, passed }) => id === rule && !passed);
+
+    const { requiredSafety, maxDeflectionMm = 0 } = report;
+
+    const detail = [
+        part.name.slice(0, 80),
+        showSafety(verdict.safety) + '× safety' + (failed('strength') ? ', ' + requiredSafety + '× needed' : ''),
+        ...(failed('buckling') ? ['buckles at ' + showSafety(verdict.buckling!) + '×'] : []),
+        (figures.deflectionMm < 1e-3 ? '< 0.001' : against(figures.deflectionMm, maxDeflectionMm, 2)) +
+            ' mm' +
+            (failed('deflection') ? ', ' + maxDeflectionMm + ' mm allowed' : ''),
+        ...(outcome === 'Rough estimate' ? ['rough estimate'] : []),
+    ].join(' · ');
+
+    return { summary, detail };
+}
+
 export function createDesignTools(host: DesignToolHost): HostTool[] {
 
     const viewport = {
@@ -239,6 +523,64 @@ export function createDesignTools(host: DesignToolHost): HostTool[] {
         const { simulation } = await $$harness.probe({ ...host.target, runtime: null }, design, { seconds: duration });
 
         return simulation;
+    }
+
+    /** Puts a test together from what the agent gave, what it saved under this name before and what the app suggests. */
+    async function prepare(input: StressInput, part: PlacedPart, model: DesignPreview, frame: Frame) {
+
+        const isNew = Boolean(input.holds || input.loads);
+
+        const own = stressId(part.id, input.name ?? '');
+
+        const called = input.name?.trim().toLowerCase();
+
+        const namesakes =
+            isNew || !called ? [] : (await $$stressTest.list(host.target, { model })).filter((test) => test.partId === part.id && test.name.trim().toLowerCase() === called);
+
+        // Only a name repeats a saved test, also one of the user. Suggesting anew would replace a setup that somebody thought about.
+        const saved = namesakes.find(({ id }) => id === own) ?? namesakes.at(-1);
+
+        const suggested = saved || (input.holds && input.loads) ? undefined : await $$stressTest.suggest(host.target, part.id, { model });
+
+        const name = input.name ?? (isNew ? 'Custom load' : suggested!.name);
+
+        const loads =
+            input.loads?.map(({ on, force, radius_mm, torque, mpa, label }, i) => ({
+                id: 'load-' + (i + 1),
+                label,
+                on: on.map(frame.pointIn),
+                ...(force
+                    ? { force: frame.wayIn(force), ...(radius_mm ? { kind: 'spot', radiusMm: radius_mm } : { kind: 'force' }) }
+                    : torque
+                      ? { kind: 'torque', torque: frame.wayIn(torque) }
+                      : { kind: 'pressure', pressureMPa: mpa }),
+            })) ?? (saved ?? suggested)!.loads;
+
+        const holds = input.holds?.map(({ on, kind = 'fixed', label }, i) => ({ id: 'hold-' + (i + 1), label, on: on.map(frame.pointIn), kind })) ?? (saved ?? suggested)!.holds;
+
+        // Without gravity the suggestion still weighs the parts as on Earth, and its weight has to agree with that.
+        const pull = suggested?.gravity ?? frame.wayIn(triple((await $$experiment.get(host.target)).environment.gravity));
+
+        const isHeavy = (input.weight ?? (saved ? saved.gravity !== undefined : true)) && Math.hypot(...triple(pull)) > 1e-6;
+
+        // The user's own test runs again as it is. With anything changed about it, it becomes one of the agent's beside it.
+        const isRepeat = saved && [input.material, input.allowance, input.required_safety, input.max_deflection_mm, input.weight].every((change) => change === undefined);
+
+        const test = {
+            id: isRepeat ? saved.id : stressId(part.id, name),
+            name: isRepeat ? saved.name : name,
+            partId: part.id,
+            // A grade that follows from the material's name is left out, so a new material makes the test outdated.
+            grade: input.material ?? saved?.grade,
+            allowance: input.allowance ?? saved?.allowance,
+            requiredSafety: input.required_safety ?? saved?.requiredSafety ?? 2,
+            maxDeflectionMm: input.max_deflection_mm ?? saved?.maxDeflectionMm,
+            holds,
+            loads,
+            gravity: isRepeat ? saved.gravity : isHeavy ? pull : undefined,
+        };
+
+        return { test, origin: saved ? ('saved' as const) : suggested ? ('suggested' as const) : undefined };
     }
 
     // Every tool answers the model even when its files do not build, so it can repair them.
@@ -536,6 +878,115 @@ export function createDesignTools(host: DesignToolHost): HostTool[] {
                           ? farthest.part + ' moved up to ' + farthest.peakTravelMm + ' mm and turned ' + farthest.peakRotationDeg + '°'
                           : 'Nothing moves',
                 );
+            }),
+        },
+        {
+            name: 'stress_test',
+            description:
+                'Estimate how much one part can take: safety factor, weakest spot, bending and buckling under steady loads. With only part it tests a suggested everyday setup from the joints. For a real case give holds and loads. Points are mm in the assembled model at its start, as in check_design and measure_design, not design.ts coordinates when the part has a transform. A point stands for the whole face it lies on, so keep it off the edges; for a hole or shaft take a point on its wall. Leave out holds or loads to use the suggested ones. The result is saved for the user, and the same part and name replace the last one: with only part and name the saved setup runs again on the changed part.',
+            inputSchema: {
+                type: 'object',
+                properties: {
+                    part: { type: 'string', description: 'Part ID.' },
+                    name: { type: 'string', description: 'Short name of the load case in the user language, e.g. "Side push".' },
+                    holds: {
+                        type: 'array',
+                        items: {
+                            type: 'object',
+                            properties: {
+                                on: pointsSchema,
+                                kind: {
+                                    type: 'string',
+                                    enum: HoldKindZod.options,
+                                    description: 'fixed (default): bolted. slides: along the face or turning in the hole. rests: can lift off.',
+                                },
+                                label: { type: 'string', description: 'What holds it, e.g. "Bolted to the deck".' },
+                            },
+                            required: ['on'],
+                            additionalProperties: false,
+                        },
+                    },
+                    loads: {
+                        type: 'array',
+                        description: 'Each with one of force, torque or mpa. Empty for the own weight alone.',
+                        items: {
+                            type: 'object',
+                            properties: {
+                                on: pointsSchema,
+                                force: { ...vectorSchema, description: 'N along the world axes. 1 kg pulls [0,-9.81,0] on Earth.' },
+                                radius_mm: { type: 'number', description: 'Puts the force on a round spot at one point instead of the whole face.' },
+                                torque: { ...vectorSchema, description: 'N·m about the world axes.' },
+                                mpa: { type: 'number', description: 'Pressure into the face.' },
+                                label: { type: 'string', description: 'What pushes, without its size, e.g. "Hand from the side".' },
+                            },
+                            required: ['on'],
+                            additionalProperties: false,
+                        },
+                    },
+                    weight: { type: 'boolean', description: 'Add the own weight. Default true.' },
+                    required_safety: { type: 'number', minimum: 1, maximum: 100, description: 'Default 2.' },
+                    max_deflection_mm: { type: 'number' },
+                    material: { type: 'string', description: 'Strength grade, e.g. steel-s355 or petg. Default from the material name. An unknown one returns the list.' },
+                    allowance: { type: 'number', minimum: 0.05, maximum: 1, description: 'Share of the strength left, e.g. 0.6 beside a weld or 0.5 across print layers.' },
+                },
+                required: ['part'],
+                additionalProperties: false,
+            },
+            label: labelled(StressInputZod, ({ part, name }) => 'Stress testing ' + part + (name ? ', ' + oneLine(name) : ''), 'Stress testing a part'),
+            run: guarded(StressInputZod, async (input, signal) => {
+
+                const { preview } = await compile();
+
+                const part = preview.parts.find(({ id }) => id === input.part);
+
+                if (!part) return failure('Unknown part ' + input.part + '. The design has ' + preview.parts.map(({ id }) => id).join(', ') + '.');
+
+                const frame = frameOf(part);
+
+                const { test: draft, origin } = await prepare(input, part, preview, frame);
+
+                if (!(draft.grade ? gradeOf(draft.grade) : gradeFor(part.material.name))) {
+
+                    const problem = draft.grade ? 'Unknown material ' + oneLine(draft.grade) : '“' + part.material.name + '” does not say how strong the part is';
+
+                    // The list is for the agent. The user only needs to see what was wrong.
+                    return {
+                        ...failure(problem),
+                        text: problem + '. Pass one of these as material: ' + grades.map(({ id, limitMPa }) => id + ' (' + limitMPa + ' MPa)').join(', ') + '.',
+                    };
+                }
+
+                if (!draft.loads.length && !draft.gravity) return failure('Nothing pushes on the part, and without weight or gravity it carries nothing itself. Add a load.');
+
+                const test = StressTestZod.safeParse(draft);
+
+                if (!test.success)
+                    return failure(
+                        'The stress test does not fit: ' +
+                            test.error.issues
+                                .slice(0, 5)
+                                .map((issue) => issue.path.join('.') + ': ' + issue.message)
+                                .join('; '),
+                    );
+
+                let report: StressReport;
+
+                try {
+
+                    ({ report } = await $$stressTest.run(host.target, test.data, { model: preview, signal, author: 'agent' }));
+                } catch (error) {
+
+                    signal.throwIfAborted();
+
+                    // Its reasons name points and sides of the part, which the agent knows by their place in the model.
+                    return failure(
+                        error instanceof DesignFormatError ? frame.speak(error.message) : 'The stress test stopped: ' + (error instanceof Error ? error.message : 'unknown error'),
+                    );
+                }
+
+                const { summary, detail } = describeStress(report, part, frame);
+
+                return reply({ ...summary, ...(origin && { setup: { from: origin, ...showSetup(report, frame) } }) }, detail.slice(0, 240));
             }),
         },
         {

@@ -149,13 +149,42 @@ const add = (helper: string, ...names: [solid: string, maker: string][]) => [
 
 interface Actor {
     request: AgentRequest;
-    use: (tool: string, input?: object) => Promise<HostToolResult>;
+    /** Ends the demo when the step fails, unless it `mayFail`. */
+    use: (tool: string, input?: object, options?: { mayFail?: boolean }) => Promise<HostToolResult>;
     think: (text: string) => Promise<void>;
     say: (text: string) => void;
     /** Waits until something new arrives, or gives up. */
     listen: () => Promise<string>;
     /** Ends the turn; resolves with what woke the agent, or nothing when the run is over. */
     rest: (report: string) => Promise<string | undefined>;
+}
+
+/** Bolted to the deck by the bottom of its flange, a firm push with one hand against the pin at its top. */
+const mastTest = {
+    part: 'mast',
+    name: 'Push of a hand',
+    holds: [{ on: [[40, 53, 0]], label: 'Bolted to the deck' }],
+    loads: [{ on: [[40 + 4, 104, 0]], force: [0, 0, 50], label: 'Hand from the side' }],
+    required_safety: 2,
+};
+
+/** What the stress test of the mast measured, in a sentence. A mast that cannot be tested is no reason to lose the rover. */
+async function testMast({ use }: Pick<Actor, 'use'>) {
+
+    const result = await use('stress_test', mastTest, { mayFail: true });
+
+    if (result.isError) return 'The mast could not be stress tested.';
+
+    const { result: outcome, safety, deflection, doubts } = JSON.parse(result.text) as { result: string; safety: number; deflection: { mm: number }; doubts: string[] };
+
+    return (
+        'I pushed the mast sideways with 50 N in a stress test: it would take ' +
+        safety +
+        ' times that before it fails, and it bends by ' +
+        deflection.mm +
+        ' mm. That is an estimate for the mast alone' +
+        (outcome === 'Rough estimate' ? ', and a rough one: ' + doubts[0]![0]!.toLowerCase() + doubts[0]!.slice(1) : '.')
+    );
 }
 
 const scripts: Record<string, (actor: Actor) => Promise<void>> = {
@@ -304,8 +333,12 @@ async function lead({ request, use, think, say, listen, rest }: Actor) {
     await use('view_design', { views: ['iso', 'right', 'top'] });
     await use('run_simulation', { seconds: 4, part: 'chassis', axis: 'x' });
 
+    const strength = await testMast({ use });
+
     const reply =
-        'The rover is ready: chassis and deck by me, wheels with a tread by **Wheels**, a turning sensor head by **Mast**, checked by **Review**. It drives forward on all four wheels.\n\nThis was the local demo, a scripted run without an AI model. Set `ANTHROPIC_API_KEY` in `.env.local` to design with Claude.';
+        'The rover is ready: chassis and deck by me, wheels with a tread by **Wheels**, a turning sensor head by **Mast**, checked by **Review**. It drives forward on all four wheels. ' +
+        strength +
+        '\n\nThis was the local demo, a scripted run without an AI model. Set `ANTHROPIC_API_KEY` in `.env.local` to design with Claude.';
 
     let more = await rest(reply);
 
@@ -325,10 +358,16 @@ async function change({ use, think, rest }: Pick<Actor, 'use' | 'think' | 'rest'
     await use('view_design', { views: ['iso'] });
     await use('apply_edits', { summary: 'Recolor ' + target.id, parts: [{ ...target, material: { ...target.material, color } }] });
     await use('run_simulation', { seconds: 3 });
+
+    // Any design can get here, but only the mast of the demo rover fits the test.
+    const strength = ['mast', 'deck', 'head'].every((id) => parts.some((item) => item.id === id)) ? ' ' + (await testMast({ use })) : '';
+
     await rest(
         'I recolored `' +
             target.id +
-            '` and ran the simulation again. This is the local demo, a scripted run without an AI model, so it makes the same kind of change whatever you ask.',
+            '` and ran the simulation again.' +
+            strength +
+            ' This is the local demo, a scripted run without an AI model, so it makes the same kind of change whatever you ask.',
     );
 }
 
@@ -338,7 +377,11 @@ const answers = [
         {
             suggestions: [
                 { kind: 'improve', title: 'Add wheel suspension', prompt: 'Add a spring suspension to each of the four wheels with 8 mm of travel, keeping the axle positions.' },
-                { kind: 'test', title: 'Drive over bumps', prompt: 'Test the rover on a track with 10 mm bumps for 6 seconds and report how much the chassis tilts.' },
+                {
+                    kind: 'test',
+                    title: 'Stress test the mast',
+                    prompt: 'Stress test the mast with 5 kg pulling sideways at its top and tell me whether it has a safety factor of 2.',
+                },
                 { kind: 'extend', title: 'Add a front gripper', prompt: 'Add a two-finger gripper to the front of the chassis that can hold a 30 mm cube.' },
                 { kind: 'material', title: 'Make it lighter', prompt: 'Change the chassis and deck to carbon fibre and tell me how much mass that saves.' },
             ],
@@ -447,7 +490,7 @@ export function createDemoProvider({ pace = 1 }: { pace?: number } = {}): AgentP
 
             const actor: Actor = {
                 request,
-                async use(name, input = {}) {
+                async use(name, input = {}, { mayFail = false } = {}) {
 
                     signal.throwIfAborted();
 
@@ -465,7 +508,7 @@ export function createDemoProvider({ pace = 1 }: { pace?: number } = {}): AgentP
                     emit({ type: 'agent.tool.completed', callId, tool: name, success: !result.isError, detail: result.detail });
 
                     // A script that no longer fits the tools must not look like a finished design.
-                    if (result.isError) throw new Error('Demo step ' + name + ' failed: ' + result.text.slice(0, 300));
+                    if (result.isError && !mayFail) throw new Error('Demo step ' + name + ' failed: ' + result.text.slice(0, 300));
                     collect();
                     await pause(500);
 

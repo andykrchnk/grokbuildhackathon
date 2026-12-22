@@ -952,7 +952,17 @@ export function createSessions(
                 }
             }
 
-            if (experiment.tests?.unsupported.length) progress('Unverified requirements · ' + experiment.tests.unsupported.join(', '));
+            // The planner marks what a stress test of a single part can answer.
+            const isStrength = (text: string) => /^stress test:/i.test(text);
+
+            const unsupported = experiment.tests?.unsupported ?? [];
+
+            const strength = unsupported.filter(isStrength),
+                unverified = unsupported.filter((text) => !isStrength(text));
+
+            if (strength.length) progress('For a stress test · ' + strength.map((text) => text.replace(/^stress test:\s*/i, '')).join(', '));
+
+            if (unverified.length) progress('Unverified requirements · ' + unverified.join(', '));
 
             const context = { ...target, runtime: null };
 

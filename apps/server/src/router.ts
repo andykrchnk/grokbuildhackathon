@@ -1,7 +1,7 @@
 import { initTRPC, TRPCError } from '@trpc/server';
 import { z } from 'zod';
 
-import { StalePreviewError, $$harness, $$experiment, $$environment, $$artifact, type ExperimentStore } from '@repo/harness';
+import { StalePreviewError, $$harness, $$experiment, $$environment, $$artifact, $$stressTest, type ExperimentStore } from '@repo/harness';
 import {
     IdentifierZod,
     EnvironmentSpecZod,
@@ -21,6 +21,7 @@ import {
     type Suggestion,
     TalkInputZod,
     type TalkReply,
+    StressTestZod,
 } from '@repo/types';
 
 import { needsTerrain } from './terrain.ts';
@@ -168,6 +169,36 @@ export const appRouter = t.router({
             ctx.snapshots?.saveSoon(input.experimentId, workspace);
 
             return environment;
+        }),
+    },
+    /** How much single parts can take. Tests stand beside the design and never change it, so they also run while the agent works. */
+    stress: {
+        list: stored.query(({ ctx, input }) => $$stressTest.list({ ...ctx.store, ...input })),
+        suggest: stored
+            .input(experiment.extend({ partId: IdentifierZod }))
+            .query(({ ctx, input: { partId, ...target } }) => $$stressTest.suggest({ ...ctx.store, ...target }, partId)),
+        /** Calculates a test and keeps it, in place of the one with the same ID. */
+        run: stored.input(experiment.extend({ test: StressTestZod })).mutation(async ({ ctx, input: { test, ...target }, signal }) => {
+
+            const workspace = { ...ctx.store, ...target };
+
+            const result = await $$stressTest.run(workspace, test, { signal });
+
+            ctx.snapshots?.saveSoon(target.experimentId, workspace);
+
+            return result;
+        }),
+        open: stored
+            .input(experiment.extend({ id: IdentifierZod }))
+            .query(({ ctx, input: { id, ...target }, signal }) => $$stressTest.open({ ...ctx.store, ...target }, id, { signal })),
+        remove: stored.input(experiment.extend({ id: IdentifierZod })).mutation(async ({ ctx, input }) => {
+
+            const workspace = { ...ctx.store, experimentId: input.experimentId };
+
+            await $$stressTest.remove(workspace, input.id);
+            ctx.snapshots?.saveSoon(input.experimentId, workspace);
+
+            return { id: input.id };
         }),
     },
     agent: {

@@ -9,6 +9,7 @@ import { $$agent, AgentError, type AgentProvider, type AskInput } from '@repo/ag
 import {
     $$experiment,
     $$harness,
+    $$stressTest,
     completeInstructions,
     enhanceContextInstructions,
     enhanceInstructions,
@@ -24,6 +25,7 @@ import {
     gravityPresets,
     LEAD,
     NotImplementedError,
+    showSafety,
     SuggestionZod,
     TalkReplyZod,
     type DesignPreview,
@@ -33,12 +35,14 @@ import {
     type Experiment,
     type Iteration,
     type SpokenTurn,
+    type StressReport,
     type Suggestion,
     type TalkInput,
     type TalkReply,
 } from '@repo/types';
 
 import { isFinished, spokenTurns } from './chat-run.ts';
+import { frameOf, readStress } from './design-tools.ts';
 import { $$designs, requireDb } from './designs.ts';
 import { locate } from './locate.ts';
 import { $$messages, type MessageDocument } from './messages.ts';
@@ -127,12 +131,12 @@ const list = (values: number[]) => values.map(number).join(' × ');
 
 /** One part of the description, from its full text down to the shortest that still helps. */
 interface Section {
-    name: 'brief' | 'model' | 'parts' | 'joints' | 'environment' | 'tests' | 'problems' | 'run' | 'conversation';
+    name: 'brief' | 'model' | 'parts' | 'joints' | 'environment' | 'tests' | 'stress' | 'problems' | 'run' | 'conversation';
     levels: string[];
 }
 
 // Sections that shrink one level at a time while the description is too long, least important first.
-const SHRINK: Section['name'][] = ['parts', 'conversation', 'joints', 'parts', 'conversation', 'tests', 'brief'];
+const SHRINK: Section['name'][] = ['parts', 'conversation', 'joints', 'parts', 'conversation', 'stress', 'tests', 'brief'];
 
 function fit(sections: Section[]) {
 
@@ -300,11 +304,60 @@ function describeTests({ experiment, iterations, preview }: { experiment: Experi
 
     const failed = lines.filter((entry) => entry.failed);
 
-    const unsupported = tests?.unsupported.length ? '\nCannot be measured here: ' + tests.unsupported.map((text) => clip(text, 100)).join('; ') : '';
+    const show = (title: string, texts: string[] = []) => (texts.length ? '\n' + title + ': ' + texts.map((text) => clip(text, 100)).join('; ') : '');
+
+    // The planner marks what only the stress test of a part can answer.
+    const isStrength = (text: string) => /^stress test:/i.test(text);
+
+    const unsupported =
+        show(
+            'Not simulated, needs a stress test of the part',
+            tests?.unsupported.filter(isStrength).map((text) => text.replace(/^stress test:\s*/i, '')),
+        ) +
+        show(
+            'Cannot be measured here',
+            tests?.unsupported.filter((text) => !isStrength(text)),
+        );
 
     return [
         [heading, ...lines.map((entry) => entry.text)].join('\n') + unsupported,
         [`${heading}: ${lines.length} checks, ${failed.length} failed`, ...failed.slice(0, 6).map((entry) => entry.text)].join('\n'),
+    ];
+}
+
+const MAX_STRESS_TESTS = 8;
+
+/** The newest stress tests of single parts. */
+function describeStress(reports: StressReport[], { parts }: DesignPreview): string[] {
+
+    const tests = reports.map((report) => {
+
+        const { name, partId, requiredSafety, maxDeflectionMm, stale, figures } = report;
+
+        const { verdict, outcome } = readStress(report);
+
+        const part = parts.find(({ id }) => id === partId);
+
+        const weakest = part ? frameOf(part).speak(figures.peakOn) : figures.peakOn;
+
+        const text =
+            `- ${clip(part?.name ?? partId, 40)}, ${clip(name, 60)}: ${showSafety(verdict.safety)}× safety, ${number(requiredSafety)}× needed` +
+            (verdict.rules.some(({ id, passed }) => id === 'buckling' && !passed) ? `, buckles at ${showSafety(verdict.buckling!)}×` : '') +
+            `, bends ${number(figures.deflectionMm)} mm` +
+            (maxDeflectionMm ? ` of ${number(maxDeflectionMm)} mm allowed` : '') +
+            `, weakest at ${clip(weakest, 80)}: ${outcome}` +
+            (stale ? '. OUTDATED, the part has changed since' : '');
+
+        return { failed: !verdict.passed && !stale, text };
+    });
+
+    const heading = 'Stress tests (estimates for single parts under a steady load';
+
+    const failed = tests.filter((test) => test.failed);
+
+    return [
+        [heading + ', newest last)', ...tests.slice(-MAX_STRESS_TESTS).map(({ text }) => text)].join('\n'),
+        [`${heading}): ${tests.length}, ${failed.length} failed`, ...failed.slice(-3).map(({ text }) => text)].join('\n'),
     ];
 }
 
@@ -335,6 +388,8 @@ async function readModel(target: Workspace): Promise<Section[]> {
         $$experiment.getIterations(target).catch((): Iteration[] => []),
         $$experiment.preview(target).catch(() => undefined),
     ]);
+
+    const stress = preview ? await $$stressTest.list(target, { model: preview }).catch((): StressReport[] => []) : [];
 
     const summary = preview && summarizeDesign(preview);
 
@@ -375,6 +430,7 @@ async function readModel(target: Workspace): Promise<Section[]> {
                   { name: 'environment' as const, levels: [describeEnvironment(experiment.environment)] },
               ]
             : []),
+        ...(preview && stress.length ? [{ name: 'stress' as const, levels: describeStress(stress, preview) }] : []),
     ];
 }
 
@@ -661,7 +717,7 @@ function createCache<T>(limit: number) {
 function fileTimes({ root, experimentId }: Workspace) {
 
     return Promise.all(
-        ['preview.json', 'environment.json', 'tests.json', 'iterations'].map((name) =>
+        ['preview.json', 'environment.json', 'tests.json', 'iterations', 'stress.json'].map((name) =>
             stat(join(root, experimentId, name)).then(
                 ({ mtimeMs }) => mtimeMs,
                 () => 0,
@@ -813,10 +869,10 @@ export function createAssistant(provider: AgentProvider, timeouts = TIMEOUTS) {
 
             if (stored.length) {
 
-                // Storing suggestions moved updatedAt; a later material or environment change makes them old.
-                const [preview, environment] = design.experimentId ? await fileTimes(await locate(ctx, design.experimentId)) : [0, 0];
+                // Storing suggestions moved updatedAt; a later material or environment change or stress test makes them old.
+                const [preview = 0, environment = 0, , , stress = 0] = design.experimentId ? await fileTimes(await locate(ctx, design.experimentId)) : [];
 
-                if (Math.max(preview, environment) <= reply.updatedAt.getTime()) return { suggestions: stored };
+                if (Math.max(preview, environment, stress) <= reply.updatedAt.getTime()) return { suggestions: stored };
             }
 
             let pending = suggesting.get(reply.id);

@@ -4,8 +4,8 @@ import { join } from 'node:path';
 
 import { expect, test } from 'bun:test';
 
-import { $$experiment, $$harness } from '@repo/harness';
-import { recordActivity, recordTeam, type ActivityEntry, type AgentEvent, type ExperimentEvent, type TeamMember } from '@repo/types';
+import { $$experiment, $$harness, $$stressTest } from '@repo/harness';
+import { recordActivity, recordTeam, roundSafety, showSafety, type ActivityEntry, type AgentEvent, type ExperimentEvent, type TeamMember } from '@repo/types';
 
 import { createDemoProvider } from './demo-provider.ts';
 import { createSessions } from './sessions.ts';
@@ -68,6 +68,20 @@ test.skipIf(process.env.CAD_INTEGRATION !== '1')(
             const drive = log.findLast((entry) => entry.tool === 'run_simulation');
 
             expect(drive?.detail).toMatch(/moved up to \d{3,}(\.\d)? mm/);
+
+            const [test, ...others] = await $$stressTest.list(target);
+
+            // Tested on the draft, and still true for the design that was saved in the end.
+            expect(others).toEqual([]);
+            expect(test).toMatchObject({ partId: 'mast', author: 'agent', stale: false });
+            expect(log.findLast((entry) => entry.tool === 'stress_test')).toMatchObject({
+                status: 'complete',
+                detail: 'Mast · ' + showSafety(test!.figures.safety) + '× safety · 0.039 mm',
+            });
+
+            const said = events.map((event) => (event.type === 'agent.message' ? event.message : '')).join('');
+
+            expect(said).toContain('it would take ' + roundSafety(test!.figures.safety) + ' times that');
         } finally {
 
             await rm(root, { recursive: true, force: true });

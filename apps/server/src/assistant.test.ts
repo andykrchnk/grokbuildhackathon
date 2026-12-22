@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 
 import type { AgentProvider, AskInput } from '@repo/agent';
-import { $$experiment, $$environment } from '@repo/harness';
+import { $$experiment, $$environment, $$stressTest } from '@repo/harness';
 import { presetMaterial, UNNAMED_DESIGN, type DesignPreview, type MeshData } from '@repo/types';
 
 import { continueDraft, createAssistant, nameFromPrompt, PROTOTYPE_MAX } from './assistant.ts';
@@ -242,6 +242,67 @@ describe('prototype description', () => {
 
         await talk('Pridaj hák', 'Pridaný');
         expect(await assistant.describePrototype({ ctx, designId })).toContain('User: Pridaj hák');
+    });
+});
+
+describe('stress tests', () => {
+
+    test('are described once there are some, and make older suggestions out of date', async () => {
+
+        const { ctx, caller, assistant, asked, designId, experimentId, target, talk, build } = await setup(async () => answer);
+
+        await build();
+        await talk('Navrhni žeriav', 'Hotovo');
+
+        expect(await assistant.describePrototype({ ctx, designId })).not.toMatch(/stress/i);
+        await caller.agent.suggest({ designId });
+        expect(asked).toHaveLength(1);
+
+        // The arm is a block of 80 × 40 × 20 mm: 1000 N at its end give 15 MPa at the other.
+        const strength = { partId: 'part-1', holds: [{ id: 'wall', on: [{ x: -40, y: 0, z: 0 }], kind: 'fixed' as const }] };
+
+        const hang = { id: 'load', kind: 'force' as const, on: [{ x: 40, y: 0, z: 0 }], force: { x: 0, y: -1000, z: 0 } };
+
+        await Bun.sleep(5);
+        await $$stressTest.run(target, { ...strength, id: 'hook', name: 'Hák 100 kg', requiredSafety: 50, loads: [hang] });
+
+        const text = await assistant.describePrototype({ ctx, designId });
+
+        expect(text).toContain('Stress tests (estimates for single parts');
+        expect(text).toMatch(/- Rameno, Hák 100 kg: 1\d(\.\d)?× safety, 50× needed, bends 0\.0\d+ mm, weakest at .*: Estimated fail(\n|$)/);
+
+        await caller.agent.suggest({ designId });
+        expect(asked).toHaveLength(2);
+        expect(asked[1].message).toContain('Hák 100 kg');
+
+        // A new shape of the arm makes the number old, and that is said.
+        const model = previewOf(['Základňa', 'Rameno', 'Hák']);
+
+        model.parts[1].mesh = blockMesh(0.08, 0.02, 0.02);
+        await Bun.sleep(5);
+        await writeFile(join(root, experimentId, 'preview.json'), JSON.stringify(model));
+        expect(await assistant.describePrototype({ ctx, designId })).toContain('Estimated fail. OUTDATED');
+    });
+
+    test('that the brief asks for are kept apart from what cannot be measured', async () => {
+
+        const { ctx, db, assistant, designId, experimentId, target } = await setup();
+
+        await $$designs.reserveExperiment({ db, designId, experimentId });
+        await $$experiment.create(target, { task: { requirements: 'Hold 5 kg' }, environment: $$environment.build({}), objectives: [] });
+        await $$experiment.freeze(target, {
+            seconds: 5,
+            part: 'part-1',
+            axis: 'z',
+            driver: null,
+            checks: [],
+            unsupported: ['Stress test: arm holds 5 kg with safety factor 2', 'Runs silently'],
+        });
+
+        const text = await assistant.describePrototype({ ctx, designId });
+
+        expect(text).toContain('needs a stress test of the part: arm holds 5 kg with safety factor 2');
+        expect(text).toContain('Cannot be measured here: Runs silently');
     });
 });
 
