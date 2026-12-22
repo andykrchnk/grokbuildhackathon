@@ -698,3 +698,4 @@ function push(world: PhysicsWorld) {
 export const $$world = { initialize, create: createWorld, step, simulate, stream, result, reset, dispose } as const;
 export const $$body = { create: addBody, getTransform, getVelocity, applyForce, clearForce } as const;
 export const $$joint = { configureMotor, releaseMotor } as const;
+export { $$stress, type StressAnswer, type StressProblem } from './stress/index.ts';

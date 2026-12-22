@@ -21,3 +21,4 @@ export {
     nameInstructions,
 } from './instructions.ts';
 export * from './writing.ts';
+export * from './stress.ts';

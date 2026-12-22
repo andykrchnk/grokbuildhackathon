@@ -15,11 +15,13 @@ What a step can use
 - Materials: ${materialPresets.map((material) => material.name).join(', ')}, or another with a known density and friction.
 - Test environment: ground, ramps, stairs, bumps, walls, obstacles, and Earth, Moon, Mars or zero gravity.
 - Physics simulation that measures motion, distance, speed, tilt, drift, motor torque, sweep, contacts and size.
-TendonAI has no electronics, software, stress, FEM, thermal or fluid analysis and no rendering, so never propose those.
+- Stress test of one part under a steady load: safety factor, weakest spot, bending and buckling, as an estimate.
+TendonAI has no electronics, software, fatigue, impact, thermal or fluid analysis and no rendering, so never propose those.
 
 How to choose
 - Judge the object as a whole: what it is for and what limits it most now. The last message is only one clue.
-- When a test failed, the last run failed or the inspection found a problem, the first step fixes that.
+- When a test or a stress test failed, the last run failed or the inspection found a problem, the first step fixes that.
+- When a part clearly carries a load and no stress test of it is listed, or only an outdated one, one step can be to stress test it. Name the part, a load in kg or N that fits the object, where it acts and a safety factor.
 - Make the others different in kind: make it work better, extend it with something useful it lacks, test it in a realistic situation, or change a material, the weight or how easily it can be made.
 - Leave out anything the prototype already has, that was already done, or that the user turned down.
 - Be concrete: name real parts and give numbers that fit the listed sizes. Never invent a measured result.

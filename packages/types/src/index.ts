@@ -13,3 +13,5 @@ export * from './design-record.ts';
 export * from './talk.ts';
 export * from './benchmark.ts';
 export * from './program.ts';
+export * from './strength.ts';
+export * from './stress.ts';

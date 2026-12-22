@@ -5,11 +5,13 @@ import {
     conversationInstructions,
     designInstructions,
     noToolInstructions,
+    planningInstructions,
     sketchInstructions,
     specialistInstructions,
     teamInstructions,
     toolInstructions,
 } from './instructions.ts';
+import { suggestInstructions } from './writing.ts';
 
 test('conversation rules keep greetings and questions free of tool use', () => {
 
@@ -48,4 +50,25 @@ test('a team the user asked for overrides the rule to build small changes alone'
     assert.match(toolInstructions, /build small designs and changes yourself/);
     assert.match(teamInstructions, /This replaces every rule about building small designs and changes yourself/);
     assert.match(teamInstructions, /questions .*still need no team/);
+});
+
+test('the lead and its specialists know when to stress test and that it is only an estimate', () => {
+
+    for (const rules of [toolInstructions, specialistInstructions]) {
+
+        assert.match(rules, /stress_test .*whenever the user names a load, a weight or a safety factor, and again after you change such a part/);
+        assert.match(rules, /leaves out screws, glue, welds, impact and how a print is filled/);
+        assert.match(rules, /never claim certified strength/);
+    }
+
+    // Providers without tools cannot run it, so they must not promise it.
+    assert.doesNotMatch(noToolInstructions + designInstructions, /stress/i);
+});
+
+test('strength is left to the stress test instead of being called impossible', () => {
+
+    assert.match(planningInstructions, /safety factor .*the stress test of single parts checks them/);
+    assert.match(planningInstructions, /List other unsupported functional requirements in unsupported too\. Do not substitute proxies\./);
+    assert.match(suggestInstructions, /Stress test of one part/);
+    assert.doesNotMatch(suggestInstructions, /has no [^.]*\b(stress|FEM)\b/);
 });
