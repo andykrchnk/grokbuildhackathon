@@ -131,6 +131,7 @@ experiments/<experiment-id>/
   workspace/
     design.ts
     assembly.json
+  versions/<time>-<revision>.json.gz  # designs saved without a check
   iterations/<iteration-id>/
     iteration.json
     source/
@@ -143,6 +144,8 @@ experiments/<experiment-id>/
 ```
 
 Initialization creates an empty design.ts and the JSON value `null` for the unbuilt assembly. A conversation without edits can leave this draft untouched. Only the trusted host chooses the root and reads frozen criteria. The trusted harness calls `$$experiment.saveIteration` with the design text, parsed assembly and validated outputs. It stages the files outside history, then publishes them by directory rename. Never edit a published snapshot. History reads `iteration.json` (id, experimentId, createdAt) and `evaluation.json`. Store the compiled design in `assembly.json`.
+
+A run without measurable checks saves no iteration. Whenever the saved design is replaced, the harness therefore keeps the one before it and the new one in `versions`, unless an iteration holds them. Each file has the source pair and the model. The newest 30 stay. `$$experiment.getVersions` lists them, and `preview`, `readSource`, the export and `experiment.simulate` accept a version's ID. A version was never tested, so it is not in `getIterations` and agents do not see it as a result.
 
 Servers can share the database, but each keeps its own experiment files. When a design's experiment directory is missing on the server that receives a message, chat recreates an empty experiment under the same ID from the first stored message and asks the agent to rebuild the model from the conversation. The link in the database never changes, and an existing directory is never replaced.
 

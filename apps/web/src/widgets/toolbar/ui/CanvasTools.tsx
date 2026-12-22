@@ -2,7 +2,7 @@ import { Download, Focus, Grid2X2, ListTree, Rotate3d } from 'lucide-react';
 import { motion } from 'motion/react';
 import { useState } from 'react';
 
-import { useAssembly } from '@/entities/assembly';
+import { savedId, useAssembly } from '@/entities/assembly';
 import { focusCamera } from '@/features/control-camera';
 import { exportFormats, useExportModel } from '@/features/export-model';
 import { useConversation } from '@/features/send-prompt';
@@ -84,8 +84,8 @@ function ExportModel() {
     // Live sketches are approximate; only a built model has files to export.
     const built = useAssembly((state) => !!state.model && !('sketch' in state.model));
 
-    // An earlier iteration in the viewport is the one to download, not the design as it is now.
-    const iterationId = useAssembly(({ model, latest }) => (model && !('sketch' in model) && model.iterationId !== latest?.iterationId ? model.iterationId : undefined));
+    // An earlier design in the viewport is the one to download, not the design as it is now.
+    const iterationId = useAssembly(({ model, latest }) => (savedId(model) === savedId(latest) ? undefined : savedId(model)));
 
     const { exportModel, pending, error } = useExportModel();
 

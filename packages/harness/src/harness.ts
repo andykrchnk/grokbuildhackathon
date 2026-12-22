@@ -290,9 +290,18 @@ async function probe(context: HarnessContext, design: CompiledDesign, input: Pro
 
 async function savedDesign(context: Workspace, revision: string): Promise<CompiledDesign> {
 
-    const preview = await $$experiment.preview(context);
+    const current = await $$experiment.preview(context);
 
-    if (preview.revision !== revision || !preview.joints) throw new StalePreviewError('Design changed. Reload the model.');
+    const preview =
+        current.revision === revision
+            ? current
+            : await $$experiment.preview(context, revision).catch((error: NodeJS.ErrnoException) => {
+
+                  if (error.code === 'ENOENT') return undefined;
+                  throw error;
+              });
+
+    if (preview?.revision !== revision || !preview.joints) throw new StalePreviewError('Design changed. Reload the model.');
 
     return { assembly: preview.assembly, joints: preview.joints, parts: preview.parts.map((part) => ({ ...part, colliders: [{ type: 'mesh', mesh: part.mesh }] })) };
 }
@@ -720,7 +729,7 @@ function exportName(name: string, format: ExportFormat) {
 
 /**
  * STL is the saved preview the viewport shows; STEP rebuilds the saved source in the CAD sandbox.
- * With an `iterationId` both come from that iteration instead of the current design.
+ * With an `iterationId` both come from that iteration or version instead of the current design.
  */
 async function exportDesign(
     { iterationId, ...context }: HarnessContext & { iterationId?: string },

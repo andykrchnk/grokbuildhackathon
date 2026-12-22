@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile, symlink } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -37,6 +37,11 @@ for (const backend of testBackends().filter((item) => item.name === 'mongodb')) 
 
             await writeFile(join(root, source), '// design');
             await writeFile(join(root, 'rover/workspace/.env'), 'private');
+
+            const version = 'rover/versions/1797927631236-3e9988fc-2a13-419a-988e-b40687ef7766.json.gz';
+
+            await mkdir(join(root, 'rover/versions'));
+            await writeFile(join(root, version), 'kept');
             await first.save(experimentId);
 
             const local = await first.open(experimentId);
@@ -45,6 +50,7 @@ for (const backend of testBackends().filter((item) => item.name === 'mongodb')) 
 
             expect(await second.list()).toEqual([experiment]);
             expect(await readFile(join(remote.root, source), 'utf8')).toBe('// design');
+            expect(await readFile(join(remote.root, version), 'utf8')).toBe('kept');
             expect(await Bun.file(join(remote.root, 'rover/workspace/.env')).exists()).toBe(false);
             await writeFile(join(remote.root, source), '// edited');
             await second.save(experimentId, remote);

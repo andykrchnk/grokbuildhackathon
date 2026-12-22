@@ -17,7 +17,7 @@ const decompress = promisify(gunzip);
 const limit = 256 * 1024 * 1024;
 
 const allowed =
-    /^(?:(?:task|environment|objectives|tests|terrain|preview)\.json|workspace\/(?:design\.ts|assembly\.json)|reviews\/[a-f0-9-]+\.png|iterations\/[A-Za-z0-9][A-Za-z0-9_-]{0,127}\/(?:(?:assembly|iteration|simulation|evaluation)\.json|source\/(?:design\.ts|assembly\.json)))$/;
+    /^(?:(?:task|environment|objectives|tests|terrain|preview)\.json|workspace\/(?:design\.ts|assembly\.json)|reviews\/[a-f0-9-]+\.png|versions\/\d{13}-[a-f0-9-]{36}\.json\.gz|iterations\/[A-Za-z0-9][A-Za-z0-9_-]{0,127}\/(?:(?:assembly|iteration|simulation|evaluation)\.json|source\/(?:design\.ts|assembly\.json)))$/;
 
 const archive = z.object({ id: IdentifierZod, files: z.array(z.tuple([z.string().regex(allowed), z.string()])) });
 
@@ -77,7 +77,7 @@ async function pack(root: string, id: string) {
 
             const name = join(relative, entry.name);
 
-            if (entry.isDirectory() && /^(?:workspace|reviews|iterations(?:\/[A-Za-z0-9][A-Za-z0-9_-]{0,127}(?:\/source)?)?)$/.test(name)) {
+            if (entry.isDirectory() && /^(?:workspace|reviews|versions|iterations(?:\/[A-Za-z0-9][A-Za-z0-9_-]{0,127}(?:\/source)?)?)$/.test(name)) {
 
                 await collect(name);
             } else if (allowed.test(name)) {

@@ -3,10 +3,13 @@ import { tmpdir } from 'node:os';
 import { constants } from 'node:fs';
 import { open, mkdir, mkdtemp, link, rename, rm, readFile, writeFile, readdir, lstat } from 'node:fs/promises';
 import { join, isAbsolute } from 'node:path';
+import { promisify } from 'node:util';
+import { gzip, gunzip } from 'node:zlib';
 
 import {
     DesignFormatError,
     DesignDraftZod,
+    type DesignDraft,
     TestPlanZod,
     SketchPartZod,
     type SketchPart,
@@ -31,6 +34,7 @@ import {
     type Experiment,
     type ExperimentEvent,
     type Iteration,
+    type Version,
 } from '@repo/types';
 import { $$cad } from '@repo/cad';
 
@@ -47,6 +51,19 @@ const KEEPING = '.keep-';
 
 // A course the experiment is judged on, with the targets that belong to it. Frozen once, it replaces the brief's own.
 const TERRAIN = 'terrain.json';
+
+// Saved designs no check was run on. The tested ones are in `iterations`, with what was measured.
+const VERSIONS = 'versions';
+
+// When it was saved, in milliseconds, and its revision.
+const versionFile = /^(\d{13})-([0-9a-f-]{36})\.json\.gz$/;
+
+// The whole experiment is stored as one file, so its history must stay bounded.
+const MAX_VERSIONS = 30;
+
+const compress = promisify(gzip);
+
+const decompress = promisify(gunzip);
 
 // Where removed experiments wait in the store. The dot keeps it from being an experiment ID.
 const TRASH = '.trash';
@@ -337,6 +354,89 @@ async function getIterations(workspace: Workspace): Promise<Iteration[]> {
     return results.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
 }
 
+/** The names of the kept versions, oldest first. */
+async function versionNames(workspace: Workspace) {
+
+    const names = await readdir(join(directory(workspace), VERSIONS)).catch((error: NodeJS.ErrnoException) => {
+
+        if (error.code === 'ENOENT') return [];
+        throw error;
+    });
+
+    return names.filter((name) => versionFile.test(name)).sort();
+}
+
+/** Saved designs that no check was run on, oldest first. `preview` and `readSource` open them by ID. */
+async function getVersions(workspace: Workspace): Promise<Version[]> {
+
+    return (await versionNames(workspace)).map((name) => {
+
+        const [, time, id] = versionFile.exec(name) ?? [];
+
+        return { id, createdAt: new Date(Number(time)).toISOString() };
+    });
+}
+
+async function readVersion(workspace: Workspace, id: string): Promise<DesignDraft | undefined> {
+
+    const name = (await versionNames(workspace)).find((candidate) => versionFile.exec(candidate)?.[2] === id);
+
+    if (!name) return undefined;
+
+    return DesignDraftZod.parse(JSON.parse((await decompress(await readFile(join(directory(workspace), VERSIONS, name)))).toString()));
+}
+
+/** Keeps the saved design in the history, unless it is there already or an iteration holds it. */
+async function keepVersion(workspace: Workspace) {
+
+    const dir = directory(workspace);
+
+    const model = await preview(workspace).catch((error: NodeJS.ErrnoException) => {
+
+        if (error.code === 'ENOENT') return undefined;
+        throw error;
+    });
+
+    if (!model?.revision || model.iterationId) return;
+
+    const names = await versionNames(workspace);
+
+    if (names.some((name) => versionFile.exec(name)?.[2] === model.revision)) return;
+
+    const version: DesignDraft = { source: await readSource(workspace), model };
+
+    // Two versions of the same moment still have an order.
+    const time = Math.max(Math.round((await lstat(join(dir, 'preview.json'))).mtimeMs), Number(names.at(-1)?.slice(0, 13) ?? 0) + 1);
+
+    const folder = join(dir, VERSIONS);
+
+    await mkdir(folder, { recursive: true });
+
+    const stage = join(dir, '.version-' + crypto.randomUUID());
+
+    try {
+
+        await writeFile(stage, await compress(JSON.stringify(version)), { flag: 'wx', mode: 0o444 });
+        await rename(stage, join(folder, time + '-' + model.revision + '.json.gz'));
+    } finally {
+
+        await rm(stage, { force: true });
+    }
+
+    for (const name of names.slice(0, Math.max(0, names.length + 1 - MAX_VERSIONS))) await rm(join(folder, name), { force: true });
+}
+
+/** Replaces the saved design. The one before it and the new one stay in the history, though a full disk must not cost the user the run. */
+async function replaceDesign(workspace: Workspace, publish: () => Promise<void>) {
+
+    const keep = () =>
+        keepVersion(workspace).catch((error: unknown) => console.error('Could not keep a version of the design', error instanceof Error ? error.name : 'unknown error'));
+
+    await keep();
+    await publish();
+    await keep();
+}
+
 async function readFileText(dir: string, name: string) {
 
     const path = join(dir, name);
@@ -414,10 +514,14 @@ function parseFiles({ design, json }: SourcePair) {
     return $$cad.validateSource({ design, assembly });
 }
 
-/** The design files as they are now, or as a saved iteration was built from. */
+/** The design files as they are now, or as a saved iteration or version was built from. */
 async function readSource(workspace: Workspace, iterationId?: string) {
 
     if (iterationId) {
+
+        const version = await readVersion(workspace, iterationId);
+
+        if (version) return version.source;
 
         const snapshot = join(await historyDirectory(workspace), IdentifierZod.parse(iterationId));
 
@@ -457,9 +561,14 @@ async function replay(workspace: Workspace, id: string) {
     return SimulationResultZod.parse(await iterationFile(workspace, id, 'simulation.json'));
 }
 
-async function preview(workspace: Workspace, iterationId?: string) {
+/** The model of the saved design, or of a saved iteration or version. */
+async function preview(workspace: Workspace, iterationId?: string): Promise<DesignPreview> {
 
     if (iterationId) {
+
+        const version = await readVersion(workspace, iterationId);
+
+        if (version) return version.model;
 
         const model = DesignPreviewZod.parse(await iterationFile(workspace, iterationId, 'assembly.json'));
 
@@ -700,10 +809,13 @@ async function edit(
             if (!same(original, await readPair(source))) throw new Error('Source changed during editing');
             signal.throwIfAborted();
 
-            for (const name of files) await rename(join(stage, name), join(source, name));
+            await replaceDesign(workspace, async () => {
 
-            if (compile) await rename(join(stage, 'preview.json'), join(dir, 'preview.json'));
-            else await rm(join(dir, 'preview.json'), { force: true });
+                for (const name of files) await rename(join(stage, name), join(source, name));
+
+                if (compile) await rename(join(stage, 'preview.json'), join(dir, 'preview.json'));
+                else await rm(join(dir, 'preview.json'), { force: true });
+            });
 
             return Boolean(compile);
         } finally {
@@ -769,8 +881,11 @@ async function keepDraft(workspace: Workspace): Promise<boolean> {
         await writeFile(join(stage, 'assembly.json'), JSON.stringify(draft.source.assembly, null, 2), { flag: 'wx' });
         await writeFile(join(stage, 'preview.json'), JSON.stringify({ ...draft.model, iterationId: undefined, revision: crypto.randomUUID() }), { flag: 'wx' });
 
-        for (const name of files) await rename(join(stage, name), join(source, name));
-        await rename(join(stage, 'preview.json'), join(dir, 'preview.json'));
+        await replaceDesign(workspace, async () => {
+
+            for (const name of files) await rename(join(stage, name), join(source, name));
+            await rename(join(stage, 'preview.json'), join(dir, 'preview.json'));
+        });
 
         return true;
     } catch (error) {
@@ -989,4 +1104,5 @@ export const $$experiment = {
     readWorkspace,
     getIterations,
     saveIteration,
+    getVersions,
 } as const;

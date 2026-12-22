@@ -4,7 +4,7 @@ import { Check, ChevronDown, Pause, Play, RotateCcw, X } from 'lucide-react';
 
 import { useConversation, type Review } from '@/features/send-prompt';
 import type { Iteration, Objective } from '@repo/types';
-import { useAssembly } from '@/entities/assembly';
+import { savedId, useAssembly } from '@/entities/assembly';
 import { useSimulation, playback, history, replay, revisionPreview, simulate, StalePreviewError, speeds } from '@/entities/simulation';
 import { Tool } from '@/shared/components/tool';
 import { Elevated } from '@/shared/lib/elevated';
@@ -29,8 +29,8 @@ const item = 'rounded-md';
 /**
  * The simulation as one floating card over the canvas. Before a run is loaded
  * it is a single status row (CAD preview, live sketch or live simulation, with
- * Retry or Reload when the run cannot load). Once loaded it holds the design
- * iteration picker over the transport. Above them stand what the reviewer looks at
+ * Retry or Reload when the run cannot load), then the transport. Over either
+ * is the history of saved designs. Above them stand what the reviewer looks at
  * and the design's requirements, as soon as there are any. Narrow (the 336px bottom-left card) the
  * transport stacks into two rows on shared edges; from 520px it is one row.
  */
@@ -56,9 +56,11 @@ export function SimulationTimeline({ experimentId, stacked = false, className }:
     const saved = useAssembly((state) => state.latest);
 
     const iterations = useQuery({
-        queryKey: ['iterations', experiment, saved?.iterationId, Boolean(checksReady)],
+        queryKey: ['iterations', experiment, savedId(saved), Boolean(checksReady)],
         enabled: Boolean(experiment),
         queryFn: ({ signal }) => history(experiment ?? '', signal),
+        // The list stays while a new version is added to it.
+        placeholderData: (previous, last) => (last?.queryKey[1] === experiment ? previous : undefined),
         retry: false,
     });
 
@@ -135,11 +137,9 @@ export function SimulationTimeline({ experimentId, stacked = false, className }:
                         )}
                     </div>
                 )}
+                {experiment && iterations.data && liveTime === undefined && savedId(model) && <DesignHistory experiment={experiment} {...iterations.data} />}
                 {!model ? null : playable ? (
-                    <>
-                        {experiment && iterations.data && <IterationPicker experiment={experiment} iteration={iteration} {...iterations.data} />}
-                        <PlaybackControls />
-                    </>
+                    <PlaybackControls />
                 ) : (
                     <div className={cn('flex h-7 items-center justify-between gap-3 pl-1.5', typeClass('caption'))}>
                         <span className="truncate text-muted-foreground">{liveTime !== undefined ? 'Live simulation' : 'sketch' in model ? 'Live sketch' : 'CAD preview'}</span>
@@ -444,36 +444,43 @@ function Requirements({
     );
 }
 
-/** Stands for the design as it is now when it differs from every iteration. */
+/** Stands for the design as it is now when the history does not hold it. */
 const EDITED = 'edited';
 
-// The iteration on screen, as a row over a hairline above the transport.
+const moment = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 
-function IterationPicker({ experiment, iteration, items, partial }: { experiment: string; iteration: string | undefined } & Awaited<ReturnType<typeof history>>) {
+/** Everything the design has been, oldest first: tested iterations and the versions no check was run on. */
+function DesignHistory({ experiment, items, versions, partial }: { experiment: string } & Awaited<ReturnType<typeof history>>) {
 
-    function label(entry: Iteration, index: number) {
+    const number = (index: number) => String(index + 1).padStart(2, '0');
 
-        const outcome = entry.evaluation.passed ? (partial ? 'Partial' : 'Passed') : 'Failed';
+    const entries = [
+        ...items.map(({ id, createdAt, evaluation }, index) => ({
+            id,
+            createdAt,
+            label: 'Iteration ' + number(index) + ' · ' + (evaluation.passed ? (partial ? 'Partial' : 'Passed') : 'Failed'),
+        })),
+        ...versions.map(({ id, createdAt }, index) => ({ id, createdAt, label: 'Version ' + number(index) + ' · ' + moment.format(new Date(createdAt)) })),
+    ].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
 
-        return 'Iteration ' + String(index + 1).padStart(2, '0') + ' · ' + outcome;
-    }
+    const shown = useAssembly((state) => savedId(state.model));
 
     const latest = useAssembly((state) => state.latest);
 
-    const current = items.find((entry) => entry.id === iteration);
+    const current = entries.find((entry) => entry.id === shown);
 
-    // A new material belongs to no iteration until the next run.
-    const edited = latest && !latest.iterationId;
+    // A new material is no version of its own until the next run.
+    const edited = latest && !entries.some((entry) => entry.id === savedId(latest));
 
     const change = useMutation({
-        mutationFn: async (id: string) => (id === EDITED && latest ? latest : revisionPreview(experiment, id)),
+        mutationFn: async (id: string) => (latest && (id === EDITED || id === savedId(latest)) ? latest : revisionPreview(experiment, id)),
         onSuccess: (model) => {
 
-            if (useAssembly.getState().latest === latest) useAssembly.getState().inspect(model.iterationId === latest?.iterationId ? (latest ?? model) : model);
+            if (useAssembly.getState().latest === latest) useAssembly.getState().inspect(model);
         },
     });
 
-    if (!items.length || (!current && !edited)) return null;
+    if (!entries.length || (!current && !edited)) return null;
 
     return (
         <div className="-mx-1.5 mb-1.5 border-b px-1.5 pb-1.5">
@@ -488,15 +495,15 @@ function IterationPicker({ experiment, iteration, items, partial }: { experiment
                             if (value) change.mutate(String(value));
                         }}
                     >
-                        <SelectTrigger aria-label="Design iteration" variant="borderless" className={cn(item, 'min-w-0 px-1.5')} />
+                        <SelectTrigger aria-label="Design history" variant="borderless" className={cn(item, 'min-w-0 px-1.5')} />
                         <SelectContent className="min-w-56">
-                            {items.map((entry, index) => (
+                            {entries.map((entry, index) => (
                                 <SelectItem index={index} key={entry.id} value={entry.id}>
-                                    {label(entry, index)}
+                                    {entry.label}
                                 </SelectItem>
                             ))}
                             {edited && (
-                                <SelectItem index={items.length} value={EDITED}>
+                                <SelectItem index={entries.length} value={EDITED}>
                                     Current design · not tested yet
                                 </SelectItem>
                             )}
@@ -505,7 +512,7 @@ function IterationPicker({ experiment, iteration, items, partial }: { experiment
                 </div>
                 {change.isError && (
                     <span role="alert" className="min-w-0 flex-1 truncate pr-1.5 text-right text-muted-foreground">
-                        Could not load iteration
+                        Could not load this version
                     </span>
                 )}
             </div>

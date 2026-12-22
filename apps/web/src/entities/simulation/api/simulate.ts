@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-import { ExperimentZod, IterationZod, DesignPreviewZod, SimulationResultZod } from '@repo/types';
+import { ExperimentZod, IterationZod, VersionZod, DesignPreviewZod, SimulationResultZod } from '@repo/types';
 import { apiFetch } from '@/shared/api/http';
 import type { AppRouter } from '@/shared/api/router';
 
@@ -19,7 +19,7 @@ export async function simulate(input: Parameters<Api['experiment']['simulate']>[
     return z.object({ result: z.object({ data: SimulationResultZod }) }).parse(await response.json()).result.data;
 }
 
-async function read(path: 'get' | 'replay' | 'getIterations' | 'preview', input: { experimentId: string; iterationId?: string }, signal?: AbortSignal) {
+async function read(path: 'get' | 'replay' | 'getIterations' | 'getVersions' | 'preview', input: { experimentId: string; iterationId?: string }, signal?: AbortSignal) {
 
     const response = await apiFetch('/trpc/experiment.' + path + '?input=' + encodeURIComponent(JSON.stringify(input)), { signal, cache: 'no-store' });
 
@@ -33,15 +33,21 @@ export async function replay(experimentId: string, iterationId: string, signal: 
     return SimulationResultZod.parse(await read('replay', { experimentId, iterationId }, signal));
 }
 
+/** The designs a project went through: `items` were tested, `versions` were saved without a check. */
 export async function history(experimentId: string, signal: AbortSignal) {
 
-    const [iterations, experiment] = await Promise.all([read('getIterations', { experimentId }, signal), read('get', { experimentId }, signal)]);
+    const [iterations, versions, experiment] = await Promise.all([
+        read('getIterations', { experimentId }, signal),
+        read('getVersions', { experimentId }, signal),
+        read('get', { experimentId }, signal),
+    ]);
 
     const { objectives, tests } = ExperimentZod.pick({ objectives: true, tests: true }).parse(experiment);
 
-    return { items: z.array(IterationZod).parse(iterations), objectives, partial: Boolean(tests?.unsupported.length) };
+    return { items: z.array(IterationZod).parse(iterations), versions: z.array(VersionZod).parse(versions), objectives, partial: Boolean(tests?.unsupported.length) };
 }
 
+/** The model of a saved iteration or version. */
 export async function revisionPreview(experimentId: string, iterationId: string) {
 
     return DesignPreviewZod.parse(await read('preview', { experimentId, iterationId }));

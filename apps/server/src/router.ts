@@ -134,6 +134,8 @@ export const appRouter = t.router({
                 $$harness.simulate({ ...ctx.store, experimentId: input.experimentId, runtime: null }, { timeStep: 1 / 120, steps: 1200 }, { revision: input.revision }),
             ),
         getIterations: stored.query(({ ctx, input }) => $$experiment.getIterations({ ...ctx.store, ...input })),
+        /** Designs saved without a check, oldest first; `preview`, `simulate` and the export open them by ID. */
+        getVersions: stored.query(({ ctx, input }) => $$experiment.getVersions({ ...ctx.store, ...input })),
         /** Gives one part a preset material, a finish or a color; the agent's next run and every simulation use it. */
         setMaterial: procedure.input(experiment.extend({ partId: IdentifierZod, ...MaterialChangeZod.shape })).mutation(async ({ ctx, input }) => {
 

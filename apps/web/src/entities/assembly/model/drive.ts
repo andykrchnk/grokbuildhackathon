@@ -4,6 +4,13 @@ import type { Assembly, DesignPreview, SketchPart } from '@repo/types';
 
 export type Part = Assembly['groups'][number]['components'][number]['id'];
 export type AssemblyView = DesignPreview | { assembly: Assembly; parts: (SketchPart & { motion?: never })[]; revision?: never; iterationId?: never; joints?: never; sketch: true };
+
+/** What the history knows a saved model by; a sketch or a draft has nothing yet. */
+export function savedId(model: AssemblyView | null) {
+
+    return model?.iterationId ?? model?.revision;
+}
+
 interface AssemblyState {
     sketch: (part: SketchPart) => void;
     model: AssemblyView | null;

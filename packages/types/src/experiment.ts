@@ -18,6 +18,10 @@ export type Experiment = z.infer<typeof ExperimentZod>;
 export const IterationZod = z.object({ id: IdentifierZod, experimentId: IdentifierZod, createdAt: z.iso.datetime(), evaluation: EvaluationResultZod });
 export type Iteration = z.infer<typeof IterationZod>;
 
+/** A saved design no check was run on. Its ID is the revision of its model. */
+export const VersionZod = IterationZod.omit({ evaluation: true, experimentId: true });
+export type Version = z.infer<typeof VersionZod>;
+
 export const ArtifactZod = z.object({ id: IdentifierZod, experimentId: IdentifierZod, iterationId: IdentifierZod, mediaType: z.string().min(1), sizeBytes: z.int().nonnegative() });
 export type Artifact = z.infer<typeof ArtifactZod>;
 
