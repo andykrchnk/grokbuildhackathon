@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { DesignFormatError } from '@repo/types';
 
 import { $$render } from './index.ts';
-import { at, box, model, readPNG, tube, type Picture } from './testing.ts';
+import { at, box, cpuMs, model, readPNG, tube, type Picture } from './testing.ts';
 
 type Channel = 'r' | 'g' | 'b';
 
@@ -206,11 +206,11 @@ test('a detailed model stays fast and small', () => {
 
     const parts = Object.fromEntries(Array.from({ length: 30 }, (_, i) => ['ring' + i, { mesh: tube(8, 10, 5, 250), transform: at((i % 6) * 22, Math.floor(i / 6) * 22) }]));
 
-    const started = performance.now();
+    const started = cpuMs();
 
     const sheet = $$render.toPNG(model(parts), { colors: 'parts' });
 
-    // 60 000 triangles. The bound leaves room for a busy machine.
-    assert.ok(performance.now() - started < 3000);
+    // 60 000 triangles. The bound leaves room for a slow machine.
+    assert.ok(cpuMs() - started < 3000);
     assert.ok(sheet.png.length < 1_000_000);
 });

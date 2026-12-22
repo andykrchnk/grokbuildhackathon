@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { DesignFormatError, type MeshData, type Transform } from '@repo/types';
 
 import { $$measure } from './index.ts';
-import { at, box, model, tube } from './testing.ts';
+import { at, box, cpuMs, model, tube } from './testing.ts';
 
 const cube = box([0, 0, 0], [10, 10, 10]);
 
@@ -156,12 +156,12 @@ test('forty parts in eight poses stay interactive', () => {
 
     const poses = Array.from({ length: 8 }, (_, step) => Object.fromEntries(Array.from({ length: 20 }, (_, i) => ['hub' + i, at(i * 24.5, 0, 0, [0, 0, 1], step * (5 + i))])));
 
-    const started = performance.now();
+    const started = cpuMs();
 
     const found = $$measure.clearances(model(parts), { poses });
 
-    // The bound leaves room for a busy machine.
-    assert.ok(performance.now() - started < 6000);
+    // The bound leaves room for a slow machine.
+    assert.ok(cpuMs() - started < 6000);
     assert.equal(found.length, 39);
     assert.ok(found.every(({ overlap }) => !overlap));
     near(found[0].distanceMm, 0.2, 0.01);

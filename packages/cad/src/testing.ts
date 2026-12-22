@@ -139,3 +139,11 @@ export function readPNG(png: Uint8Array): Picture {
 
     return { width, height, rgb };
 }
+
+/** Processor time this process has used, in milliseconds. Unlike a clock it does not grow while other programs keep the machine busy. */
+export function cpuMs() {
+
+    const { user, system } = process.cpuUsage();
+
+    return (user + system) / 1000;
+}
