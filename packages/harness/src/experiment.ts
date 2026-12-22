@@ -6,6 +6,7 @@ import { join, isAbsolute } from 'node:path';
 
 import {
     DesignFormatError,
+    DesignDraftZod,
     TestPlanZod,
     SketchPartZod,
     type SketchPart,
@@ -14,6 +15,11 @@ import {
     SimulationResultZod,
     DesignPreviewZod,
     type DesignPreview,
+    EnvironmentZod,
+    type Environment,
+    MaterialChangeZod,
+    changeMaterial,
+    type MaterialChange,
     type DesignSource,
     type CompiledDesign,
     IterationSnapshotZod,
@@ -31,6 +37,16 @@ import { $$cad } from '@repo/cad';
 const files = ['design.ts', 'assembly.json'] as const;
 
 const IterationMetadataZod = IterationZod.omit({ evaluation: true });
+
+// The newest version of an unfinished edit that builds. It lives beside the saved design until
+// the edit ends, so neither a failed run nor a server restart loses what the user already saw.
+const DRAFT = 'draft.json';
+
+// Prefix of the directory a draft moves to while it becomes the saved design.
+const KEEPING = '.keep-';
+
+// Where removed experiments wait in the store. The dot keeps it from being an experiment ID.
+const TRASH = '.trash';
 
 export interface ExperimentStore {
     root: string;
@@ -84,6 +100,75 @@ async function create(workspace: Workspace, input: ExperimentInput): Promise<Exp
     workspace.emit?.({ type: 'experiment.created', eventId: crypto.randomUUID(), timestamp: new Date().toISOString(), experimentId: experiment.id });
 
     return experiment;
+}
+
+/**
+ * Creates the experiment unless its directory already exists; true when this call created it.
+ * The files are staged under a throwaway ID and renamed, so the directory is whole or absent
+ * and existing files are never replaced.
+ */
+async function ensure(workspace: Workspace, input: ExperimentInput): Promise<boolean> {
+
+    const dir = directory(workspace);
+
+    const exists = await lstat(dir).then(
+        () => true,
+        (error: NodeJS.ErrnoException) => {
+
+            if (error.code === 'ENOENT') return false;
+            throw error;
+        },
+    );
+
+    if (exists) return false;
+
+    const staged = { root: workspace.root, experimentId: 'staged-' + crypto.randomUUID() };
+
+    try {
+
+        await create(staged, input);
+        await rename(directory(staged), dir);
+    } catch (error) {
+
+        await rm(directory(staged), { recursive: true, force: true });
+
+        // A concurrent call created it first.
+        if (error instanceof Error && 'code' in error && (error.code === 'EEXIST' || error.code === 'ENOTEMPTY')) return false;
+        throw error;
+    }
+
+    workspace.emit?.({ type: 'experiment.created', eventId: crypto.randomUUID(), timestamp: new Date().toISOString(), experimentId: workspace.experimentId });
+
+    return true;
+}
+
+/** Renames a directory; false when it does not exist. */
+async function move(from: string, to: string): Promise<boolean> {
+
+    return rename(from, to).then(
+        () => true,
+        (error: NodeJS.ErrnoException) => {
+
+            if (error.code === 'ENOENT') return false;
+            throw error;
+        },
+    );
+}
+
+/** Takes the experiment out of the store without erasing it; false when this store has no files for it. */
+async function remove(workspace: Workspace): Promise<boolean> {
+
+    const dir = directory(workspace);
+
+    await mkdir(join(workspace.root, TRASH), { recursive: true });
+
+    return move(dir, join(workspace.root, TRASH, workspace.experimentId));
+}
+
+/** Brings a removed experiment back; false when there is none. */
+async function restore(workspace: Workspace): Promise<boolean> {
+
+    return move(join(workspace.root, TRASH, IdentifierZod.parse(workspace.experimentId)), directory(workspace));
 }
 
 async function freeze(workspace: Workspace, tests: TestPlan) {
@@ -314,7 +399,17 @@ function parseFiles({ design, json }: SourcePair) {
     return $$cad.validateSource({ design, assembly });
 }
 
-async function readSource(workspace: Workspace) {
+/** The design files as they are now, or as a saved iteration was built from. */
+async function readSource(workspace: Workspace, iterationId?: string) {
+
+    if (iterationId) {
+
+        const snapshot = join(await historyDirectory(workspace), IdentifierZod.parse(iterationId));
+
+        await ensureDirectory(snapshot);
+
+        return parseFiles(await readPair(join(snapshot, 'source')));
+    }
 
     const dir = directory(workspace);
 
@@ -325,6 +420,12 @@ async function readSource(workspace: Workspace) {
     await ensureDirectory(path);
 
     return parseFiles(await readPair(path));
+}
+
+/** Parses the design files in an agent's scratch workspace, as the harness will save them. */
+async function readWorkspace(dir: string) {
+
+    return parseFiles(await readPair(dir));
 }
 
 async function iterationFile(workspace: Workspace, id: string, file: 'assembly.json' | 'simulation.json') {
@@ -539,4 +640,272 @@ async function edit(
     }
 }
 
-export const $$experiment = { sketches, freeze, edit, create, get, list, preview, replay, readSource, getIterations, saveIteration } as const;
+async function saveDraft(workspace: Workspace, source: DesignSource, design: CompiledDesign) {
+
+    const dir = directory(workspace);
+
+    const stage = join(dir, '.draft-' + crypto.randomUUID());
+
+    try {
+
+        await writeFile(stage, JSON.stringify({ source, model: DesignPreviewZod.parse(design) }), { flag: 'wx' });
+        await rename(stage, join(dir, DRAFT));
+    } catch (error) {
+
+        await rm(stage, { force: true });
+        throw error;
+    }
+}
+
+async function clearDraft(workspace: Workspace) {
+
+    await rm(join(directory(workspace), DRAFT), { force: true });
+}
+
+/**
+ * Makes the draft of an interrupted edit the saved design; false when there is none to keep.
+ * A draft with fewer parts than the saved design is dropped: it is most likely a rewrite that
+ * had only begun, and the user would lose finished parts.
+ */
+async function keepDraft(workspace: Workspace): Promise<boolean> {
+
+    const dir = directory(workspace);
+
+    const source = join(dir, 'workspace');
+
+    const stage = await mkdtemp(join(dir, KEEPING));
+
+    try {
+
+        // Claimed by rename first, so a draft that cannot be read is tried once. recoverDrafts takes
+        // it back when the server stops before the end.
+        await rename(join(dir, DRAFT), join(stage, DRAFT));
+
+        const draft = DesignDraftZod.parse(await readJson(join(stage, DRAFT)));
+
+        $$cad.validateSource(draft.source);
+
+        const saved = await preview(workspace).catch(() => undefined);
+
+        if (saved && saved.parts.length > draft.model.parts.length) return false;
+
+        await writeFile(join(stage, 'design.ts'), draft.source.design, { flag: 'wx' });
+        await writeFile(join(stage, 'assembly.json'), JSON.stringify(draft.source.assembly, null, 2), { flag: 'wx' });
+        await writeFile(join(stage, 'preview.json'), JSON.stringify({ ...draft.model, iterationId: undefined, revision: crypto.randomUUID() }), { flag: 'wx' });
+
+        for (const name of files) await rename(join(stage, name), join(source, name));
+        await rename(join(stage, 'preview.json'), join(dir, 'preview.json'));
+
+        return true;
+    } catch (error) {
+
+        if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return false;
+        throw error;
+    } finally {
+
+        await rm(stage, { recursive: true, force: true });
+    }
+}
+
+/** True when an edit left a draft, also when the server stopped while it was keeping that draft. */
+async function hasDraft(dir: string) {
+
+    const names = await readdir(dir);
+
+    let found = names.includes(DRAFT);
+
+    for (const name of names.filter((candidate) => candidate.startsWith(KEEPING))) {
+
+        const claimed = join(dir, name, DRAFT);
+
+        // A draft beside it is newer.
+        if (!found) {
+
+            found = await rename(claimed, join(dir, DRAFT)).then(
+                () => true,
+                (error: NodeJS.ErrnoException) => {
+
+                    if (error.code === 'ENOENT') return false;
+                    throw error;
+                },
+            );
+        }
+
+        await rm(join(dir, name), { recursive: true, force: true });
+    }
+
+    return found;
+}
+
+/** Keeps the drafts of edits that a stopped server left behind. Call it before any session starts. */
+async function recoverDrafts(store: ExperimentStore): Promise<string[]> {
+
+    const recovered: string[] = [];
+
+    const entries = await readdir(store.root, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
+
+        if (error.code === 'ENOENT') return [];
+        throw error;
+    });
+
+    for (const entry of entries) {
+
+        if (!entry.isDirectory() || !IdentifierZod.safeParse(entry.name).success) continue;
+
+        if (!(await hasDraft(join(store.root, entry.name)))) continue;
+
+        const workspace = { ...store, experimentId: entry.name };
+
+        // One unreadable draft must not keep the others from being kept.
+        if (await keepDraft(workspace).catch(() => false)) recovered.push(entry.name);
+    }
+
+    return recovered;
+}
+
+/** The last queued material change of each experiment. */
+const changing = new Map<string, Promise<void>>();
+
+/**
+ * Changes one part's material or look in the working source and the current preview. Geometry is
+ * untouched, so nothing is rebuilt; the preview gets a new revision so viewers reload it.
+ */
+async function setMaterial(workspace: Workspace, partId: string, change: MaterialChange) {
+
+    const dir = directory(workspace);
+
+    // Each change reads both files and writes them back, so two at once would lose one of them.
+    const turn = (changing.get(dir) ?? Promise.resolve()).then(() => writeMaterial(workspace, partId, change));
+
+    const settled = turn.then(
+        () => undefined,
+        () => undefined,
+    );
+
+    changing.set(dir, settled);
+    void settled.then(() => {
+
+        if (changing.get(dir) === settled) changing.delete(dir);
+    });
+
+    return turn;
+}
+
+async function writeMaterial(workspace: Workspace, partId: string, change: MaterialChange) {
+
+    const dir = directory(workspace);
+
+    const source = join(dir, 'workspace');
+
+    const pair = await readPair(source);
+
+    const { assembly } = parseFiles(pair);
+
+    const target = assembly.parts.find((part) => part.id === partId);
+
+    if (!target) throw new DesignFormatError('Unknown part ' + partId);
+
+    const material = changeMaterial(target.material, MaterialChangeZod.parse(change));
+
+    const next = { ...assembly, parts: assembly.parts.map((part) => (part.id === partId ? { ...part, material } : part)) };
+
+    $$cad.validateSource({ design: pair.design, assembly: next });
+
+    const current = await preview(workspace).catch(() => undefined);
+
+    // Another weight or grip moves differently, so the stored run no longer shows this design.
+    const moves = (['density', 'friction', 'restitution'] as const).some((key) => material[key] !== target.material[key]);
+
+    const model =
+        current &&
+        DesignPreviewZod.parse({
+            ...current,
+            revision: crypto.randomUUID(),
+            iterationId: moves ? undefined : current.iterationId,
+            parts: current.parts.map((part) => (part.id === partId ? { ...part, material } : part)),
+            assembly: {
+                ...current.assembly,
+                groups: current.assembly.groups.map((group) => ({
+                    ...group,
+                    components: group.components.map((component) => (component.id === partId ? { ...component, material: material.name } : component)),
+                })),
+            },
+        });
+
+    const stage = await mkdtemp(join(dir, '.material-'));
+
+    try {
+
+        await writeFile(join(stage, 'assembly.json'), JSON.stringify(next, null, 2), { flag: 'wx' });
+
+        if (model) await writeFile(join(stage, 'preview.json'), JSON.stringify(model), { flag: 'wx' });
+
+        if (!same(pair, await readPair(source))) throw new Error('Source changed during editing');
+        await rename(join(stage, 'assembly.json'), join(source, 'assembly.json'));
+
+        if (model) await rename(join(stage, 'preview.json'), join(dir, 'preview.json'));
+    } finally {
+
+        await rm(stage, { recursive: true, force: true });
+    }
+
+    return model ?? null;
+}
+
+/**
+ * Replaces the environment every later simulation of this experiment uses. The new file is
+ * staged beside the old one and renamed over it, so readers see the old or the new file whole.
+ * Rename replaces the read-only original because it needs only directory write access.
+ */
+async function setEnvironment(workspace: Workspace, input: Environment): Promise<Environment> {
+
+    const dir = directory(workspace);
+
+    await ensureDirectory(dir);
+
+    const target = join(dir, 'environment.json');
+
+    if (!(await lstat(target)).isFile()) throw new Error('Expected a regular environment file');
+
+    const environment = EnvironmentZod.parse(input);
+
+    const stage = join(dir, '.environment-' + crypto.randomUUID());
+
+    try {
+
+        await writeFile(stage, JSON.stringify(environment, null, 2), { flag: 'wx', mode: 0o444 });
+        await rename(stage, target);
+    } catch (error) {
+
+        await rm(stage, { force: true });
+        throw error;
+    }
+
+    return environment;
+}
+
+export const $$experiment = {
+    saveDraft,
+    clearDraft,
+    keepDraft,
+    recoverDrafts,
+    sketches,
+    freeze,
+    edit,
+    setMaterial,
+    setEnvironment,
+    create,
+    ensure,
+    remove,
+    restore,
+    get,
+    list,
+    preview,
+    replay,
+    readSource,
+    readFiles: readPair,
+    parseFiles,
+    readWorkspace,
+    getIterations,
+    saveIteration,
+} as const;

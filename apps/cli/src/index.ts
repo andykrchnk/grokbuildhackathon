@@ -1,5 +1,5 @@
-import { readFile } from 'node:fs/promises';
-import { resolve, dirname, basename } from 'node:path';
+import { readFile, writeFile } from 'node:fs/promises';
+import { resolve, dirname, basename, join } from 'node:path';
 import { parseArgs } from 'node:util';
 
 import { $$experiment, $$harness, $$viewport, type Viewport, type DesignSandbox, type EngineeringRuntime } from '@repo/harness';
@@ -13,7 +13,7 @@ const commands = [
     'evaluate --iteration <id>',
     'iterate --input <config.json>',
     'history',
-    'export --format step|stl',
+    'export --format step|stl [--output <file>]',
     'viewport focus <partId>',
     'viewport highlight <partId>',
 ];
@@ -57,6 +57,7 @@ async function execute(args: string[], dependencies: Dependencies) {
             input: { type: 'string' },
             iteration: { type: 'string' },
             format: { type: 'string' },
+            output: { type: 'string' },
             help: { type: 'boolean', short: 'h' },
         },
     });
@@ -87,10 +88,22 @@ async function execute(args: string[], dependencies: Dependencies) {
             return $$harness.evaluate(context, IdentifierZod.parse(required(values.iteration, '--iteration')));
         case 'iterate':
             return $$harness.runIteration(context, SimulationConfigZod.parse(await load(values.input)), dependencies.sandbox);
-        case 'export':
-            if (values.format !== 'step' && values.format !== 'stl') throw new UsageError('Expected --format step or stl');
+        case 'export': {
 
-            return $$harness.exportDesign(context, values.format);
+            const format = values.format;
+
+            if (format !== 'step' && format !== 'stl') throw new UsageError('Expected --format step or stl');
+
+            const { mediaType, bytes } = await $$harness.exportDesign(context, format, dependencies.sandbox);
+
+            // Defaults to export.<format> beside the experiment's files.
+            const path = values.output ? resolve(values.output) : join(dir, 'export.' + format);
+
+            await writeFile(path, bytes);
+
+            return { path, mediaType, sizeBytes: bytes.byteLength };
+        }
+
         case 'viewport': {
 
             const partId = IdentifierZod.parse(required(id, 'part ID'));

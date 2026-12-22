@@ -1,7 +1,12 @@
+import { setImmediate } from 'node:timers/promises';
+
 import {
     NotImplementedError,
     DesignFormatError,
     SimulationResultZod,
+    meshMiddle,
+    placePoint,
+    testUnits,
     type CompiledDesign,
     type SimulationResult,
     type SimulationFrame,
@@ -10,22 +15,27 @@ import {
     type DesignPreview,
     type Experiment,
     type EvaluationResult,
-    type Artifact,
     type Iteration,
     type SimulationConfig,
     type DesignSource,
+    type Metrics,
+    type TestPlan,
+    type Quaternion,
+    type Vector3,
 } from '@repo/types';
-import { $$cad, type DesignInspection } from '@repo/cad';
+import { $$cad, $$cadExport, $$cadReference, $$measure, $$render, type DesignInspection } from '@repo/cad';
 import { $$world, type WorldConfig } from '@repo/physics';
 import { $$evaluation, $$metrics } from '@repo/evaluation';
 
-import { plan, validateVehicle } from './requirements.ts';
+import { fourBarProblems, plan, validateVehicle } from './requirements.ts';
 import { $$experiment, type Workspace } from './experiment.ts';
 
 // Only serializable inputs cross this boundary. Never import design files into the host.
 export interface DesignSandbox {
     prewarm?(signal: AbortSignal): void;
     compile(source: DesignSource, signal?: AbortSignal): Promise<CompiledDesign>;
+    /** Builds the source and returns one STEP assembly in millimetres. */
+    exportStep?(source: DesignSource, signal?: AbortSignal): Promise<Uint8Array<ArrayBuffer>>;
 }
 export interface EngineeringRuntime {
     sandbox: DesignSandbox;
@@ -36,11 +46,21 @@ export interface HarnessContext extends Workspace {
     runtime: EngineeringRuntime | null;
 }
 export type ExportFormat = 'step' | 'stl';
+/** A downloadable file of the current design. */
+export interface DesignExport {
+    filename: string;
+    mediaType: string;
+    bytes: Uint8Array<ArrayBuffer>;
+}
 function createSandbox(): DesignSandbox {
 
     const runtime = $$cad.initialize();
 
-    return { prewarm: runtime.prewarm, compile: (source, signal) => $$cad.compileDesign(runtime, source, signal) };
+    return {
+        prewarm: runtime.prewarm,
+        compile: (source, signal) => $$cad.compileDesign(runtime, source, signal),
+        exportStep: (source, signal) => $$cadExport.toSTEP(runtime, source, signal),
+    };
 }
 
 async function build(context: HarnessContext, sandbox = context.runtime?.sandbox): Promise<CompiledDesign> {
@@ -55,6 +75,20 @@ async function inspect(context: HarnessContext, sandbox = context.runtime?.sandb
     return $$cad.inspectDesign(await build(context, sandbox));
 }
 
+/** Inspects an already compiled draft; the harness rejects drafts with warnings. */
+function inspectDraft(design: CompiledDesign): DesignInspection {
+
+    return $$cad.inspectDesign(design);
+}
+
+/** Evenly spaced moments of a simulation, first and last included: enough to follow a motion in one picture. */
+function poses({ frames }: SimulationResult, count = 8, last = frames.length - 1) {
+
+    const end = Math.max(1, Math.min(frames.length - 1, Math.round(last)));
+
+    return Array.from({ length: count }, (_, i) => frames[Math.round((i * end) / (count - 1))].transforms);
+}
+
 export class StalePreviewError extends Error {}
 
 async function simulate(context: HarnessContext, config: SimulationConfig, source: { sandbox?: DesignSandbox } | { revision: string } = {}): Promise<SimulationResult> {
@@ -66,18 +100,41 @@ async function simulate(context: HarnessContext, config: SimulationConfig, sourc
     return runPhysics(context, design, environment, config);
 }
 
+// Poses one result may hold: a longer run of a larger design keeps every second or fourth one.
+const POSES = 60_000;
+
+const MAX_POSES = 120_000;
+
+const LONGEST_FRAME = 1 / 30;
+
+/** Same simulated time with fewer frames. The solver keeps its own fine step, so the motion stays the same. */
+function fitFrames(config: SimulationConfig, parts: number): SimulationConfig {
+
+    let { timeStep, steps } = config;
+
+    while ((steps + 1) * parts > POSES && timeStep * 2 <= LONGEST_FRAME * 1.001) {
+
+        timeStep *= 2;
+        steps = Math.ceil(steps / 2);
+    }
+
+    return { ...config, timeStep, steps };
+}
+
 async function runPhysics(
     context: HarnessContext,
     design: CompiledDesign,
     environment: Environment,
-    config: SimulationConfig,
+    requested: SimulationConfig,
     onFrame?: (frame: SimulationFrame) => Promise<void>,
 ) {
 
+    const config = fitFrames(requested, design.parts.length);
+
     if (config.trackPartId && !design.parts.some((p) => p.id === config.trackPartId)) throw new DesignFormatError('Missing tracked part ' + config.trackPartId);
 
-    if (config.steps > 12000 || (config.steps + 1) * design.parts.length > 60000 || design.joints.length > 256)
-        throw new DesignFormatError('Simulation exceeds the playback budget.');
+    if (config.steps > 12000 || config.steps * config.timeStep > 120 || (config.steps + 1) * design.parts.length > MAX_POSES || design.joints.length > 256)
+        throw new DesignFormatError('This simulation is too large. Simulate a shorter time or use fewer parts.');
 
     const runtime = context.runtime?.physics ?? (await $$world.initialize());
 
@@ -85,11 +142,147 @@ async function runPhysics(
 
     try {
 
-        return SimulationResultZod.parse(onFrame ? await $$world.stream(world, onFrame) : $$world.simulate(world));
+        // Ten simulated seconds take about one real second. Pausing between batches keeps
+        // every other request on this thread moving meanwhile.
+        return SimulationResultZod.parse(await $$world.stream(world, onFrame ?? (() => setImmediate())));
     } finally {
 
         $$world.dispose(world);
     }
+}
+
+export interface Probe {
+    /** Simulated time; frozen tests set it when no part is named. */
+    seconds?: number;
+    /** Measures this part's sweep, travel and size along axis, driven by driver. */
+    part?: string;
+    axis?: TestPlan['axis'];
+    driver?: string | null;
+}
+export interface PartMotion {
+    part: string;
+    movedMm: number;
+    peakTravelMm: number;
+    finalRotationDeg: number;
+    peakRotationDeg: number;
+    finalPositionMm: { x: number; y: number; z: number };
+}
+export interface ProbeResult {
+    simulation: SimulationResult;
+    metrics: Metrics;
+    motion: PartMotion[];
+    evaluation?: EvaluationResult;
+    tests?: TestPlan;
+}
+
+const round = (value: number) => Math.round(value * 10) / 10;
+
+/** The turn that leads from one rotation to the next, as an axis scaled by its angle in radians. */
+function turnBetween(a: Quaternion, b: Quaternion): Vector3 {
+
+    const w = b.w * a.w + b.x * a.x + b.y * a.y + b.z * a.z;
+
+    // Both signs of a quaternion are the same rotation; this picks the shorter way.
+    const sign = w < 0 ? -1 : 1;
+
+    const x = sign * (b.x * a.w - b.w * a.x - b.y * a.z + b.z * a.y);
+
+    const y = sign * (b.y * a.w - b.w * a.y - b.z * a.x + b.x * a.z);
+
+    const z = sign * (b.z * a.w - b.w * a.z - b.x * a.y + b.y * a.x);
+
+    const sine = Math.hypot(x, y, z);
+
+    const scale = sine > 1e-12 ? (2 * Math.atan2(sine, Math.abs(w))) / sine : 0;
+
+    return { x: x * scale, y: y * scale, z: z * scale };
+}
+
+function summarizeMotion(design: CompiledDesign, { frames }: SimulationResult): PartMotion[] {
+
+    const first = frames[0];
+
+    return design.parts
+        .filter((part) => part.motion !== 'fixed' && first.transforms[part.id])
+        .map(({ id, mesh }) => {
+
+            // A part drawn in place has its origin elsewhere, where turning on the spot looks like travel.
+            const middle = meshMiddle(mesh);
+
+            const start = placePoint(first.transforms[id], middle);
+
+            const turned = { x: 0, y: 0, z: 0 };
+
+            let previous = first.transforms[id],
+                end = start,
+                peakTravel = 0,
+                peakRotation = 0;
+
+            const offset = (p: Vector3) => Math.hypot(p.x - start.x, p.y - start.y, p.z - start.z);
+
+            const degrees = () => (Math.hypot(turned.x, turned.y, turned.z) * 180) / Math.PI;
+
+            for (const frame of frames) {
+
+                const pose = frame.transforms[id];
+
+                if (!pose) continue;
+
+                // Adding up the small turns between frames counts whole revolutions too.
+                const step = turnBetween(previous.rotation, pose.rotation);
+
+                turned.x += step.x;
+                turned.y += step.y;
+                turned.z += step.z;
+                previous = pose;
+                end = placePoint(pose, middle);
+                peakTravel = Math.max(peakTravel, offset(end));
+                peakRotation = Math.max(peakRotation, degrees());
+            }
+
+            return {
+                part: id,
+                movedMm: round(offset(end) * 1000),
+                peakTravelMm: round(peakTravel * 1000),
+                finalRotationDeg: round(degrees()),
+                peakRotationDeg: round(peakRotation),
+                finalPositionMm: { x: round(end.x * 1000), y: round(end.y * 1000), z: round(end.z * 1000) },
+            };
+        });
+}
+
+/**
+ * Simulates a compiled draft without saving an iteration, so an agent can test
+ * a change before it finishes. Frozen tests are measured and judged when the
+ * caller does not ask about another part.
+ */
+async function probe(context: HarnessContext, design: CompiledDesign, input: Probe = {}): Promise<ProbeResult> {
+
+    const { environment, tests, task, objectives } = await $$experiment.get(context);
+
+    const official = Boolean(tests && !input.part && input.seconds === undefined);
+
+    const seconds = Math.min(15, Math.max(0.5, input.seconds ?? tests?.seconds ?? 5));
+
+    // A probe asks for every metric; measure() reports only those its checks name.
+    const everything = (Object.keys(testUnits) as TestPlan['checks'][number]['metric'][]).map((metric) => ({ metric, operator: 'atLeast' as const, target: 0 }));
+
+    const measured: TestPlan | undefined = input.part
+        ? { seconds, part: input.part, axis: input.axis ?? 'z', driver: input.driver ?? null, checks: everything, unsupported: [] }
+        : official
+          ? tests
+          : undefined;
+
+    const config: SimulationConfig =
+        official && task.simulation ? task.simulation : { timeStep: 1 / 120, steps: Math.round(seconds * 120), trackPartId: input.part ?? task.simulation?.trackPartId };
+
+    const simulation = await runPhysics(context, design, environment, config);
+
+    if (measured) simulation.frames[simulation.frames.length - 1].measurements.push(...$$metrics.measure(design, simulation, measured));
+
+    const evaluation = official && objectives.length ? $$evaluation.evaluate(simulation, objectives) : undefined;
+
+    return { simulation, metrics: $$metrics.calculate(simulation), motion: summarizeMotion(design, simulation), evaluation, tests: official ? tests : undefined };
 }
 
 async function savedDesign(context: Workspace, revision: string): Promise<CompiledDesign> {
@@ -126,7 +319,7 @@ async function runIteration(context: HarnessContext, config: SimulationConfig, i
 
     if (!design) throw new NotImplementedError('Design build');
 
-    const settings = task.simulation ?? config;
+    const settings = fitFrames(task.simulation ?? config, design.parts.length);
 
     if (!tests && settings.trackPartId === 'chassis') validateVehicle(design);
 
@@ -175,32 +368,7 @@ async function design(context: HarnessContext, options: Optimization) {
 
         const { warnings } = $$cad.inspectDesign(candidate);
 
-        if (/\bfour[ -]bar\b/i.test(task.requirements)) {
-
-            const hinges = candidate.joints.filter((j) => j.type === 'revolute');
-
-            if (hinges.length < 4) warnings.push('Complete all four hinges of the four-bar mechanism.');
-
-            if (/wiper/i.test(task.requirements) && !hinges.some((j) => j.motor)) warnings.push('Drive the crank with a revolute motor.');
-
-            const linked = new Set(candidate.parts.filter((p) => p.motion === 'fixed').map((p) => p.id));
-
-            for (let pass = 0; pass < candidate.parts.length; pass++) {
-
-                const size = linked.size;
-
-                for (const { partA, partB } of candidate.joints) {
-
-                    if (linked.has(partA)) linked.add(partB);
-
-                    if (linked.has(partB)) linked.add(partA);
-                }
-
-                if (size === linked.size) break;
-            }
-
-            for (const part of candidate.parts) if (!linked.has(part.id)) warnings.push('Connect ' + part.id + ' to the linkage and its fixed support.');
-        }
+        warnings.push(...fourBarProblems(candidate, task.requirements));
 
         if (warnings.length) throw new DesignFormatError(warnings.slice(0, 8).join(' '));
 
@@ -283,7 +451,7 @@ async function optimize(context: HarnessContext, options: Optimization) {
 
     const brief = testBrief(config, objectives, tests);
 
-    options.progress('Frozen checks · ' + brief.summary);
+    options.progress('Checks for this design · ' + brief.summary);
 
     for (let attempt = 1; attempt <= 3; attempt++) {
 
@@ -406,9 +574,66 @@ function testBrief(config: SimulationConfig, objectives: Experiment['objectives'
     return { summary, instructions };
 }
 
-async function exportDesign(context: HarnessContext, format: ExportFormat): Promise<Artifact> {
+// Safe ASCII for a download name: letters, digits and single dashes.
+function exportName(name: string, format: ExportFormat) {
 
-    throw new NotImplementedError('Design export');
+    const slug = name
+        .normalize('NFKD')
+        .replace(/\p{M}+/gu, '')
+        .replace(/[^A-Za-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 64)
+        .replace(/-+$/, '')
+        .toLowerCase();
+
+    return (slug || 'design') + '.' + format;
 }
 
-export const $$harness = { design, plan, optimize, createSandbox, build, inspect, simulate, evaluate, runIteration, exportDesign } as const;
+/**
+ * STL is the saved preview the viewport shows; STEP rebuilds the saved source in the CAD sandbox.
+ * With an `iterationId` both come from that iteration instead of the current design.
+ */
+async function exportDesign(
+    { iterationId, ...context }: HarnessContext & { iterationId?: string },
+    format: ExportFormat,
+    sandbox?: DesignSandbox,
+    signal?: AbortSignal,
+): Promise<DesignExport> {
+
+    if (format === 'stl') {
+
+        const { assembly, parts } = await $$experiment.preview(context, iterationId);
+
+        return { filename: exportName(assembly.name, format), mediaType: 'model/stl', bytes: $$cadExport.toSTL(parts) };
+    }
+
+    if (format !== 'step') throw new DesignFormatError('Export as stl or step.');
+
+    const source = await $$experiment.readSource(context, iterationId);
+
+    const target = sandbox?.exportStep ? sandbox : createSandbox();
+
+    if (!target.exportStep) throw new NotImplementedError('STEP export');
+
+    return { filename: exportName(source.assembly.name, format), mediaType: 'model/step', bytes: await target.exportStep(source, signal) };
+}
+
+export const $$harness = {
+    design,
+    plan,
+    optimize,
+    createSandbox,
+    build,
+    inspect,
+    inspectDraft,
+    simulate,
+    probe,
+    poses,
+    evaluate,
+    runIteration,
+    exportDesign,
+    render: $$render.toPNG,
+    distance: $$measure.between,
+    clearances: $$measure.clearances,
+    lookUp: $$cadReference.search,
+} as const;
