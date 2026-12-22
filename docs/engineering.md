@@ -67,13 +67,61 @@ Run `CAD_INTEGRATION=1 pnpm --filter @repo/harness test` to check the [compact c
 
 Start a new chat with “Build a vehicle that travels 5 m in 3 s without tipping. Limit drift to 0.5 m.” Vehicle prompts with a forward distance (up to 100 m) and deadline (0.1–30 s) retain the existing ground test. Explicit experiment settings take priority. For other new web prompts, `agent.sendMessage` sets `autoEvaluate`. A separate read-only provider call receives the original requirements and a menu of supported measurements. It returns JSON, never executable test code. The harness freezes the validated plan in `tests.json` outside the design workspace. Check the targets and any unverified requirements in chat. Start a new experiment to change the criteria.
 
-A plan selects one tracked part, a world axis, an optional rotary input, a duration (0.1–30 s at 120 Hz) and up to 20 checks. See `TestPlanZod` for supported metrics. Dimensions measure the initial bounding box. Motion checks use recorded poses. A cycle requires a full driver revolution, a reversal of the output and the requested sweep. The harness interpolates output angle at each full turn, reports the worst return error and measures hinge separation at every recorded frame. Rotary checks assume planar motion about the chosen axis. They cannot establish strength, wear, sealing or other unmodeled properties. Unsupported requirements remain unverified. Empty plans use ordinary CAD review.
+A plan selects one tracked part, a world axis, an optional rotary input, a duration (0.1–30 s at 120 Hz) and up to 20 checks. See `TestPlanZod` for supported metrics. Dimensions measure the initial bounding box. Motion checks use recorded poses. A cycle requires a full driver revolution, a reversal of the output and the requested sweep. The harness interpolates output angle at each full turn, reports the worst return error and measures hinge separation at every recorded frame. Rotary checks assume planar motion about the chosen axis. They cannot establish strength, wear, sealing or other unmodeled properties. The plan lists a wanted strength as “Stress test: …”, for the [stress test](#stress-test) of the part. Other unsupported requirements remain unverified. Empty plans use ordinary CAD review.
 
 For scored designs, the browser renders eight chronological poses from an immutable replay into a 1024 × 512 PNG. A failed trial supplies the next designer with measurements, failures and, when available, the image. The source stays at the best revision. Rapier records up to 16 distinct part contact pairs to help diagnose interference. Resuming a failed rotary design reuses its recorded feedback and recovers missing contact names from older geometry when needed. For a failed rotary design with reported contact, the server first asks a read-only observer about the motion. A separate repair request proposes one literal replacement in the saved TypeScript. The host checks that it matches a unique location in the scratch copy and sends the result through the same sandbox and tests. The repair consumes one attempt. A separate read-only call reviews the final saved replay. Only deterministic measurements determine pass or fail. Without a renderer, retries still use measurements.
 
 The harness supplies a flat floor and gravity and tracks the dynamic `chassis` at 120 Hz. Distance is final displacement along +X. Tilt is the largest deviation from +Y (default limit 30 degrees). An explicit drift limit checks peak absolute Z displacement. Results describe the simulated model only.
 
 Generated tests allow three design attempts with up to five minutes each. The existing vehicle test retains its shared five-minute budget. Planning and final observation run separately. Validation failures consume attempts. Each simulated design gets an immutable snapshot. The agent receives the measured failures and edits the best published source. A passing result stops retries. Use the timeline menu to replay any saved attempt. To compare two scripted motor settings without an agent, run `bun apps/server/src/seed-vehicle.ts` from the root with Docker and the same experiment root as the server. Open the printed path in the web app.
+
+## Stress test
+
+`$$stressTest` in `@repo/harness` estimates how much one part can take under a steady load. The person starts it in the viewport, the agent with the `stress_test` tool. Neither changes the frozen criteria or the result of a run. The answer is an estimate and never a certificate. It leaves out screws, glue, welds, impact, fatigue and how a print is filled, and it does not pass a load on to the next part.
+
+A test holds the part by faces, loads others (a force, a force on a small spot, a pressure or a torque) and adds the part's own weight. `$$stressTest.suggest` proposes a first setup, described below. The solver in `packages/physics/src/stress` fills the part with small bricks, solves for the bending and reports the highest von Mises stress, the safety factor against the grade's limit, the largest deflection, the reactions and, when the part is pressed, buckling. `judgeStress` in `@repo/types` compares these with the wanted safety factor (2 unless given) and the allowed deflection.
+
+- Units are millimetres, newtons, newton metres and megapascals. Holds, loads and gravity are stored in the part's own frame, so a test stays valid when the part moves. The agent's tool takes and returns the coordinates of the assembled model, like `measure_design`, and converts them.
+- The limit comes from the grade in `packages/types/src/strength.ts`, chosen for the test or assumed from the material's name. A name whose strength is not clear, such as plain "Plastic", needs one. A stronger alloy than those listed is judged as the weaker one listed, and a softer one, such as pure or cast aluminium, needs a grade of its own. A test without a grade of its own follows the material of the part.
+- `stress.json` keeps up to 24 tests with their setup and figures. The coloured picture is not stored. The server calculates it again when it is opened and keeps the last 16 in memory. A test is marked as outdated when the shape, density or grade of its part has changed.
+- When there is no room, a new test takes the place of one whose part is gone. After that the agent gives up its own oldest one, and a person is asked to delete one. A test that a person set up stays theirs when the agent repeats it.
+- A test in `stress.json` that cannot be read is skipped, and the others still open.
+- The server saves a snapshot after every test, new name, deletion and change of a material, and never deletes an old one. With a detailed design each takes a few megabytes of MongoDB. A release from before stress tests cannot open a snapshot that has one.
+- Each calculation runs in a process of its own, without the server's environment. Two run at a time (one with 6 GB of memory or less), six can wait, and each ends after 120 seconds. Stopping the run of an agent stops its test.
+- A result with a doubt is only a rough estimate and never a pass. Show the doubts wherever the safety factor is shown. They depend on the load, so read them with `readStress` or `judgeStress` for the load on screen.
+    - Three doubts only say how high the highest stress gets: a sharp inside corner, where it has no true value, the rim of a hold, and a hole or inner rounding only a few cells wide, or a shallow groove that the cells close. They stop mattering once the part has five times the reserve that is needed.
+    - The others always count: walls that carry load and are thinner than a cell, which come out too stiff, a gap that counts as solid, loose pieces that were left out, buckling that could not be worked out, a peak that a finer grid still moves, a face that lifts off, bending of more than 10% of the size of the part, stretching of more than 5%, and a solution that did not settle.
+- A gap that is too narrow to keep the cells on its two sides apart counts as solid. A straight one along the grid needs one empty cell, a slanted one two to four. The grid gets finer when that happens, and the result says so if the gap is still closed. Gaps are found by following the material from cell to cell, so one that ends close to a wall counts too. In random trials with slanted slots one in several hundred went unnoticed, all about two cells wide.
+- Thin walls are looked for where they are, not on average, and only where the stress is at least a quarter of the highest. Walls of 1 to 1.4 cells get no doubt, although they can come out 5 to 10% too stiff.
+- The solver works on ever larger cells to get to the answer quickly. These follow the material: what a gap keeps apart in the small cells stays apart in the large ones, so slim legs side by side bend and buckle one by one.
+- The buckling load and the natural frequencies are looked for in cells twice as large, and the small cells finish the search. For buckling they do so only when the part would buckle at less than five times the load at which it gives way.
+- Large thin sheets get wider cells, so that the number of cells stays within what the time limit allows. They and parts full of narrow gaps, such as springs, take the longest: up to a minute, and on a busy machine some reach the limit.
+- Buckling and natural frequencies are left out when their own calculation does not settle. For buckling the result says so. A part that is free to move has no natural frequencies.
+- The reactions of fixed holds are corrected to balance the loads exactly.
+
+A first setup follows from the joints and neighbours:
+
+- The part is held where it hangs on whatever is closer to the base of the machine. The base is what is bolted down, the part between several wheels or legs, or else the heaviest part.
+- A hinge holds the wall of its hole. Any other joint holds the face it lies in front of. Several legs under one face hold it once, and a wheel is never held by the tread it stands on.
+- Everything that hangs on the part pulls at its joint with three times its weight, shared between the joints that carry it. A motor adds its torque. A wheel or foot gets the push of the ground instead.
+- A part that carries less than 50 N also gets the push of a hand, 50 N at the far end.
+- A thin plate that lies on its broad side is held at two ends. Held all over, it could not bend and would pass every test.
+- A part with a single surface, such as a ball, cannot be tested, because nothing is left to push on once it is held.
+
+Compared with textbook formulas for steel parts:
+
+| Case                                                  | Compared                 | Difference   |
+| ----------------------------------------------------- | ------------------------ | ------------ |
+| Bar 10 × 10 × 100 mm, pulled                          | Stretch                  | -0.2%        |
+| The same bar, clamped at one end and bent             | Deflection, peak stress  | -0.4%, +8.4% |
+| Shaft Ø20 × 60 mm, twisted                            | Peak stress              | +1.3%        |
+| Round plate Ø100 × 3 mm, clamped rim, pressure on top | Deflection, peak stress  | +1.0%, -5.3% |
+| Strip 120 × 40 × 5 mm with a Ø10 mm hole, pulled      | Peak stress at the hole  | +0.2%        |
+| Column 10 × 6 × 200 mm, pressed                       | Load at which it buckles | +0.1%        |
+
+How finely a round shape is drawn moves these values by up to about a point.
+
+The stress right next to a clamped face is higher than the simple formula says, because a perfectly rigid hold also stops the part from getting thinner. For the pulled bar that is 27% above force divided by area.
 
 ## Physical connections
 
@@ -126,6 +174,7 @@ experiments/<experiment-id>/
   environment.json
   objectives.json
   tests.json    # optional, generated once before design
+  stress.json   # optional, stress tests of single parts
   preview.json  # after a successful CAD build
   draft.json    # only while a run is active
   workspace/
@@ -218,7 +267,7 @@ Grok receives a temporary prompt, a copy of the two source files, an optional re
 
 ## Claude runs
 
-Claude gets the host tools in `apps/server/src/design-tools.ts`: `apply_edits` changes both files and builds them in one step, and writes nothing that does not build. `check_design`, `view_design`, `measure_design`, `run_simulation` and `cad_reference` build, show, measure, simulate and look up the Replicad API.
+Claude gets the host tools in `apps/server/src/design-tools.ts`: `apply_edits` changes both files and builds them in one step, and writes nothing that does not build. `check_design`, `view_design`, `measure_design`, `run_simulation`, `stress_test` and `cad_reference` build, show, measure, simulate, [stress test](#stress-test) and look up the Replicad API.
 
 The lead can build a team (`team.ts`). It decides that itself, unless `team` in `agent.sendMessage` asks for one, which the Team switch in the composer sets. `agent.models` reports in `teams` whether the provider can. `delegate` starts specialists with a role (modeler, mechanism, tester or reviewer) and returns at once, so the lead keeps working beside them. Up to three work at the same time and up to six join one run. All of them share the workspace and their edits go through one queue. They talk with `send_message` to one member or everyone and with `ask_teammate`, which waits for an answer. Any message ends that wait, so two members that ask each other are never stuck. After a change the others read who changed which parts with their next step. `wait_for_team` gives the lead messages, reports and, once everyone is done, the state of the combined design.
 

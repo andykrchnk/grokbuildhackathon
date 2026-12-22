@@ -43,6 +43,8 @@ A sketch can arrive before CAD compilation. A valid draft can also begin simulat
 
 The render mesh can show holes that a moving convex collider fills. [Cylinder detection](packages/physics/src/cylinder.ts) provides smoother rolling contact for qualifying wheels. [Motor impulses](packages/physics/src/motor.ts) are torque-limited. Motorized worlds use smaller solver steps than the recorded frame interval when needed. See [physics details](docs/engineering.md#rapier-playback).
 
+The [stress test](docs/engineering.md#stress-test) is separate from this. It estimates the strength of one part at a time with a [finite element solver](packages/physics/src/stress/stress.ts) in its own process, and it never decides whether a run passes.
+
 The CAD container runs as an unprivileged user with a read-only root, no network, limited memory and a timeout. The Grok CLI runs separately on the host. Keep this unauthenticated prototype on loopback. Docker isolation of CAD does not isolate the whole server.
 
 ## Storage

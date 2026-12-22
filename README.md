@@ -74,7 +74,7 @@ MONGODB_TEST_URI='mongodb://127.0.0.1:27017' pnpm --filter @repo/server test
 
 ## Scope
 
-The current prototype tests rigid-body motion, contact and selected dimensions. It cannot certify strength, fatigue, manufacturing tolerances or safety. Unsupported checks remain unverified. Saved artifacts include source files, meshes, simulation frames and evaluations. [STEP and STL export](packages/cad/src/index.ts) are still stubs.
+The current prototype tests rigid-body motion, contact and selected dimensions. A [stress test](docs/engineering.md#stress-test) estimates how much a single part can take under a steady load. Neither can certify strength, fatigue, manufacturing tolerances or safety. Unsupported checks remain unverified. Saved artifacts include source files, meshes, simulation frames and evaluations. [STEP and STL export](packages/cad/src/index.ts) are still stubs.
 
 | Read next                                    | What to look for                                   |
 | -------------------------------------------- | -------------------------------------------------- |
