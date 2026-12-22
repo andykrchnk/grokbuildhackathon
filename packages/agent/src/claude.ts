@@ -266,6 +266,10 @@ function publicError(error: unknown) {
 
     if (error instanceof AgentError || !(error instanceof Anthropic.APIError)) return error;
 
+    // A spent budget arrives as an invalid request, told apart only by its text.
+    if (error.errorCode === 'enforced_spend_limit_reached' || (error.status === 400 && /usage limits|credit balance/i.test(error.message)))
+        return new AgentError('The Claude API budget is used up. Raise the limit or add credit in the Claude Console, then continue.');
+
     if (error.status === 401 || error.status === 403) return new AgentError('Claude refused the server’s API key. Check the key and its credit.');
 
     if (error.status === 429) return new AgentError('The Claude usage limit is reached. Try again later.');

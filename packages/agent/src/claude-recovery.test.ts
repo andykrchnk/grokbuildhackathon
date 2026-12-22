@@ -118,6 +118,22 @@ for (const [name, failure] of [
     });
 }
 
+for (const message of [
+    'You have reached your specified API usage limits. You will regain access on 2027-01-01 at 00:00 UTC.',
+    'Your credit balance is too low to access the Anthropic API.',
+]) {
+
+    test('a spent budget fails at once and says so: ' + message.slice(0, 30), async () => {
+
+        const spent = () => Response.json({ type: 'error', error: { type: 'invalid_request_error', message } }, { status: 400 });
+
+        const { bodies, error } = await converse([spent], {});
+
+        expect(bodies).toHaveLength(1);
+        expect(error).toMatchObject({ message: expect.stringContaining('API budget is used up') });
+    });
+}
+
 test('a refused key fails at once with a reason the user can act on', async () => {
 
     const denied = () => Response.json({ type: 'error', error: { type: 'authentication_error', message: 'invalid x-api-key' } }, { status: 401 });
