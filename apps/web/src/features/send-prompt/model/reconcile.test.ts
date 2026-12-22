@@ -182,3 +182,26 @@ test('the team follows the server and nobody stays at work after the run', () =>
     assert.equal(ended.team[0]?.status, 'stopped');
     assert.equal(ended.team[0]?.doing, undefined);
 });
+
+test('what the user adds is placed where it was read and separates the answer to it', () => {
+
+    const added: ExperimentEvent = { ...base, eventId: 'a1', timestamp: at(2), type: 'agent.addition', additionId: 'wish', text: 'Use steel' };
+
+    const { run } = feed(createRun({ designId: 'design-1', ...base }), [text('e1', 1, 'Building. '), added]);
+
+    assert.deepEqual(run.additions, [{ id: 'wish', at: at(2), text: 'Use steel' }]);
+
+    const read: ExperimentEvent = { ...base, eventId: 'a2', timestamp: at(3), type: 'agent.addition.read', additionIds: ['wish'] };
+
+    const { run: next } = feed(run, [read, text('e2', 4, 'Steel it is.')]);
+
+    assert.deepEqual(next.additions, [{ id: 'wish', at: at(2), text: 'Use steel', after: 9 }]);
+    assert.equal(replyText(next), 'Building.\n\nSteel it is.');
+
+    // After a dropped stream the stored reply says what was read; a message newer than it stays.
+    const later: ExperimentEvent = { ...added, eventId: 'a3', additionId: 'later', timestamp: at(9), text: 'Add a handle' };
+
+    const resumed = rebase(feed(run, [later]).run, { content: 'Building.', updatedAt: at(8), additions: next.additions });
+
+    assert.deepEqual(resumed.additions, [...next.additions, { id: 'later', at: at(9), text: 'Add a handle' }]);
+});

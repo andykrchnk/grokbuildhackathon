@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import { ActivityEntryZod } from './activity.ts';
+import { AdditionZod, CHAT_MESSAGE_MAX } from './addition.ts';
 import { IdentifierZod, ModelIdZod } from './common.ts';
 import { TeamMemberZod } from './team.ts';
 
@@ -39,9 +40,6 @@ export type DesignRenameInput = z.input<typeof DesignRenameInputZod>;
 // Chat messages are stored one document per message, ordered by a server key.
 // Only safe references to tool calls are kept: no raw arguments or results.
 
-/** Longest prompt accepted, in characters. */
-export const CHAT_MESSAGE_MAX = 8000;
-
 export const ChatToolRefZod = z.object({
     callId: z.string().min(1).max(200),
     tool: z.string().min(1).max(100),
@@ -79,6 +77,8 @@ export const ChatMessageZod = z.object({
     activity: z.array(ActivityEntryZod).optional(),
     /** The agents that worked on it together, lead first; absent when one agent did it all. */
     team: z.array(TeamMemberZod).optional(),
+    /** What the user added while the run worked, in order; absent when there was nothing. */
+    additions: z.array(AdditionZod).optional(),
     /** Why the run failed. */
     reason: z.string().optional(),
     /** Where the design could go next, written for the finished reply. */
@@ -103,6 +103,18 @@ export const SendMessageInputZod = z.object({
     team: z.boolean().optional(),
 });
 export type SendMessageInput = z.infer<typeof SendMessageInputZod>;
+
+export const AddToRunInputZod = z.object({
+    designId: IdentifierZod,
+    /** Client-generated ID of what the user adds; retries with the same ID are idempotent. */
+    additionId: IdentifierZod,
+    message: z.string().trim().min(1).max(CHAT_MESSAGE_MAX),
+});
+export type AddToRunInput = z.infer<typeof AddToRunInputZod>;
+
+/** Whether the run takes it. One that is about to end does not, so the message becomes the next request. */
+export const AddToRunResultZod = z.object({ accepted: z.boolean() });
+export type AddToRunResult = z.infer<typeof AddToRunResultZod>;
 
 export const SendMessageResultZod = z.object({
     experimentId: IdentifierZod,

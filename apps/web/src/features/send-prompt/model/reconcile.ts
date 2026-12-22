@@ -1,4 +1,4 @@
-import { recordActivity, recordTeam, type ActivityEntry, type ExperimentEvent, type TeamMember } from '@repo/types';
+import { recordActivity, recordAddition, recordTeam, type ActivityEntry, type Addition, type ExperimentEvent, type TeamMember } from '@repo/types';
 
 import { mergeActivity } from './activity.ts';
 
@@ -9,7 +9,7 @@ import type { ToolStep } from './turns.ts';
 // open design, its experiment and the run's session, and buffered until the
 // session id is known (a fast provider can emit before sendMessage returns).
 
-type Part = { eventId: string; at: string; order: number } & ({ kind: 'text'; text: string } | { kind: 'tool'; callId: string });
+type Part = { eventId: string; at: string; order: number } & ({ kind: 'text'; text: string } | { kind: 'tool'; callId: string } | { kind: 'addition' });
 
 export type RunStatus = 'running' | 'completed' | 'failed' | 'cancelled';
 
@@ -28,6 +28,8 @@ export type RunState = {
     activity: readonly ActivityEntry[];
     /** The agents working together on the run, as the server last described them. */
     team: readonly TeamMember[];
+    /** What the user added while the run worked. */
+    additions: readonly Addition[];
     order: number;
     status: RunStatus;
     reason?: string;
@@ -44,6 +46,7 @@ export function createRun(input: {
     tools?: readonly ToolStep[];
     activity?: readonly ActivityEntry[];
     team?: readonly TeamMember[];
+    additions?: readonly Addition[];
 }): RunState {
 
     return {
@@ -58,6 +61,7 @@ export function createRun(input: {
         tools: input.tools ?? [],
         activity: input.activity ?? [],
         team: input.team ?? [],
+        additions: input.additions ?? [],
         order: 0,
         status: 'running',
         built: false,
@@ -120,6 +124,11 @@ function apply(run: RunState, event: ExperimentEvent): RunState {
             return { ...run, order, parts, tools: upsertTool(run.tools, { callId: event.callId, tool: event.tool, status }) };
         }
 
+        case 'agent.addition.read':
+            // What follows answers the user, so it starts a paragraph of its own.
+            return { ...run, order, parts: [...run.parts, { ...part, kind: 'addition' }], additions: recordAddition(run.additions, event, replyText(run).trimEnd().length) };
+        case 'agent.addition':
+            return { ...run, order, additions: recordAddition(run.additions, event, 0) };
         case 'agent.completed':
             return { ...run, order, status: 'completed', built: Boolean(event.preview) };
         case 'agent.failed':
@@ -180,8 +189,17 @@ export function startSession(run: RunState, session: { experimentId: string; ses
     return { run: next, accepted };
 }
 
+/** The stored additions, and those that came after it was stored. */
+function mergeAdditions(stored: readonly Addition[] = [], live: readonly Addition[]) {
+
+    return [...stored, ...live.filter(({ id }) => !stored.some((addition) => addition.id === id))];
+}
+
 /** Continues a run from its stored reply after the stream dropped; only what came later stays on top of it. */
-export function rebase(run: RunState, stored: { content: string; updatedAt: string; activity?: readonly ActivityEntry[]; team?: readonly TeamMember[] }): RunState {
+export function rebase(
+    run: RunState,
+    stored: { content: string; updatedAt: string; activity?: readonly ActivityEntry[]; team?: readonly TeamMember[]; additions?: readonly Addition[] },
+): RunState {
 
     return {
         ...run,
@@ -190,6 +208,7 @@ export function rebase(run: RunState, stored: { content: string; updatedAt: stri
         parts: run.parts.filter((part) => part.at > stored.updatedAt),
         activity: mergeActivity(stored.activity, run.activity) ?? [],
         team: stored.team ?? run.team,
+        additions: mergeAdditions(stored.additions, run.additions),
     };
 }
 
@@ -204,7 +223,7 @@ export function replyText(run: RunState) {
 
     for (const part of parts) {
 
-        if (part.kind === 'tool') {
+        if (part.kind !== 'text') {
 
             afterTool = true;
             continue;

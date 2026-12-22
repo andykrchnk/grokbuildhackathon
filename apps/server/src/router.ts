@@ -12,6 +12,8 @@ import {
     DesignIdInputZod,
     DesignRenameInputZod,
     SendMessageInputZod,
+    AddToRunInputZod,
+    type AddToRunResult,
     NotImplementedError,
     DesignFormatError,
     type ExperimentEvent,
@@ -206,8 +208,8 @@ export const appRouter = t.router({
 
             return ctx.auth.login();
         }),
-        /** Models the design agent can run, default first; empty when the provider offers no choice. `teams` tells whether it can bring in specialists. */
-        models: procedure.query(({ ctx }) => ({ models: ctx.sessions?.models ?? [], teams: ctx.sessions?.teams ?? false })),
+        /** Models the design agent can run, default first; empty when the provider offers no choice. `teams` tells whether it can bring in specialists, `additions` whether a run reads messages while it works. */
+        models: procedure.query(({ ctx }) => ({ models: ctx.sessions?.models ?? [], teams: ctx.sessions?.teams ?? false, additions: ctx.sessions?.additions ?? false })),
         /** Rewrites a draft into a clearer design prompt, one that fits the whole prototype when a design is given. Nothing is stored and no run starts. */
         enhancePrompt: procedure.input(z.object({ text: z.string().trim().min(1).max(4000), designId: IdentifierZod.optional() })).mutation(async ({ ctx, input }) => {
 
@@ -232,6 +234,8 @@ export const appRouter = t.router({
         }),
         /** Stores the user message, dispatches one run and returns the stored pair; retries with the same clientMessageId are idempotent. */
         sendMessage: procedure.input(SendMessageInputZod).mutation(({ ctx, input }): Promise<SendMessageResult> => $$chat.send({ ctx, input })),
+        /** Gives the live run a message it reads with its next step. Refused when the run is about to end or there is none: it is then a request of its own. */
+        addToRun: procedure.input(AddToRunInputZod).mutation(({ ctx, input }): Promise<AddToRunResult> => $$chat.add({ ctx, input })),
         cancel: procedure.input(session).mutation(({ ctx, input }) => {
 
             if (!ctx.sessions) throw new NotImplementedError('Agent cancellation');

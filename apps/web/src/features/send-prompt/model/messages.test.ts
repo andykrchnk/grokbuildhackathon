@@ -68,3 +68,17 @@ test('a re-read keeps details only the live stream saw', () => {
     assert.equal(merged?.text, 'Done');
     assert.deepEqual(merged?.tools, [{ callId: 'c1', tool: 'Bash', status: 'complete', arguments: '{}' }]);
 });
+
+test('what the user added during a run is kept with its reply, and the stored version wins', () => {
+
+    const additions = [{ id: 'wish', at, text: 'Use steel', after: 9 }];
+
+    const [turn] = toTurns([message({ id: 'm1', role: 'assistant', seq: 0, content: 'Building.', additions })]);
+
+    assert.deepEqual(turn?.additions, additions);
+
+    const [stored] = toTurns([message({ id: 'm1', role: 'assistant', seq: 0, content: 'Building.' })]);
+
+    assert.equal(mergeTurns([stored!], [turn!])[0]?.additions, undefined);
+    assert.deepEqual(mergeTurns([turn!], [{ ...turn!, additions: [] }])[0]?.additions, additions);
+});

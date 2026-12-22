@@ -26,6 +26,7 @@ export function toTurn(message: ChatMessage): ChatTurn {
         ...(message.role === 'assistant' ? { startedAt: message.createdAt } : {}),
         ...(message.activity ? { activity: message.activity } : {}),
         ...(message.team ? { team: message.team } : {}),
+        ...(message.additions ? { additions: message.additions } : {}),
         ...(message.reason ? { reason: message.reason } : {}),
         ...(message.suggestions ? { suggestions: message.suggestions } : {}),
         ...(message.finishedAt ? { finishedAt: message.finishedAt } : {}),
@@ -67,6 +68,6 @@ export function mergeTurns(server: ChatTurn[], local: ChatTurn[]) {
         // The same iteration keeps the object it had, so its row does not render again.
         const result = turn.result && seen.result?.iterationIndex !== turn.result.iterationIndex ? turn.result : seen.result;
 
-        return { ...seen, ...turn, tools, result, activity: mergeActivity(turn.activity, seen.activity) };
+        return { ...seen, ...turn, tools, result, activity: mergeActivity(turn.activity, seen.activity), additions: turn.additions };
     });
 }

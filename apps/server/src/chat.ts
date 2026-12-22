@@ -5,6 +5,8 @@ import {
     ExperimentEventZod,
     NotImplementedError,
     endTeam,
+    type AddToRunInput,
+    type AddToRunResult,
     type ChatMessage,
     type DesignRecord,
     type ExperimentEvent,
@@ -129,7 +131,13 @@ function recordRun({ ctx, db, experimentId, messageId, intervalMs }: { ctx: Serv
         writes = writes
             .then(async () => {
 
-                const patch = { content: snapshot.content, tools: snapshot.tools, activity: [...snapshot.activity], ...(snapshot.team.length ? { team: [...snapshot.team] } : {}) };
+                const patch = {
+                    content: snapshot.content,
+                    tools: snapshot.tools,
+                    activity: [...snapshot.activity],
+                    ...(snapshot.team.length ? { team: [...snapshot.team] } : {}),
+                    ...(snapshot.additions.length ? { additions: [...snapshot.additions] } : {}),
+                };
 
                 if (final) {
 
@@ -163,6 +171,7 @@ function recordRun({ ctx, db, experimentId, messageId, intervalMs }: { ctx: Serv
             next.tools !== state.tools ||
             next.activity !== state.activity ||
             next.team !== state.team ||
+            next.additions !== state.additions ||
             next.status !== state.status ||
             next.iterationId !== state.iterationId;
 
@@ -325,6 +334,7 @@ async function send({ ctx, input, intervalMs = CHAT_WRITE_INTERVAL_MS }: { ctx: 
                 quickSketch: user.seq === 1 && !modelName,
                 model: input.model,
                 withTeam: input.team,
+                request: user.content,
             }));
         } catch (error) {
 
@@ -365,6 +375,14 @@ async function send({ ctx, input, intervalMs = CHAT_WRITE_INTERVAL_MS }: { ctx: 
         );
         throw error;
     }
+}
+
+/** Gives the live run what the user just wrote. The run's own events store it with the reply. */
+async function add({ ctx, input }: { ctx: ServerContext; input: AddToRunInput }): Promise<AddToRunResult> {
+
+    const { experimentId } = await $$designs.get({ db: requireDb(ctx), designId: input.designId });
+
+    return { accepted: Boolean(experimentId && ctx.sessions?.add(experimentId, { id: input.additionId, text: input.message })) };
 }
 
 /** Ordered messages of a design; interrupted runs are marked failed first so the UI never stays busy. */
@@ -413,4 +431,4 @@ async function settle({ ctx, db, design }: { ctx: ServerContext; db: Db; design:
     );
 }
 
-export const $$chat = { send, history, assertIdle } as const;
+export const $$chat = { send, add, history, assertIdle } as const;

@@ -2,12 +2,12 @@ import { useEffect } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { create } from 'zustand';
 
-import { CHAT_MESSAGE_MAX, type ChatMessage, type DesignPreview, type DesignRecord, type TeamMember } from '@repo/types';
+import { CHAT_MESSAGE_MAX, type Addition, type ChatMessage, type DesignPreview, type DesignRecord, type TeamMember } from '@repo/types';
 import { useAssembly } from '@/entities/assembly';
 import { history as loadIterations, playback, revisionPreview } from '@/entities/simulation';
 import { useRefreshDesign } from '@/entities/workspace';
 
-import { ChatError, cancel, loadDraft, loadHistory, loadPreview, sendMessage, watchEvents } from '../api/agent.ts';
+import { ChatError, addToRun as postAddition, cancel, loadDraft, loadHistory, loadPreview, sendMessage, watchEvents } from '../api/agent.ts';
 
 import { isWaiting } from './activity.ts';
 import { liveTail, mergeTurns, toTurn, toTurns } from './messages.ts';
@@ -17,9 +17,9 @@ import { createRun, receive, replyText, replyTools, rebase, startSession, type R
 import { applyViewport, resultForIteration, rewindTo, noteEngineering, type DesignResult } from './results.ts';
 import { sketchQueue } from './sketches.ts';
 
-import type { ChatTurn } from './turns.ts';
+import type { ChatTurn, TurnAddition } from './turns.ts';
 
-export type { ChatTurn, ToolStep } from './turns.ts';
+export type { ChatTurn, ToolStep, TurnAddition } from './turns.ts';
 export type { DesignResult } from './results.ts';
 
 // The open design's one conversation. The server stores it; this store holds
@@ -110,6 +110,8 @@ type Active = {
     revision?: number;
     showingDraft: boolean;
     saved: DesignPreview | null;
+    /** What the user just added, until the run's events name it. */
+    adding: TurnAddition[];
 };
 
 let active: Active | undefined;
@@ -148,11 +150,14 @@ function render(current: Active) {
 
     const tools = replyTools(current.run);
 
+    const { additions } = current.run;
+
     patchTurn(current.assistantId, (turn) => ({
         ...turn,
         text,
         activity: current.run.activity,
         team: current.run.team,
+        additions: [...additions, ...current.adding.filter(({ id }) => !additions.some((addition) => addition.id === id))],
         tools: tools.map((step) => ({ ...turn.tools.find((item) => item.callId === step.callId), ...step })),
     }));
 
@@ -284,6 +289,9 @@ function effect(current: Active, event: Parameters<typeof noteEngineering>[0]) {
             break;
         case 'agent.tool.completed':
             if (!aside) say('Thinking…');
+            break;
+        case 'agent.addition.read':
+            say('Reading your message…');
             break;
         case 'agent.building':
             if (!aside) say('Building 3D model…');
@@ -427,6 +435,7 @@ function begin(run: RunState, assistantId: string): Active {
         finished: Promise.withResolvers<void>(),
         lastEvent: Date.now(),
         showingDraft: false,
+        adding: [],
         saved: useAssembly.getState().latest,
         sketches: sketchQueue((part) => {
 
@@ -579,6 +588,7 @@ function resume(designId: string, experimentId: string, tail: ChatMessage) {
         tools: turn.tools,
         activity: turn.activity,
         team: turn.team,
+        additions: tail.additions,
     });
 
     const current = begin(run, tail.id);
@@ -788,6 +798,55 @@ export function sendPrompt(prompt: string) {
     void send(text, crypto.randomUUID());
 
     return true;
+}
+
+/**
+ * Gives the live run a message it reads after its current step, in the conversation it is in.
+ * False when the run no longer takes one: the message is then a request of its own.
+ */
+export async function addToRun(prompt: string) {
+
+    const current = active;
+
+    const text = prompt.trim();
+
+    const { designId, session } = get();
+
+    if (!current || !designId || !session || !text || text.length > CHAT_MESSAGE_MAX || current.run.status !== 'running') return false;
+
+    const addition: Addition = { id: crypto.randomUUID(), at: new Date().toISOString(), text };
+
+    const keep = (kept: TurnAddition[]) => {
+
+        current.adding = [...current.adding.filter(({ id }) => id !== addition.id), ...kept];
+
+        if (isCurrent(current)) render(current);
+        else if (!kept.length) patchTurn(current.assistantId, (turn) => ({ ...turn, additions: turn.additions?.filter(({ id }) => id !== addition.id) }));
+    };
+
+    const arrived = () => current.run.additions.some(({ id }) => id === addition.id);
+
+    keep([{ ...addition, sending: true }]);
+
+    // The second attempt settles a lost answer: the server knows the ID when the first one arrived.
+    for (let attempt = 0; attempt < 2; attempt++) {
+
+        try {
+
+            const accepted = await postAddition({ designId, additionId: addition.id, message: text });
+
+            keep(accepted || arrived() ? [addition] : []);
+
+            return accepted || arrived();
+        } catch {
+
+            if (!isCurrent(current)) break;
+        }
+    }
+
+    keep(arrived() ? [addition] : []);
+
+    return arrived();
 }
 
 /** Re-sends the prompt the server never accepted, with the same id. */

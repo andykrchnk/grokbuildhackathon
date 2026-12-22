@@ -1,4 +1,4 @@
-import type { ActivityEntry, ChatMessageStatus, Suggestion, TeamMember } from '@repo/types';
+import type { ActivityEntry, Addition, ChatMessageStatus, Suggestion, TeamMember } from '@repo/types';
 
 import type { DesignResult } from './results.ts';
 
@@ -10,6 +10,12 @@ export type ToolStep = {
     result?: string;
     files?: string[];
     command?: string;
+};
+
+/** What the user wrote to a run that was already working. */
+export type TurnAddition = Addition & {
+    /** The server has not confirmed it yet. */
+    sending?: boolean;
 };
 
 export type ChatTurn = {
@@ -24,6 +30,8 @@ export type ChatTurn = {
     activity?: readonly ActivityEntry[];
     /** The agents that built it together, lead first; absent when one agent worked alone. */
     team?: readonly TeamMember[];
+    /** What the user added while the reply was written; it stands where the agent read it. */
+    additions?: readonly TurnAddition[];
     /** Why the run failed. */
     reason?: string;
     /** The run did not finish, but its latest version that builds was saved. */

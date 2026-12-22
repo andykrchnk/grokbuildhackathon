@@ -393,6 +393,9 @@ function create({ apiKey, model = 'claude-opus-5-6', effort = 'medium', stallMs 
 
             let cutOff = 0;
 
+            // An answer after a rest is a new paragraph of the reply, not the end of the last one.
+            let resumed = false;
+
             yield { ...base(), type: 'agent.started' };
 
             for (let turn = 0; ; turn++) {
@@ -448,7 +451,9 @@ function create({ apiKey, model = 'claude-opus-5-6', effort = 'medium', stallMs 
                 // Forward only visible text; never raw tool arguments or outputs.
                 for (const block of response.content) {
 
-                    if (block.type === 'text' && block.text.trim()) yield { ...base(), type: 'agent.message', message: block.text };
+                    if (block.type !== 'text' || !block.text.trim()) continue;
+                    yield { ...base(), type: 'agent.message', message: (resumed ? '\n\n' : '') + block.text };
+                    resumed = false;
                 }
 
                 const calls = response.content.filter((block): block is Anthropic.Beta.BetaToolUseBlock => block.type === 'tool_use');
@@ -461,8 +466,11 @@ function create({ apiKey, model = 'claude-opus-5-6', effort = 'medium', stallMs 
 
                     if (!more) return;
                     messages.push({ role: 'user', content: [{ type: 'text', text: more }] });
+                    resumed = true;
                     continue;
                 }
+
+                resumed = false;
 
                 const results: (Anthropic.Beta.BetaToolResultBlockParam | Anthropic.Beta.BetaTextBlockParam)[] = [];
 
@@ -509,7 +517,8 @@ function create({ apiKey, model = 'claude-opus-5-6', effort = 'medium', stallMs 
                 const left = maxTurns - turn - 1;
 
                 const notes = [
-                    inbox?.(),
+                    // Without another round nobody would read it, so it must not count as read.
+                    left ? inbox?.() : undefined,
                     left === 6 ? 'You have ' + left + ' rounds of tool calls left. Bring the design to a state that builds, check it and finish.' : undefined,
                 ];
 

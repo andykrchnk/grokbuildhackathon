@@ -22,6 +22,7 @@ import {
 
 import { useAssembly } from '@/entities/assembly';
 import {
+    addToRun,
     chooseModel,
     chooseTeam,
     draftWith,
@@ -588,6 +589,28 @@ export function AgentDock({ designId, open, onOpenChange, compact = false, side 
 
     const live = phase === 'submitted' || phase === 'streaming';
 
+    const { additions } = useAgentModels();
+
+    // Why a message that should have gone out at once still waits.
+    const [held, setHeld] = useState('');
+
+    const mounted = useRef(true);
+
+    useEffect(() => {
+
+        mounted.current = true;
+
+        return () => {
+
+            mounted.current = false;
+        };
+    }, []);
+
+    useEffect(() => {
+
+        if (!live) setHeld('');
+    }, [live]);
+
     const history = turns.filter((turn) => turn.role === 'user').map((turn) => turn.text);
 
     const blocked = auth.blocked;
@@ -664,6 +687,33 @@ export function AgentDock({ designId, open, onOpenChange, compact = false, side 
         if (talked.current && !talking) composer.current?.querySelector('textarea')?.focus({ preventScroll: true });
         talked.current = talking;
     }, [talking]);
+
+    /** Hands a message to the live run instead of waiting for its end; a run that takes none leaves it first in the queue. */
+    const sendNow = async (item: QueuedMessage) => {
+
+        setHeld('');
+        setQueue((waiting) => waiting.filter(({ id }) => id !== item.id));
+
+        if (!talking) onOpenChange(true);
+
+        if (await addToRun(item.text)) return;
+
+        // Another project is open by now: the message waits in its own.
+        if (!mounted.current) {
+
+            const kept = designId ? drafts.get(designId) : undefined;
+
+            if (designId && kept) drafts.set(designId, { ...kept, queue: [item, ...kept.queue] });
+
+            return;
+        }
+
+        // The queue only sends when a run ends, so after that the message goes out here.
+        if (!liveNow.current && sendPrompt(item.text)) return;
+
+        setQueue((waiting) => [item, ...waiting]);
+        setHeld('This run is about to end, so your message goes out right after it.');
+    };
 
     const pick = (prompt: string) => {
 
@@ -832,6 +882,11 @@ export function AgentDock({ designId, open, onOpenChange, compact = false, side 
                                 </Tool>
                             </div>
                         )}
+                        {held && queue.length > 0 && (
+                            <p role="status" className={cn('px-2 py-1 text-muted-foreground', typeClass('caption'))}>
+                                {held}
+                            </p>
+                        )}
                         {talking && <VoiceStage waiting={queue.length} />}
                         {/* Stays in place while talking: it holds the draft and sends what waits in the queue. */}
                         <div hidden={talking}>
@@ -842,6 +897,8 @@ export function AgentDock({ designId, open, onOpenChange, compact = false, side 
                                 history={history}
                                 queue={queue}
                                 onQueueChange={setQueue}
+                                onSendNow={additions && conversation.session ? (item) => void sendNow(item) : undefined}
+                                sendNowHint="The agent reads it after its current step, then finishes what it started"
                                 disabled={!ready}
                                 // None while the project loads, so nothing that waits is sent too early.
                                 status={!ready ? undefined : live ? phase : phase === 'error' ? 'error' : 'idle'}

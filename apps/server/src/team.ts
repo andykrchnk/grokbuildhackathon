@@ -81,6 +81,8 @@ export interface TeamHost {
     /** The state of the shared design, once everyone is done. */
     review: () => Promise<string>;
     signal: AbortSignal;
+    /** Whether the user has written something the lead has not read, which ends its waiting. */
+    called?: () => boolean;
     /** Specialists of earlier attempts in the same run, kept on show. */
     earlier?: readonly TeamMember[];
     limits?: Partial<TeamLimits>;
@@ -107,7 +109,7 @@ function partsIn(input: unknown): string[] {
     return [...new Set(ids)].filter((id): id is string => IdentifierZod.safeParse(id).success && !gone.has(id)).slice(0, 12);
 }
 
-export function createTeam({ agent, request, tools, emit, show, review, signal, earlier = [], limits }: TeamHost) {
+export function createTeam({ agent, request, tools, emit, show, review, signal, called = () => false, earlier = [], limits }: TeamHost) {
 
     const { workMs, answerMs, waitMs } = { ...LIMITS, ...limits };
 
@@ -214,11 +216,15 @@ export function createTeam({ agent, request, tools, emit, show, review, signal, 
         return [members[0], ...before, ...members.slice(1)];
     }
 
+    function wake() {
+
+        for (const check of [...watchers]) check();
+    }
+
     function update(member: Member, change: Partial<TeamMember> = {}) {
 
         Object.assign(member, change);
-
-        for (const check of [...watchers]) check();
+        wake();
 
         // One agent alone is not a team.
         if (!specialists.length || signal.aborted) return;
@@ -417,13 +423,19 @@ export function createTeam({ agent, request, tools, emit, show, review, signal, 
                     try {
 
                         // Any mail ends the wait: two members that ask each other would otherwise both be stuck.
-                        await until(() => author.mail.length > 0 || isGone(receiver), stop, answerMs);
+                        await until(() => author.mail.length > 0 || isGone(receiver) || (author === lead && called()), stop, answerMs);
                     } finally {
 
                         update(author, { status: 'working', waitingFor: undefined });
                     }
 
                     const answer = author.mail.length > 0;
+
+                    if (!answer && author === lead && called())
+                        return {
+                            text: 'The user wrote to you, see below. ' + receiver.name + ' has not answered yet; its answer comes with a later step.',
+                            detail: 'The user wrote',
+                        };
 
                     return {
                         text: read(author) ?? receiver.name + ' has not answered yet. Go on with a sensible assumption and tell ' + receiver.name + ' what you assumed.',
@@ -682,9 +694,13 @@ export function createTeam({ agent, request, tools, emit, show, review, signal, 
 
             if (!specialists.length) return { text: 'Nobody else is in the team. Start specialists with delegate.', isError: true };
 
-            await until(() => lead.mail.some((mail) => mail.personal) || isQuiet(), stop, waitMs);
+            await until(() => lead.mail.some((mail) => mail.personal) || isQuiet() || called(), stop, waitMs);
 
             const working = specialists.filter(isBusy).length;
+
+            // Nothing about the team is news yet, so the lead can turn to the user at once.
+            if (working && called() && !lead.mail.length)
+                return { text: 'The user wrote to you, see below. The team is still working, so wait for it again afterwards.', detail: 'The user wrote' };
 
             return { text: await summary(), detail: working ? working + ' still working' : 'Everyone is done' };
         },
@@ -698,7 +714,7 @@ export function createTeam({ agent, request, tools, emit, show, review, signal, 
         /** Keeps the lead in the run while others work or have reported something it has not read. */
         async standby(rest: AbortSignal) {
 
-            const ready = () => lead.mail.some((mail) => mail.personal) || isQuiet();
+            const ready = () => lead.mail.some((mail) => mail.personal) || isQuiet() || called();
 
             if (!ready()) {
 
@@ -709,6 +725,8 @@ export function createTeam({ agent, request, tools, emit, show, review, signal, 
 
             return lead.mail.some((mail) => mail.personal) ? summary() : undefined;
         },
+        /** Lets whoever waits look again, because the user wrote. */
+        wake,
         /** Asks everyone to come to an end, because the run is about to. */
         hurry() {
 

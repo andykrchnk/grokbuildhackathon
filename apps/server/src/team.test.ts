@@ -365,6 +365,46 @@ describe('team', () => {
         await team.close();
     });
 
+    test('a message from the user ends the waiting of the lead and nobody else is disturbed', async () => {
+
+        let called = false;
+
+        const { team, lead, member } = setup(
+            {
+                Wheels: async ({ stopped }) => {
+
+                    await stopped;
+                },
+            },
+            { called: () => called },
+        );
+
+        await lead('delegate', { tasks: [task('Wheels')] });
+
+        for (const wait of [() => lead('wait_for_team'), () => lead('ask_teammate', { to: 'Wheels', question: 'How wide?' })]) {
+
+            called = false;
+
+            const waiting = wait();
+
+            await Bun.sleep(5);
+            called = true;
+            team.wake();
+            expect(await waiting).toMatchObject({ text: expect.stringContaining('The user wrote to you'), detail: 'The user wrote' });
+        }
+
+        called = false;
+
+        const resting = team.standby(current.signal);
+
+        await Bun.sleep(5);
+        called = true;
+        team.wake();
+        expect(await resting).toBeUndefined();
+        expect(member('Wheels')?.status).toBe('working');
+        expect(member('Lead')?.status).toBe('working');
+    });
+
     test('a specialist that hangs or breaks is reported to the lead and cannot be written to', async () => {
 
         const { team, lead, member } = setup(

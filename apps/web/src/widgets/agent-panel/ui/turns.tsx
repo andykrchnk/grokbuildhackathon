@@ -1,7 +1,7 @@
 import { ArrowRight, Film, KeyRound, Package, RotateCw } from 'lucide-react';
 
 import { useAssembly } from '@/entities/assembly';
-import { openDesignResult, useAgentAuth, type ChatTurn, type DesignResult, type ToolStep } from '@/features/send-prompt';
+import { interleave, openDesignResult, useAgentAuth, type ChatTurn, type DesignResult, type ToolStep, type TurnAddition } from '@/features/send-prompt';
 import { fontWeights } from '@/shared/lib/font-weight';
 import type { IconName } from '@/shared/lib/icon-context';
 import { typeClass } from '@/shared/lib/size-context';
@@ -201,6 +201,33 @@ function Unfinished({ turn, onContinue }: { turn: ChatTurn; onContinue?: () => v
     );
 }
 
+/** What the user wrote to the run while it worked, and whether the agent has it. */
+function AddedMessage({ addition, live, last }: { addition: TurnAddition; live: boolean; last: boolean }) {
+
+    const read = addition.after !== undefined;
+
+    // Once the agent went on writing, its reply says that it knows.
+    const state = read
+        ? live && last
+            ? 'Read by the agent'
+            : ''
+        : addition.sending
+          ? 'Sending…'
+          : live
+            ? 'The agent reads this after its current step'
+            : 'Not read before the run ended';
+
+    return (
+        <div className="flex flex-col items-end gap-1">
+            {/* The stock bubble has the panel's own gray in dark. */}
+            <ChatMessage from="user" className="[&>div]:bg-active">
+                {addition.text}
+            </ChatMessage>
+            {state && <p className={cn('text-muted-foreground', typeClass('caption'))}>{state}</p>}
+        </div>
+    );
+}
+
 interface AssistantTurnProps {
     turn: ChatTurn;
     /** Set while this reply's run is live. */
@@ -213,7 +240,7 @@ export function AssistantTurn({ turn, activity, onContinue }: AssistantTurnProps
 
     const live = activity !== undefined;
 
-    const body = withoutNextPrompt(turn.text);
+    const pieces = interleave(withoutNextPrompt(turn.text), turn.additions);
 
     const showResult = turn.result && (turn.text || turn.tools.length > 0 || !live);
 
@@ -264,7 +291,13 @@ export function AssistantTurn({ turn, activity, onContinue }: AssistantTurnProps
                         </ThinkingSteps>
                     )
                 )}
-                {body && <Markdown text={body} />}
+                {pieces.map((piece, index) =>
+                    piece.kind === 'text' ? (
+                        <Markdown key={'text-' + index} text={piece.text} />
+                    ) : (
+                        <AddedMessage key={piece.addition.id} addition={piece.addition} live={live} last={index === pieces.length - 1} />
+                    ),
+                )}
                 {showResult && turn.result && <ResultCard result={turn.result} />}
                 {!live && (turn.status === 'failed' || turn.status === 'cancelled') && <Unfinished turn={turn} onContinue={onContinue} />}
             </div>

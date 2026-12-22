@@ -206,7 +206,8 @@ test('an agent that is done can be given more and keeps the whole conversation',
     });
 
     expect(error).toBeUndefined();
-    expect(lines(events)).toEqual(['agent.started', 'agent.message: The wheel is built.', 'agent.message: The bore is wider.']);
+    // The second answer is a paragraph of its own.
+    expect(lines(events)).toEqual(['agent.started', 'agent.message: The wheel is built.', 'agent.message: \n\nThe bore is wider.']);
     expect(bodies[1]!.messages.slice(-2)).toMatchObject([
         { role: 'assistant', content: [{ type: 'text', text: 'The wheel is built.' }] },
         { role: 'user', content: [{ type: 'text', text: 'Review to you: widen the bore' }] },

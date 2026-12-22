@@ -38,7 +38,7 @@ import {
     type TalkReply,
 } from '@repo/types';
 
-import { isFinished } from './chat-run.ts';
+import { isFinished, spokenTurns } from './chat-run.ts';
 import { $$designs, requireDb } from './designs.ts';
 import { locate } from './locate.ts';
 import { $$messages, type MessageDocument } from './messages.ts';
@@ -391,7 +391,7 @@ function describeRun(last: MessageDocument | undefined) {
 
 function describeConversation(messages: MessageDocument[]): string[] {
 
-    const write = (recent: MessageDocument[], request: number, reply: number) =>
+    const write = (recent: ReturnType<typeof spokenTurns>, request: number, reply: number) =>
         recent.length
             ? 'Conversation (oldest first)\n' +
               recent
@@ -402,7 +402,7 @@ function describeConversation(messages: MessageDocument[]): string[] {
                   .join('\n')
             : '';
 
-    const spoken = messages.filter((message) => message.content.trim());
+    const spoken = messages.flatMap(spokenTurns);
 
     return [write(spoken.slice(-10), 600, 500), write(spoken.slice(-10), 600, 160), write(spoken.slice(-4), 300, 120)];
 }

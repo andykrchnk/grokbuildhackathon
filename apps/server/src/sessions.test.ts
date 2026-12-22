@@ -766,6 +766,98 @@ test('a team builds in the shared files, talks and leaves one design and its own
     }
 });
 
+test('what the user adds is read in the same conversation, which then returns to the original request', async () => {
+
+    const heard: (string | undefined)[] = [];
+
+    const written = Promise.withResolvers<void>();
+
+    const running = Promise.withResolvers<void>();
+
+    const run = await toolRun(
+        async function* (_input, tools, { inbox, standby }) {
+
+            const { signal } = new AbortController();
+
+            running.resolve();
+            await written.promise;
+            await call(tools, 'apply_edits', firstVersion);
+            heard.push(inbox!(), inbox!());
+            yield { type: 'agent.message', message: 'The wheel becomes red.' };
+
+            // Finished with the wish, it still has to look at the original request.
+            heard.push(await standby!(signal));
+            yield { type: 'agent.message', message: 'DONE' };
+            heard.push(await standby!(signal));
+        },
+        undefined,
+        undefined,
+        { request: 'Build an axle with a wheel' },
+    );
+
+    try {
+
+        await running.promise;
+
+        const wish = { id: 'wish-1', text: 'Make the wheel red' };
+
+        expect(run.sessions.add('draft', wish)).toBe(true);
+        // A retry after a lost answer.
+        expect(run.sessions.add('draft', wish)).toBe(true);
+        expect(run.sessions.add('other', wish)).toBe(false);
+        written.resolve();
+
+        expect(await run.last).toMatchObject({ type: 'agent.completed', preview: true });
+
+        const [news, nothing, check, end] = heard;
+
+        expect(news).toContain('<user_message>\nMake the wheel red\n</user_message>');
+        expect(news).toContain('Build an axle with a wheel');
+        expect(nothing).toBeUndefined();
+        expect(check).toContain('compare the design and your replies with everything the user asked for');
+        expect(check).toContain('Build an axle with a wheel');
+        expect(check).toContain('Make the wheel red');
+        expect(end).toBeUndefined();
+        // Its confirmation is for the host, not for the user.
+        expect(run.events.flatMap((event) => (event.type === 'agent.message' ? [event.message] : []))).toEqual(['The wheel becomes red.']);
+        expect(run.events.filter((event) => event.type.startsWith('agent.addition'))).toMatchObject([
+            { type: 'agent.addition', additionId: 'wish-1', text: 'Make the wheel red' },
+            { type: 'agent.addition.read', additionIds: ['wish-1'] },
+        ]);
+        expect(run.sessions.add('draft', { id: 'late', text: 'Too late' })).toBe(false);
+    } finally {
+
+        await run.cleanup();
+    }
+});
+
+test('a run without additions ends as before, and one that has ended its conversation takes none', async () => {
+
+    let accepted: boolean | undefined;
+
+    let more: string | undefined = 'not asked';
+
+    const run = await toolRun(async function* (_input, tools, { standby }) {
+
+        await call(tools, 'apply_edits', firstVersion);
+        yield { type: 'agent.message', message: 'Built.' };
+        more = await standby!(new AbortController().signal);
+        accepted = run.sessions.add('draft', { id: 'late', text: 'One more thing' });
+    });
+
+    try {
+
+        expect(await run.last).toMatchObject({ type: 'agent.completed' });
+        expect(more).toBeUndefined();
+        expect(accepted).toBe(false);
+        expect(run.events.some((event) => event.type.startsWith('agent.addition'))).toBe(false);
+        expect(run.sessions.additions).toBe(true);
+    } finally {
+
+        await run.cleanup();
+    }
+});
+
 test('the lead is told to bring in a team only when the user asked for one', async () => {
 
     for (const withTeam of [true, undefined]) {

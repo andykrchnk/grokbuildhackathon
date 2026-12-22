@@ -51,6 +51,20 @@ describe('reduceRunEvent', () => {
         expect(state.content).toBe('');
     });
 
+    test('what the user adds takes its place in the reply once it is read', () => {
+
+        const waiting = run([event({ type: 'agent.message', message: 'Building.' }), event({ type: 'agent.addition', additionId: 'a', text: 'Use steel' })]);
+
+        expect(waiting.additions).toMatchObject([{ id: 'a', text: 'Use steel' }]);
+        expect('after' in waiting.additions[0]!).toBe(false);
+
+        const read = run([event({ type: 'agent.addition.read', additionIds: ['a', 'unknown'] }), event({ type: 'agent.message', message: 'Steel it is.' })], waiting);
+
+        expect(read.additions).toMatchObject([{ id: 'a', after: 'Building.'.length }]);
+        expect(read.content).toBe('Building.\n\nSteel it is.');
+        expect(run([event({ type: 'agent.addition.read', additionIds: ['a'] })], read).additions).toBe(read.additions);
+    });
+
     test('a failed tool without a start is recorded as an error ref', () => {
 
         expect(run([event({ type: 'agent.tool.completed', callId: 'c2', tool: 'Edit', success: false })]).tools).toEqual([{ callId: 'c2', tool: 'Edit', status: 'error' }]);
@@ -194,6 +208,27 @@ describe('composePrompt', () => {
 
         expect(composePrompt({ history, text: 'continue', modelName: 'Lever' })).toContain('Your previous run stopped before it finished.');
         expect(composePrompt({ history, text: 'continue' })).not.toContain('Your previous run stopped');
+    });
+
+    test('history says what the user added during a run, also when nobody read it', () => {
+
+        const prompt = composePrompt({
+            history: [
+                { role: 'user', content: 'Build a cart' },
+                {
+                    role: 'assistant',
+                    content: '',
+                    status: 'cancelled',
+                    additions: [
+                        { id: 'a', at: '2026-01-01T00:00:00.000Z', text: 'Use steel', after: 0 },
+                        { id: 'b', at: '2026-01-01T00:01:00.000Z', text: 'Add a handle' },
+                    ],
+                },
+            ],
+            text: 'continue',
+        });
+
+        expect(prompt).toContain('user: Build a cart\nuser (added while you worked): Use steel\nuser (not read before the run ended): Add a handle\n');
     });
 
     test('a long history is never cut inside an emoji', () => {

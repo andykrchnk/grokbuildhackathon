@@ -50,7 +50,7 @@ export function chooseTeam(team: boolean) {
     write(teamKey, team ? 'on' : undefined);
 }
 
-/** The models the design agent offers, default first, and whether it can lead a team. A saved pick the server no longer offers is dropped. */
+/** The models the design agent offers, default first, whether it can lead a team and whether a run reads messages while it works. A saved pick the server no longer offers is dropped. */
 export function useAgentModels() {
 
     const query = useQuery({ queryKey: ['agent-models'], queryFn: loadModels, staleTime: Infinity, retry: false, refetchOnWindowFocus: false });
@@ -64,5 +64,5 @@ export function useAgentModels() {
         if (query.data && model && !query.data.models.some((option) => option.id === model)) chooseModel(undefined);
     }, [query.data, model]);
 
-    return { models, selected: models.find((option) => option.id === model) ?? models[0], teams: query.data?.teams ?? false };
+    return { models, selected: models.find((option) => option.id === model) ?? models[0], teams: query.data?.teams ?? false, additions: query.data?.additions ?? false };
 }

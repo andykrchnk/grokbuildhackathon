@@ -1,5 +1,6 @@
 import { z } from 'zod';
 
+import { ADDITIONS_MAX, CHAT_MESSAGE_MAX } from './addition.ts';
 import { IdentifierZod, ModelIdZod } from './common.ts';
 import { ArtifactZod, IterationZod, TaskZod } from './experiment.ts';
 import { TransformZod } from './geometry.ts';
@@ -90,6 +91,9 @@ export const ExperimentEventZod = z.discriminatedUnion('type', [
     z.object({ ...agent, type: z.literal('agent.building') }),
     // The whole team as it is now, lead first; sent whenever anyone in it changes.
     z.object({ ...agent, type: z.literal('agent.team'), members: z.array(TeamMemberZod).max(20) }),
+    // The user wrote to the run while it works, and later: the agent has read it.
+    z.object({ ...agent, type: z.literal('agent.addition'), additionId: IdentifierZod, text: z.string().min(1).max(CHAT_MESSAGE_MAX) }),
+    z.object({ ...agent, type: z.literal('agent.addition.read'), additionIds: z.array(IdentifierZod).min(1).max(ADDITIONS_MAX) }),
     z.object({ ...agent, type: z.literal('agent.preview'), revision: z.int().positive() }),
     // The picture a reviewer is about to judge, as base64: two views of the design, or eight frames of its iteration's simulation.
     z.object({ ...agent, type: z.literal('agent.review'), iterationId: IdentifierZod.optional(), png: z.base64() }),

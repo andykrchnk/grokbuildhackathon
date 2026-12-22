@@ -218,6 +218,73 @@ for (const backend of testBackends()) {
             await settled(caller, design.id);
         });
 
+        test('a message for the running reply is kept with it and reaches the agent', async () => {
+
+            const heard = Promise.withResolvers<string | undefined>();
+
+            const running = Promise.withResolvers<{ inbox?: () => string | undefined; release: () => void }>();
+
+            const provider: AgentProvider = {
+                hostTools: true,
+                async *run(request, _tools, options) {
+
+                    const base = { timestamp: new Date().toISOString(), experimentId: request.experimentId, sessionId: request.sessionId };
+
+                    const released = Promise.withResolvers<void>();
+
+                    if (request.role === 'planner') {
+
+                        yield {
+                            ...base,
+                            eventId: crypto.randomUUID(),
+                            type: 'agent.message',
+                            message: '{"seconds":4,"part":"output","axis":"x","driver":null,"checks":[],"unsupported":[]}',
+                        };
+
+                        return;
+                    }
+
+                    yield { ...base, eventId: crypto.randomUUID(), type: 'agent.message', message: 'Building.' };
+                    running.resolve({ inbox: options?.inbox, release: released.resolve });
+                    await released.promise;
+                    heard.resolve(options?.inbox?.());
+                    yield { ...base, eventId: crypto.randomUUID(), type: 'agent.message', message: 'Steel it is.' };
+                },
+                async cancel() {},
+            };
+
+            const caller = appRouter.createCaller({
+                ...createContext(root, provider, {
+                    compile: async () => {
+
+                        throw new Error('not needed');
+                    },
+                }),
+                db: database.db,
+            });
+
+            const design = await caller.design.create({ name: 'Lever' });
+
+            const wish = { designId: design.id, additionId: 'wish-1', message: 'Use steel' };
+
+            // Nothing runs, so it is an ordinary message.
+            expect(await caller.agent.addToRun(wish)).toEqual({ accepted: false });
+            await caller.agent.sendMessage({ designId: design.id, clientMessageId: 'client-1', message: 'Design a lever' });
+
+            const { release } = await running.promise;
+
+            expect(await caller.agent.addToRun(wish)).toEqual({ accepted: true });
+            expect(await caller.agent.addToRun(wish)).toEqual({ accepted: true });
+            await expect(caller.agent.addToRun({ ...wish, message: ' ' })).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+            release();
+            expect(await heard.promise).toContain('Use steel');
+
+            const [, reply] = await settled(caller, design.id);
+
+            expect(reply).toMatchObject({ content: 'Building.\n\nSteel it is.', additions: [{ id: 'wish-1', text: 'Use steel', after: 9 }] });
+            expect(await caller.agent.addToRun({ ...wish, additionId: 'late' })).toEqual({ accepted: false });
+        });
+
         test('a new message while a run is active is refused before anything is stored', async () => {
 
             const { caller } = setup('hang');

@@ -258,7 +258,7 @@ async function lead({ request, use, think, say, listen, rest }: Actor) {
         return;
     }
 
-    if (files[0]!.trim()) return change({ use, think, say }, files[1]!);
+    if (files[0]!.trim()) return change({ use, think, rest }, files[1]!);
 
     await think('Splitting the rover into chassis, wheels and sensor mast');
     say('I will build a small four-wheel rover: first the chassis with its axles, then a team adds the wheels and a sensor mast while I close the deck.');
@@ -299,7 +299,7 @@ async function lead({ request, use, think, say, listen, rest }: Actor) {
 
     if (/asks you/.test(news)) await use('send_message', { to: 'Mast', text: 'Put it at x = 40, z = 0 on deck, whose top is at y = 53 mm. Stay under y = 120 mm.' });
 
-    for (let waited = await use('wait_for_team'); /Still working/.test(waited.text); waited = await use('wait_for_team'));
+    for (let waited = await use('wait_for_team'); /still working/i.test(waited.text); waited = await use('wait_for_team'));
 
     await use('view_design', { views: ['iso', 'right', 'top'] });
     await use('run_simulation', { seconds: 4, part: 'chassis', axis: 'x' });
@@ -313,7 +313,7 @@ async function lead({ request, use, think, say, listen, rest }: Actor) {
 }
 
 /** Any later request: one visible change, so follow-ups can be tried too. */
-async function change({ use, think, say }: Pick<Actor, 'use' | 'think' | 'say'>, assembly: string) {
+async function change({ use, think, rest }: Pick<Actor, 'use' | 'think' | 'rest'>, assembly: string) {
 
     const { parts } = JSON.parse(assembly) as { parts: { id: string; material: { color?: string } }[] };
 
@@ -325,7 +325,7 @@ async function change({ use, think, say }: Pick<Actor, 'use' | 'think' | 'say'>,
     await use('view_design', { views: ['iso'] });
     await use('apply_edits', { summary: 'Recolor ' + target.id, parts: [{ ...target, material: { ...target.material, color } }] });
     await use('run_simulation', { seconds: 3 });
-    say(
+    await rest(
         'I recolored `' +
             target.id +
             '` and ran the simulation again. This is the local demo, a scripted run without an AI model, so it makes the same kind of change whatever you ask.',
@@ -422,9 +422,27 @@ export function createDemoProvider({ pace = 1 }: { pace?: number } = {}): AgentP
             // What arrived with a tool result, until the script asks for it.
             let unread = '';
 
+            /** Answers what the user wrote during the run, which no script can foresee; the rest is news from the team. */
+            const answer = (news: string) => {
+
+                if (!news.includes('The user wrote to you while you work')) return news;
+
+                const [said] = news.slice(news.indexOf('The user wrote to you while you work')).match(/(?<=<user_message>\n)[\s\S]*?(?=\n<\/user_message>)/) ?? [''];
+
+                emit({
+                    type: 'agent.message',
+                    message:
+                        '\n\nI read your message “' +
+                        said +
+                        '”. Claude would work it in now. This scripted demo only shows where it arrives and goes on with the first request.\n\n',
+                });
+
+                return news.slice(0, news.indexOf('The user wrote to you while you work')).trim();
+            };
+
             const collect = () => {
 
-                unread += inbox?.() ?? '';
+                unread += answer(inbox?.() ?? '');
             };
 
             const actor: Actor = {
@@ -477,10 +495,22 @@ export function createDemoProvider({ pace = 1 }: { pace?: number } = {}): AgentP
 
                     emit({ type: 'agent.message', message: report });
 
-                    // The report must be read before the agent counts as done.
-                    while (queue.length) await delay(5, undefined, { signal });
+                    for (;;) {
 
-                    return standby?.(signal);
+                        // The report must be read before the agent counts as done.
+                        while (queue.length) await delay(5, undefined, { signal });
+
+                        const more = await standby?.(signal);
+
+                        if (!more) return undefined;
+
+                        const news = answer(more);
+
+                        // What is left is work for the script. A question whether all is done has one answer here.
+                        if (news && !news.includes('write only the word DONE')) return news;
+
+                        if (news) emit({ type: 'agent.message', message: 'DONE' });
+                    }
                 },
             };
 
@@ -488,9 +518,9 @@ export function createDemoProvider({ pace = 1 }: { pace?: number } = {}): AgentP
 
             const name = request.role === 'specialist' ? /You are "([^"]+)"/.exec(request.instructions)?.[1] : undefined;
 
-            const answer = sideAnswers[request.role ?? ''];
+            const fixed = sideAnswers[request.role ?? ''];
 
-            const script = answer ? async ({ say }: Actor) => say(answer) : name ? scripts[name] : lead;
+            const script = fixed ? async ({ say }: Actor) => say(fixed) : name ? scripts[name] : lead;
 
             let done = false;
 

@@ -39,6 +39,7 @@ import {
     type ExperimentStore,
 } from '@repo/harness';
 
+import { createAdditions } from './additions.ts';
 import { createDesignTools } from './design-tools.ts';
 import { locate } from './locate.ts';
 import { createTeam, type TeamLimits } from './team.ts';
@@ -78,6 +79,8 @@ export interface GenerationOptions {
     model?: string;
     /** The user wants specialists in this run, whatever the size of the request. */
     withTeam?: boolean;
+    /** The user's own words, when the message also carries earlier turns. */
+    request?: string;
 }
 
 export interface SessionOptions {
@@ -118,9 +121,19 @@ export function createSessions(
 
     const agent = $$agent.create(provider);
 
-    const active = new Map<string, { sessionId: string; controller: AbortController; draft?: { revision: number; model: DesignPreview } }>();
+    // Host tools come with a conversation that goes on between its steps, which a team and what the user adds both need.
+    const steerable = Boolean(provider.hostTools && sandbox?.compile);
 
-    async function sendMessage(experimentId: string, message: string, { visualReview, autoEvaluate, live, quickSketch, model, withTeam }: GenerationOptions = {}) {
+    const active = new Map<
+        string,
+        { sessionId: string; controller: AbortController; add: (addition: { id: string; text: string }) => boolean; draft?: { revision: number; model: DesignPreview } }
+    >();
+
+    async function sendMessage(
+        experimentId: string,
+        message: string,
+        { visualReview, autoEvaluate, live, quickSketch, model, withTeam, request = message }: GenerationOptions = {},
+    ) {
 
         const target = await locate({ store, snapshots }, experimentId);
 
@@ -138,7 +151,26 @@ export function createSessions(
 
         const controller = new AbortController();
 
-        active.set(experimentId, { sessionId, controller });
+        const base = () => ({ experimentId, sessionId, eventId: crypto.randomUUID(), timestamp: new Date().toISOString() });
+
+        /** The agents that work on the design right now. */
+        let crew: ReturnType<typeof createTeam> | undefined;
+
+        const additions = createAdditions({ request, emit: (event) => store.emit?.({ ...base(), ...event }) });
+
+        active.set(experimentId, {
+            sessionId,
+            controller,
+            add(addition) {
+
+                if (!steerable || controller.signal.aborted || !additions.add(addition)) return false;
+
+                // The lead may be waiting for its team.
+                crew?.wake();
+
+                return true;
+            },
+        });
 
         const started = Date.now();
 
@@ -159,8 +191,6 @@ export function createSessions(
         let total: ReturnType<typeof setTimeout> | undefined;
 
         let draft: InitialDraft | undefined;
-
-        const base = () => ({ experimentId, sessionId, eventId: crypto.randomUUID(), timestamp: new Date().toISOString() });
 
         async function inspect(
             role: 'planner' | 'reviewer' | 'observer' | 'repair',
@@ -290,14 +320,12 @@ export function createSessions(
 
         let toldToFinish = false;
 
-        /** The agents that work on the design right now. */
-        let crew: ReturnType<typeof createTeam> | undefined;
-
         function wrapUp() {
 
             if (toldToFinish || Date.now() - started < limits.wrapUpMs) return undefined;
             toldToFinish = true;
             crew?.hurry();
+            additions.close();
 
             return WRAP_UP;
         }
@@ -492,6 +520,10 @@ export function createSessions(
 
             crew = team;
 
+            if (!toldToFinish) additions.reopen();
+
+            const brief = additions.brief(message);
+
             const events = $$agent.run(
                 agent,
                 {
@@ -500,7 +532,7 @@ export function createSessions(
                     model,
                     workspace,
                     task,
-                    message: reviewImage ? 'Visual review of the current draft. First read preview.png. Then read both source files. Original request: ' + message : message,
+                    message: reviewImage ? 'Visual review of the current draft. First read preview.png. Then read both source files. Original request: ' + brief : brief,
                     visualReview: Boolean(reviewImage),
                     previousIterations: history,
                     instructions:
@@ -521,8 +553,17 @@ export function createSessions(
                 },
                 tools,
                 {
-                    inbox: () => [team?.inbox(), wrapUp()].filter(Boolean).join('\n\n') || undefined,
-                    ...(team ? { standby: team.standby } : {}),
+                    inbox: () => [team?.inbox(), additions.read(), wrapUp()].filter(Boolean).join('\n\n') || undefined,
+                    ...(team
+                        ? {
+                              standby: async (rest: AbortSignal) => {
+
+                                  const news = await team.standby(rest);
+
+                                  return news ? [news, additions.read()].filter(Boolean).join('\n\n') : additions.last();
+                              },
+                          }
+                        : {}),
                 },
             );
 
@@ -549,6 +590,8 @@ export function createSessions(
                     if (event.type === 'agent.tool.started' && /^(write|edit|strreplace)$/i.test(event.tool)) sandbox?.prewarm?.(controller.signal);
 
                     if (sketch && event.type === 'agent.tool.completed' && event.success) await draw(workspace);
+
+                    if (event.type === 'agent.message' && additions.isConfirmation(event.message)) continue;
                     store.emit?.(event);
                     team?.follow(event);
                 }
@@ -590,6 +633,7 @@ export function createSessions(
                 signal: controller.signal,
                 earlier: roster,
                 limits: limits.team,
+                called: additions.waiting,
                 tools: (member, changed) =>
                     member === LEAD
                         ? createDesignTools({
@@ -646,6 +690,7 @@ export function createSessions(
         function finish(success: boolean, preview = false, error?: unknown) {
 
             sketchController.abort();
+            additions.close();
 
             void settle(success, error).then(({ saved, stored }) => {
 
@@ -1067,6 +1112,12 @@ export function createSessions(
         return { sessionId };
     }
 
+    /** Gives the run what the user just wrote. False when no run is there to read it. */
+    function add(experimentId: string, addition: { id: string; text: string }) {
+
+        return active.get(experimentId)?.add(addition) ?? false;
+    }
+
     async function cancel(experimentId: string, sessionId: string) {
 
         const session = active.get(experimentId);
@@ -1157,5 +1208,5 @@ export function createSessions(
         }
     }
 
-    return { sendMessage, cancel, preview, isActive, isFull, enhance, models: provider.models ?? [], teams: Boolean(provider.hostTools && sandbox?.compile) };
+    return { sendMessage, add, cancel, preview, isActive, isFull, enhance, models: provider.models ?? [], teams: steerable, additions: steerable };
 }

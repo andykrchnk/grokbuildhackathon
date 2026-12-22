@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import {
+    AddToRunResultZod,
     AgentModelZod,
     ChatMessageZod,
     DesignPreviewZod,
@@ -9,6 +10,7 @@ import {
     IdentifierZod,
     SendMessageResultZod,
     SuggestionZod,
+    type AddToRunInput,
     type ExperimentEvent,
     type ExperimentInput,
     type SendMessageInput,
@@ -237,10 +239,10 @@ export function loadHistory(designId: string, signal?: AbortSignal) {
     });
 }
 
-/** Models the design agent can run, default first and empty when the provider offers no choice, and whether it can lead a team. */
+/** Models the design agent can run, default first and empty when the provider offers no choice, whether it can lead a team, and whether a run reads messages while it works. */
 export function loadModels() {
 
-    return call('agent.models', z.object({ models: z.array(AgentModelZod), teams: z.boolean().default(false) }), {
+    return call('agent.models', z.object({ models: z.array(AgentModelZod), teams: z.boolean().default(false), additions: z.boolean().default(false) }), {
         cache: 'no-store',
         signal: AbortSignal.timeout(15000),
     });
@@ -296,6 +298,19 @@ export function sendMessage(input: SendMessageInput) {
         body: JSON.stringify({ designId: input.designId, clientMessageId: input.clientMessageId, message: input.message, model: input.model, team: input.team }),
         signal: AbortSignal.timeout(20000),
     });
+}
+
+/** Gives the live run a message it reads with its next step; repeating it with the same ID is harmless. */
+export async function addToRun(input: AddToRunInput) {
+
+    const { accepted } = await call('agent.addToRun', AddToRunResultZod, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(input),
+        signal: AbortSignal.timeout(10000),
+    });
+
+    return accepted;
 }
 
 /**

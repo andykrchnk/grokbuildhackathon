@@ -1,4 +1,15 @@
-import { recordActivity, recordTeam, type ActivityEntry, type ChatMessage, type ChatMessageStatus, type ChatToolRef, type ExperimentEvent, type TeamMember } from '@repo/types';
+import {
+    recordActivity,
+    recordAddition,
+    recordTeam,
+    type ActivityEntry,
+    type Addition,
+    type ChatMessage,
+    type ChatMessageStatus,
+    type ChatToolRef,
+    type ExperimentEvent,
+    type TeamMember,
+} from '@repo/types';
 
 // Pure rules for server-stored chat: how run events become an assistant
 // message, when a send is a retry, and when a stored run was interrupted.
@@ -10,6 +21,8 @@ export interface RunState {
     activity: readonly ActivityEntry[];
     /** The agents that work on it together; empty while one agent does it all. */
     team: readonly TeamMember[];
+    /** What the user wrote to it while it worked. */
+    additions: readonly Addition[];
     /** Why the run failed. */
     reason?: string;
     status: ChatMessageStatus;
@@ -28,7 +41,7 @@ const MAX_TOOLS = 200;
 
 export function createRunState(): RunState {
 
-    return { content: '', tools: [], activity: [], team: [], status: 'streaming', afterTool: false, seen: new Set() };
+    return { content: '', tools: [], activity: [], team: [], additions: [], status: 'streaming', afterTool: false, seen: new Set() };
 }
 
 export function isFinished(status: ChatMessageStatus) {
@@ -60,7 +73,12 @@ export function reduceRunEvent({ state, event, sessionId }: { state: RunState; e
 
     const seen = new Set(state.seen).add(event.eventId);
 
-    return { ...reduceReply({ ...state, seen }, event), activity: recordActivity(state.activity, event), team: recordTeam(state.team, event) };
+    return {
+        ...reduceReply({ ...state, seen }, event),
+        activity: recordActivity(state.activity, event),
+        team: recordTeam(state.team, event),
+        additions: recordAddition(state.additions, event, state.content.trimEnd().length),
+    };
 }
 
 function reduceReply(state: RunState, event: ExperimentEvent): RunState {
@@ -87,6 +105,9 @@ function reduceReply(state: RunState, event: ExperimentEvent): RunState {
                 ...state,
                 tools: upsertTool(state.tools, { callId: event.callId.slice(0, 200), tool: event.tool.slice(0, 100), status: event.success ? 'complete' : 'error' }),
             };
+        case 'agent.addition.read':
+            // What follows answers the user, so it starts a paragraph of its own.
+            return { ...state, afterTool: true };
         case 'agent.failed':
             return { ...state, status: 'failed', reason: event.reason };
         case 'agent.completed':
@@ -135,6 +156,15 @@ const INTERRUPTED =
 const RESTARTED =
     'The earlier CAD model of this design could not be loaded, so both design files are empty. If the current request needs the model, rebuild it from the conversation first, then apply the request. Tell the user in one sentence that the earlier model was unavailable.';
 
+/** One message as the turns it stands for: what the user added while a reply was written comes before it. */
+export function spokenTurns({ role, content, additions = [] }: Pick<ChatMessage, 'role' | 'content' | 'additions'>) {
+
+    return [
+        ...additions.map(({ text, after }) => ({ role: 'user' as const, content: text, note: after === undefined ? 'not read before the run ended' : 'added while you worked' })),
+        { role, content, note: undefined },
+    ].filter((turn) => turn.content.trim());
+}
+
 /**
  * Builds the agent prompt from the stored conversation, as the web client used to.
  * `restarted` means the conversation describes a model whose files are gone.
@@ -145,16 +175,16 @@ export function composePrompt({
     modelName,
     restarted = false,
 }: {
-    history: (Pick<ChatMessage, 'role' | 'content'> & { status?: ChatMessageStatus })[];
+    history: (Pick<ChatMessage, 'role' | 'content' | 'additions'> & { status?: ChatMessageStatus })[];
     text: string;
     modelName?: string;
     restarted?: boolean;
 }) {
 
     const recent = history
-        .filter((message) => message.content.trim())
+        .flatMap(spokenTurns)
         .slice(-HISTORY_TURNS)
-        .map((message) => message.role + ': ' + message.content)
+        .map(({ role, content, note }) => role + (note ? ' (' + note + ')' : '') + ': ' + content)
         .join('\n')
         .slice(-HISTORY_CHARACTERS)
         // The cut may fall inside an emoji, and half of one is not valid text.

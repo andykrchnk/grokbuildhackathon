@@ -1,9 +1,11 @@
 import {
     ActivityEntryZod,
+    AdditionZod,
     ChatMessageZod,
     SuggestionZod,
     TeamMemberZod,
     type ActivityEntry,
+    type Addition,
     type ChatMessage,
     type ChatMessageStatus,
     type ChatToolRef,
@@ -30,6 +32,8 @@ export interface MessageDocument {
     /** What the run did, in order; never raw tool arguments or results. */
     activity?: ActivityEntry[];
     team?: TeamMember[];
+    /** What the user wrote to the run while it worked. */
+    additions?: Addition[];
     reason?: string;
     suggestions?: Suggestion[];
     finishedAt?: Date;
@@ -105,6 +109,7 @@ function toChatMessage(document: MessageDocument): ChatMessage {
         tools: document.tools,
         ...(document.activity ? { activity: readable(ActivityEntryZod, document.activity) } : {}),
         ...(team.length ? { team } : {}),
+        ...(document.additions?.length ? { additions: readable(AdditionZod, document.additions) } : {}),
         ...(document.reason ? { reason: document.reason } : {}),
         ...(document.suggestions ? { suggestions: readable(SuggestionZod, document.suggestions) } : {}),
         ...(document.finishedAt ? { finishedAt: document.finishedAt.toISOString() } : {}),
@@ -215,7 +220,7 @@ async function claimReply({ db, reply }: { db: Db; reply: MessageDocument }) {
         {
             $set: { status: 'pending', content: '', tools: [], dispatchToken: crypto.randomUUID(), updatedAt: new Date() },
             // Nothing of the failed attempt belongs to the new one.
-            $unset: { reason: '', finishedAt: '', activity: '', team: '', suggestions: '', iterationIndex: '' },
+            $unset: { reason: '', finishedAt: '', activity: '', team: '', additions: '', suggestions: '', iterationIndex: '' },
         },
         { returnDocument: 'after' },
     );
@@ -232,7 +237,9 @@ async function list({ db, designId }: { db: Db; designId: string }) {
     return (await collection({ db })).find({ designId }).sort({ seq: 1 }).toArray();
 }
 
-type MessagePatch = Partial<Pick<MessageDocument, 'sessionId' | 'content' | 'status' | 'tools' | 'activity' | 'team' | 'reason' | 'suggestions' | 'finishedAt' | 'iterationIndex'>>;
+type MessagePatch = Partial<
+    Pick<MessageDocument, 'sessionId' | 'content' | 'status' | 'tools' | 'activity' | 'team' | 'additions' | 'reason' | 'suggestions' | 'finishedAt' | 'iterationIndex'>
+>;
 
 /** Updates a message; with onlyOpen, a message that already finished is left untouched. */
 async function update({ db, id, patch, onlyOpen = false }: { db: Db; id: string; patch: MessagePatch; onlyOpen?: boolean }) {

@@ -24,7 +24,7 @@ import { fontWeights } from '@/shared/lib/font-weight';
 import { spring } from '@/shared/lib/springs';
 import { omit } from '@/shared/lib/omit';
 import { nestedRadius, useShape } from '@/shared/lib/shape-context';
-import { SizeProvider, useSize, fieldTouchClass, type SizeVariant } from '@/shared/lib/size-context';
+import { SizeProvider, useSize, fieldTouchClass, typeClass, type SizeVariant } from '@/shared/lib/size-context';
 import { useIcons } from '@/shared/lib/icon-context';
 import { surfaceClasses } from '@/shared/lib/surface-classes';
 import { SurfaceProvider } from '@/shared/lib/surface-context';
@@ -210,6 +210,13 @@ interface InputMessageProps extends Omit<HTMLAttributes<HTMLDivElement>, 'onChan
      *  `false` to suppress them and render the queue yourself (e.g. as full-width
      *  rows above the composer) — enqueue + auto-dispatch still run. */
     showQueue?: boolean;
+    /** Offers "Send now" on queued messages, and on the draft with Cmd/Ctrl+Enter,
+     *  while the assistant is busy. A queued message is still in `queue` then; the
+     *  consumer takes it out. Omit it when a running reply cannot take another
+     *  message. */
+    onSendNow?: (item: QueuedMessage) => void;
+    /** What "Send now" does, in the tooltip of the control. */
+    sendNowHint?: string;
     /** Previously-sent messages, oldest first. When the textarea is focused,
      *  ArrowUp (caret on the first line) recalls the previous one and walks
      *  backward through history; ArrowDown (caret on the last line) walks forward
@@ -307,7 +314,8 @@ function FilePreviewTile({ file, onRemove, size, isTouch }: FilePreviewTileProps
 // A pending message in the queue: a recessed, draggable row that reads as
 // "staged, not live". Double-click (or Enter/F2) edits it back into the
 // composer; the hover-revealed × (or Delete) removes it; drag — or Alt+↑/↓ —
-// reorders. Top of the list is next to dispatch.
+// reorders. Top of the list is next to dispatch. "Send now" (or Cmd/Ctrl+Enter)
+// hands it to the reply that is being written instead of waiting for its end.
 interface QueuedRowProps {
     item: QueuedMessage;
     index: number;
@@ -317,9 +325,11 @@ interface QueuedRowProps {
     onEdit: (item: QueuedMessage) => void;
     onRemove: (item: QueuedMessage) => void;
     onMove: (item: QueuedMessage, dir: -1 | 1) => void;
+    onSendNow?: (item: QueuedMessage) => void;
+    sendNowHint?: string;
 }
 
-function QueuedRow({ item, index, total, reduceMotion, isTouch, onEdit, onRemove, onMove }: QueuedRowProps) {
+function QueuedRow({ item, index, total, reduceMotion, isTouch, onEdit, onRemove, onMove, onSendNow, sendNowHint }: QueuedRowProps) {
 
     const icons = useIcons();
 
@@ -348,7 +358,14 @@ function QueuedRow({ item, index, total, reduceMotion, isTouch, onEdit, onRemove
             onDoubleClick={() => onEdit(item)}
             onKeyDown={(e) => {
 
-                if (e.key === 'Enter' || e.key === 'F2') {
+                // Its buttons handle their own keys.
+                if (e.target !== e.currentTarget) return;
+
+                if (onSendNow && e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+
+                    e.preventDefault();
+                    onSendNow(item);
+                } else if (e.key === 'Enter' || e.key === 'F2') {
 
                     e.preventDefault();
                     onEdit(item);
@@ -384,6 +401,32 @@ function QueuedRow({ item, index, total, reduceMotion, isTouch, onEdit, onRemove
             {/* py-1/-my-1 keeps truncate's overflow:hidden from clipping
           ascenders/descenders outside the trimmed box. */}
             <span className="min-w-0 flex-1 truncate [text-box:trim-both_cap_alphabetic] py-1 -my-1">{label}</span>
+            {onSendNow && (
+                <Tooltip content={sendNowHint ?? 'Send now'} side="top">
+                    <button
+                        type="button"
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onDoubleClick={(e) => e.stopPropagation()}
+                        onClick={(e) => {
+
+                            e.stopPropagation();
+                            onSendNow(item);
+                        }}
+                        aria-label={`Send now: ${label}`}
+                        className={cn(
+                            'relative shrink-0 flex h-5 items-center rounded-md px-1.5',
+                            typeClass('caption', 'compact'),
+                            'text-foreground hover:bg-hover active:bg-active',
+                            'before:absolute before:-inset-y-1.5 before:inset-x-0',
+                            'transition-colors duration-80 cursor-pointer outline-none',
+                            'focus-visible:ring-1 focus-visible:ring-[color:var(--focus-ring,#6B97FF)]',
+                        )}
+                        style={{ fontVariationSettings: fontWeights.semibold }}
+                    >
+                        Send now
+                    </button>
+                </Tooltip>
+            )}
             <Tooltip content="Remove" side="top">
                 <button
                     type="button"
@@ -536,6 +579,8 @@ const InputMessage = forwardRef<HTMLDivElement, InputMessageProps>(
             queue,
             onQueueChange,
             showQueue = true,
+            onSendNow,
+            sendNowHint,
             history = [],
             placeholderSuggestion,
             completion = '',
@@ -820,6 +865,19 @@ const InputMessage = forwardRef<HTMLDivElement, InputMessageProps>(
             onSend?.(trimmed, filesArr);
         }, [canSend, streaming, supportsQueue, onSend, trimmed, filesArr, onQueueChange, onValueChange, supportsFiles, onFilesChange]);
 
+        // The draft goes to the reply that is being written, past the queue.
+        const handleSendNow = useCallback(() => {
+
+            if (!canSend || !streaming || !supportsQueue || !onSendNow) return false;
+            setHistoryIndex(null);
+            onValueChange('');
+
+            if (supportsFiles) onFilesChange?.([]);
+            onSendNow({ id: nextQueuedId(), text: trimmed, files: filesArr });
+
+            return true;
+        }, [canSend, streaming, supportsQueue, onSendNow, onValueChange, supportsFiles, onFilesChange, trimmed, filesArr]);
+
         const handleStop = useCallback(() => onStop?.(), [onStop]);
 
         // Auto-dispatch: on the streaming → idle edge (whether the response
@@ -1053,7 +1111,8 @@ const InputMessage = forwardRef<HTMLDivElement, InputMessageProps>(
                 if (e.key === 'Enter' && !e.shiftKey) {
 
                     e.preventDefault();
-                    handleSend();
+
+                    if (!((e.metaKey || e.ctrlKey) && handleSendNow())) handleSend();
                 }
             },
             [
@@ -1063,6 +1122,7 @@ const InputMessage = forwardRef<HTMLDivElement, InputMessageProps>(
                 onValueChange,
                 setCaretEnd,
                 handleSend,
+                handleSendNow,
                 suggestionsOpen,
                 suggestionsArr,
                 activeSuggestion,
@@ -1358,6 +1418,8 @@ const InputMessage = forwardRef<HTMLDivElement, InputMessageProps>(
                                                     onEdit={editQueued}
                                                     onRemove={removeQueued}
                                                     onMove={moveQueued}
+                                                    onSendNow={streaming ? onSendNow : undefined}
+                                                    sendNowHint={sendNowHint}
                                                 />
                                             ))}
                                         </AnimatePresence>
