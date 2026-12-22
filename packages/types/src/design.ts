@@ -9,8 +9,91 @@ export type Component = z.infer<typeof ComponentZod>;
 export const AssemblyZod = z.object({ name: z.string().min(1), groups: z.array(z.object({ name: z.string().min(1), components: z.array(ComponentZod) })) });
 export type Assembly = z.infer<typeof AssemblyZod>;
 
-export const MaterialZod = z.object({ name: z.string().min(1), density: z.number().positive(), friction: z.number().nonnegative() });
+/** Surface finishes. A finish only changes how a part looks, never its mass, friction or motion. */
+export const FinishZod = z.enum([
+    'polished',
+    'brushed',
+    'machined',
+    'satin',
+    'matte',
+    'gloss',
+    'cast',
+    'anodized',
+    'painted',
+    'textured',
+    'knurled',
+    'layered',
+    'grain',
+    'woven',
+    'clear',
+]);
+export type Finish = z.infer<typeof FinishZod>;
+
+export const ColorZod = z.string().regex(/^#[0-9a-fA-F]{6}$/);
+
+export const MaterialZod = z.object({
+    name: z.string().min(1),
+    density: z.number().positive(),
+    friction: z.number().nonnegative(),
+    /** Bounciness from 0 (dead) to 1 (elastic); the physics default applies when absent. */
+    restitution: z.number().min(0).max(1).optional(),
+    /** Display colour as #rrggbb. */
+    color: ColorZod.optional(),
+    /** Surface finish. Viewers pick a typical one from the name when it is absent. */
+    finish: FinishZod.optional(),
+});
 export type Material = z.infer<typeof MaterialZod>;
+
+/** Common engineering materials with typical density (kg/m³), dry friction and restitution. */
+export const materialPresets = [
+    { id: 'steel', name: 'Steel', density: 7850, friction: 0.6, restitution: 0.3, color: '#8c939b' },
+    { id: 'stainless', name: 'Stainless steel', density: 8000, friction: 0.5, restitution: 0.3, color: '#b9bfc5' },
+    { id: 'aluminium', name: 'Aluminium', density: 2700, friction: 0.45, restitution: 0.3, color: '#cdd2d8' },
+    { id: 'titanium', name: 'Titanium', density: 4500, friction: 0.4, restitution: 0.3, color: '#9c968f' },
+    { id: 'brass', name: 'Brass', density: 8500, friction: 0.35, restitution: 0.3, color: '#c9a24b' },
+    { id: 'abs', name: 'ABS plastic', density: 1050, friction: 0.5, restitution: 0.4, color: '#e6e1d6' },
+    { id: 'pla', name: 'PLA plastic', density: 1240, friction: 0.5, restitution: 0.35, color: '#f1f1ec' },
+    { id: 'nylon', name: 'Nylon', density: 1150, friction: 0.3, restitution: 0.4, color: '#e9e4d8' },
+    { id: 'carbon', name: 'Carbon fibre', density: 1600, friction: 0.4, restitution: 0.2, color: '#2c2e33' },
+    { id: 'oak', name: 'Oak wood', density: 700, friction: 0.5, restitution: 0.3, color: '#a87b4f' },
+    { id: 'rubber', name: 'Rubber', density: 1100, friction: 1, restitution: 0.8, color: '#27282c' },
+    { id: 'glass', name: 'Glass', density: 2500, friction: 0.4, restitution: 0.2, color: '#a8cdd6' },
+    { id: 'concrete', name: 'Concrete', density: 2400, friction: 0.7, restitution: 0.1, color: '#9b9a95' },
+] as const satisfies readonly (Material & { id: string })[];
+
+export const MaterialPresetIdZod = z.enum(materialPresets.map((preset) => preset.id) as [MaterialPresetId, ...MaterialPresetId[]]);
+export type MaterialPresetId = (typeof materialPresets)[number]['id'];
+
+/** The preset's material without its ID. */
+export function presetMaterial(id: MaterialPresetId): Material {
+
+    const { id: _, ...material } = materialPresets.find((preset) => preset.id === id)!;
+
+    return material;
+}
+
+/** One change to a part's material: another preset, another look, or both. Null brings back the material's own look. */
+export const MaterialChangeZod = z.object({
+    material: MaterialPresetIdZod.optional(),
+    finish: FinishZod.nullable().optional(),
+    color: ColorZod.nullable().optional(),
+});
+export type MaterialChange = z.infer<typeof MaterialChangeZod>;
+
+/** The material after a change. A new preset starts with its own look; a new look keeps every physical value. */
+export function changeMaterial(current: Material, change: MaterialChange): Material {
+
+    const { finish, color, ...rest } = change.material ? presetMaterial(change.material) : current;
+
+    const own = materialPresets.find((preset) => preset.name === rest.name)?.color;
+
+    const next = {
+        finish: change.finish === undefined ? finish : (change.finish ?? undefined),
+        color: change.color === undefined ? color : (change.color ?? own),
+    };
+
+    return { ...rest, ...(next.color && { color: next.color }), ...(next.finish && { finish: next.finish }) };
+}
 
 export const PartZod = ComponentZod.extend({
     material: MaterialZod,
@@ -88,3 +171,7 @@ export const DesignPreviewZod = z.object({
     parts: z.array(PartZod.omit({ colliders: true })).min(1),
 });
 export type DesignPreview = z.infer<typeof DesignPreviewZod>;
+
+/** A version that builds but is not saved yet: its source and the model it gave. */
+export const DesignDraftZod = z.object({ source: DesignSourceZod, model: DesignPreviewZod });
+export type DesignDraft = z.infer<typeof DesignDraftZod>;

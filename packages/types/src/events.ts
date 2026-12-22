@@ -1,9 +1,10 @@
 import { z } from 'zod';
 
-import { IdentifierZod } from './common.ts';
+import { IdentifierZod, ModelIdZod } from './common.ts';
 import { ArtifactZod, IterationZod, TaskZod } from './experiment.ts';
 import { TransformZod } from './geometry.ts';
 import { EvaluationResultZod } from './evaluation.ts';
+import { TeamMemberZod } from './team.ts';
 
 // Temporary drawing commands use world-space CAD coordinates in millimetres.
 const coordinate = z.number().min(-1e6).max(1e6);
@@ -32,7 +33,10 @@ export const AgentRequestZod = z
         sessionId: IdentifierZod,
         experimentId: IdentifierZod,
         workspace: z.string().min(1),
-        role: z.enum(['planner', 'observer', 'repair']).optional(),
+        /** A specialist works through host tools only; the other roles just read and answer. */
+        role: z.enum(['planner', 'observer', 'repair', 'specialist']).optional(),
+        /** The provider's model for this session; absent means its default. */
+        model: ModelIdZod.optional(),
         visualReview: z.boolean().optional(),
         message: z.string().trim().min(1).optional(),
         instructions: z.string().min(1),
@@ -45,15 +49,28 @@ export type AgentRequest = z.infer<typeof AgentRequestZod>;
 
 const base = { eventId: IdentifierZod, experimentId: IdentifierZod, timestamp: z.iso.datetime() };
 
-const agent = { ...base, sessionId: IdentifierZod };
+/** `actor` names the specialist that caused the event; the lead agent leaves it out. */
+const agent = { ...base, sessionId: IdentifierZod, actor: z.string().min(1).max(60).optional() };
 
 const tool = { ...agent, callId: IdentifierZod, tool: z.string().min(1) };
 
 export const AgentEventZod = z.discriminatedUnion('type', [
     z.object({ ...agent, type: z.literal('agent.started') }),
     z.object({ ...agent, type: z.literal('agent.message'), message: z.string() }),
-    z.object({ ...tool, type: z.literal('agent.tool.started') }),
-    z.object({ ...tool, type: z.literal('agent.tool.completed'), success: z.boolean() }),
+    // `label` says what the call does and `detail` what came out, in one line each. Never raw arguments or results.
+    z.object({ ...tool, type: z.literal('agent.tool.started'), label: z.string().max(400).optional() }),
+    z.object({ ...tool, type: z.literal('agent.tool.completed'), success: z.boolean(), detail: z.string().max(400).optional() }),
+    // A short line for people watching the run; never part of the reply. Every kind except
+    // `status`, which only says what is happening right now, is kept in the run's activity log.
+    z.object({
+        ...agent,
+        type: z.literal('agent.progress'),
+        message: z.string(),
+        kind: z.enum(['status', 'thought', 'stage', 'note']).optional(),
+        /** Who a note is for; absent when it is for the whole team. */
+        to: z.string().min(1).max(60).optional(),
+        iteration: IterationZod.optional(),
+    }),
 ]);
 export type AgentEvent = z.infer<typeof AgentEventZod>;
 
@@ -71,12 +88,14 @@ export const ExperimentEventZod = z.discriminatedUnion('type', [
     ...AgentEventZod.options,
     z.object({ ...agent, type: z.literal('agent.sketch'), part: SketchPartZod }),
     z.object({ ...agent, type: z.literal('agent.motion'), revision: z.int().positive(), time: z.number().nonnegative(), transforms: z.record(IdentifierZod, TransformZod) }),
-    z.object({ ...agent, type: z.literal('agent.progress'), message: z.string(), iteration: IterationZod.optional() }),
     z.object({ ...agent, type: z.literal('agent.building') }),
-    z.object({ ...agent, type: z.literal('agent.preview'), revision: z.int().positive(), requestId: z.uuid().optional() }),
+    // The whole team as it is now, lead first; sent whenever anyone in it changes.
+    z.object({ ...agent, type: z.literal('agent.team'), members: z.array(TeamMemberZod).max(20) }),
+    z.object({ ...agent, type: z.literal('agent.preview'), revision: z.int().positive() }),
     z.object({ ...agent, type: z.literal('agent.completed'), preview: z.boolean().optional() }),
-    z.object({ ...agent, type: z.literal('agent.cancelled') }),
-    z.object({ ...agent, type: z.literal('agent.failed'), reason: z.string() }),
+    // `preview` says the latest version that builds was saved, so viewers should load it.
+    z.object({ ...agent, type: z.literal('agent.cancelled'), preview: z.boolean().optional() }),
+    z.object({ ...agent, type: z.literal('agent.failed'), reason: z.string(), preview: z.boolean().optional() }),
     ...ViewportCommandZod.options,
     z.object({ ...base, type: z.literal('experiment.created') }),
     z.object({ ...iteration, type: z.literal('design.building') }),
