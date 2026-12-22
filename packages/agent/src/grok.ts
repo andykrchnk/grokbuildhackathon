@@ -83,8 +83,12 @@ function create({ executable, model, effort, loginHome, apiKey, timeoutMs = 300_
                     cwd,
                     '--output-format',
                     'streaming-json',
+                    // Grok 2.0.21's `strict` profile denies every Write in the
+                    // workspace ("Blocked by permissions configuration"), so no
+                    // design file was ever written. `enabled` keeps the sandbox on
+                    // and lets the agent write inside its working directory.
                     '--sandbox',
-                    'strict',
+                    'enabled',
                     '--tools',
                     request.role ? 'Read' : 'Read,Write,Edit',
                     '--disallowed-tools',
