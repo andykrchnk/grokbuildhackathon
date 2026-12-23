@@ -6,6 +6,7 @@ import { initialize, compileDesign, generateMesh, type CadRuntime, type StepPart
 
 export type { CadRuntime, StepPart } from './runtime.ts';
 export { $$measure, type Clearance, type ClearanceOptions, type PartDistance } from './measure.ts';
+export { memoryOfServer } from './memory.ts';
 export { recipes, type Recipe } from './recipes.ts';
 export { $$cadReference } from './reference.ts';
 export { $$render, type RenderedSheet, type RenderOptions, type RenderView } from './render.ts';

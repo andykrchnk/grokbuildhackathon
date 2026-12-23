@@ -5,6 +5,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { DesignFormatError, MeshDataZod, type MeshData, type DesignSource, type CompiledDesign } from '@repo/types';
 
 import { buildCommand, createWorkFolder, guardOf, isolationProblems, notGuarded, PACKAGE_ROOT, probeCommand, type Guard } from './compiler-process.ts';
+import { memoryOfServer } from './memory.ts';
 import { createSlots } from './slots.ts';
 import { validateSource } from './source.ts';
 
@@ -28,9 +29,11 @@ const REPOSITORY = fileURLToPath(new URL('../../../', import.meta.url));
 
 const TIME_LIMIT = 35000;
 
+/** How many designs build at once. Each compiler holds a few hundred MB, and the other work needs room beside them. */
+export const compilersWith = (memory: number) => (memory < 3e9 ? 2 : 4);
+
 const slots = createSlots({
-    // Each compiler holds a few hundred MB; more at once would exhaust a small container.
-    places: 4,
+    places: compilersWith(memoryOfServer()),
     // Enough for a busy moment. A longer queue would only keep people waiting for a build that gives up.
     maxWaiting: 24,
     maxWait: 60000,

@@ -1,20 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import type { CompiledDesign, MeshData } from '@repo/types';
+import type { CompiledDesign, Joint, MeshData } from '@repo/types';
 
 import { $$cad } from './index.ts';
-import { at, box, model } from './testing.ts';
-
-const joined = (...meshes: MeshData[]): MeshData => ({
-    vertices: meshes.flatMap((mesh) => mesh.vertices),
-    triangles: meshes.flatMap((mesh, i) => {
-
-        const before = meshes.slice(0, i).reduce((sum, { vertices }) => sum + vertices.length, 0);
-
-        return mesh.triangles.map(([a, b, c]): [number, number, number] => [a + before, b + before, c + before]);
-    }),
-});
+import { at, box, joined, model, tube } from './testing.ts';
 
 const warnings = (base: MeshData) =>
     $$cad.inspectDesign({
@@ -45,4 +35,26 @@ test('many loose solids are counted, and the largest three are placed', () => {
     const [text] = warnings(joined(...crumbs, plate)).filter((warning) => warning.includes('disconnected'));
 
     assert.match(text, /4 loose at x 400 to 404, y 0 to 4, z 0 to 4; x 300 to 303, .*; x 200 to 202, .* mm; and more\./);
+});
+
+test('checking the joints ends when its time is over, and the design is not taken for a good one', (t) => {
+
+    const joints = Array.from({ length: 20 }, (_, i): Joint => ({
+        id: 'hinge-' + i,
+        type: 'revolute',
+        partA: 'pin',
+        partB: 'hub',
+        axis: { x: 0, y: 0, z: 1 },
+        frameA: at(),
+        frameB: at(),
+    }));
+
+    const design = model({ pin: { mesh: tube(0, 5, 20) }, hub: { mesh: tube(5.2, 12, 10) } }, joints) as CompiledDesign;
+
+    let now = 0;
+
+    t.mock.method(performance, 'now', () => now++);
+
+    assert.deepEqual($$cad.inspectDesign(design, 1e9).warnings, []);
+    assert.deepEqual($$cad.inspectDesign(design, 5).warnings, ['Only 4 of 20 joints could be checked in time. Use fewer joints, or simplify the parts they connect.']);
 });

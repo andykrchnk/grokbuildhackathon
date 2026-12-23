@@ -176,7 +176,12 @@ function whereabouts(loose: Solid[]) {
     return `${loose.length} loose at ${places.join('; ')} mm${loose.length > places.length ? '; and more' : ''}`;
 }
 
-export function inspectDesign(design: CompiledDesign) {
+// Every hinge is compared with every triangle of its two parts, on the thread that answers everybody.
+const MAX_MS = 2000;
+
+export function inspectDesign(design: CompiledDesign, maxMs = MAX_MS) {
+
+    const end = performance.now() + maxMs;
 
     const parts = new Map(design.parts.map((part) => [part.id, part]));
 
@@ -191,7 +196,13 @@ export function inspectDesign(design: CompiledDesign) {
         if (loose.length) warnings.push(`${part.id}: disconnected solids, ${whereabouts(loose)}. Fuse each of them to the rest of the part with positive overlap.`);
     }
 
-    for (const joint of design.joints) {
+    for (const [index, joint] of design.joints.entries()) {
+
+        if (performance.now() >= end) {
+
+            warnings.push(`Only ${index} of ${design.joints.length} joints could be checked in time. Use fewer joints, or simplify the parts they connect.`);
+            break;
+        }
 
         const { id, partA, partB, frameA, frameB } = joint;
 

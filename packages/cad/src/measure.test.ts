@@ -145,6 +145,41 @@ test('unknown and identical parts are rejected', () => {
     assert.throws(() => $$measure.clearances(linkage, { parts: ['leg'] }), DesignFormatError);
 });
 
+test('measuring gives up when its time is over and says what to do instead', () => {
+
+    const refuses = (maxMs: number | undefined, options: object, message: RegExp) =>
+        assert.throws(
+            () => $$measure.clearances(linkage, { maxMs, ...options }),
+            (error) => error instanceof DesignFormatError && message.test(error.message),
+        );
+
+    refuses(0, {}, /^Too many parts are close together to measure them all at once\. Name the parts to check\.$/);
+    // Somebody who named them already needs another way out.
+    refuses(0, { parts: ['frame'] }, /Measure two of them at a time\.$/);
+    assert.throws(
+        () => $$measure.between(linkage, 'frame', 'arm', undefined, 0),
+        (error) => error instanceof DesignFormatError && /^These two parts are too detailed to measure/.test(error.message),
+    );
+    assert.equal($$measure.clearances(linkage, { maxMs: 60_000 }).length, 3);
+});
+
+test('the time also runs out in the middle of one pair', (t) => {
+
+    // The pin in the middle is equally far from the whole wall, so the search can leave out nothing. The thick one cuts into it.
+    const design = model({ hub: { mesh: tube(20, 24, 60, 200) }, pin: { mesh: tube(0, 6, 30, 200) }, thick: { mesh: tube(0, 22, 40, 200) } });
+
+    // This clock moves on by a millisecond whenever somebody looks at it, so the speed of the computer does not matter.
+    let now = 0;
+
+    t.mock.method(performance, 'now', () => now++);
+
+    for (const other of ['pin', 'thick']) {
+
+        assert.throws(() => $$measure.between(design, 'hub', other, undefined, 5), DesignFormatError);
+        assert.ok($$measure.between(design, 'hub', other, undefined, 1e9));
+    }
+});
+
 test('forty parts in eight poses stay interactive', () => {
 
     const parts = Object.fromEntries(

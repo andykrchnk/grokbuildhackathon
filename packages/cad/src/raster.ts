@@ -1,3 +1,5 @@
+import type { Check } from './deadline.ts';
+
 /** Triangles in view space: x right and y down in pixels, z towards the camera in pixels. */
 export interface Soup {
     count: number;
@@ -38,10 +40,17 @@ const SEAM = 2e-3;
 // Rounding decides which way a thinner triangle faces. Its neighbours reach across from both sides.
 const SLIVER = 3e-3;
 
+/** Pixels to go over before asking for the time again. */
+const PIXELS_PER_LOOK = 1e6;
+
 /** Draws triangles from first up to end into the layer, keeping the nearest surface per pixel. */
-export function rasterize({ corners }: Soup, layer: Layer, first: number, end: number, inverted = false) {
+export function rasterize({ corners }: Soup, layer: Layer, first: number, end: number, inverted: boolean, check: Check) {
 
     const { width, height, triangle, depth } = layer;
+
+    let pixels = 0;
+
+    check();
 
     for (let t = first; t < end; t++) {
 
@@ -80,6 +89,14 @@ export function rasterize({ corners }: Soup, layer: Layer, first: number, end: n
             y1 = Math.min(height - 1, Math.floor(Math.max(ay, by, cy) - 0.5));
 
         if (x0 > x1 || y0 > y1) continue;
+
+        pixels += (x1 - x0 + 1) * (y1 - y0 + 1);
+
+        if (pixels > PIXELS_PER_LOOK) {
+
+            pixels = 0;
+            check();
+        }
 
         // Edge functions, positive inside, stepped along the row.
         const stepA = by - cy,

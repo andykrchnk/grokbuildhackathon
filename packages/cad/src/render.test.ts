@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { DesignFormatError } from '@repo/types';
 
 import { $$render } from './index.ts';
-import { at, box, cpuMs, model, readPNG, tube, type Picture } from './testing.ts';
+import { at, box, cpuMs, joined, model, readPNG, tube, type Picture } from './testing.ts';
 
 type Channel = 'r' | 'g' | 'b';
 
@@ -200,6 +200,23 @@ test('unknown parts, views and sections are named in the error', () => {
     assert.throws(() => $$render.toPNG(markers, { views: ['above' as 'top'] }), DesignFormatError);
     assert.throws(() => $$render.toPNG(markers, { views: Array.from({ length: 7 }, () => 'front' as const) }), DesignFormatError);
     assert.throws(() => $$render.toPNG(markers, { section: { axis: 'x', atMm: NaN } }), DesignFormatError);
+});
+
+test('a picture that takes too long is refused, also in the middle of one part', (t) => {
+
+    // Every plate covers the whole picture.
+    const stack = model({ stack: { mesh: joined(...Array.from({ length: 6 }, (_, i) => box([0, 0, i], [100, 100, i + 0.5]))) } });
+
+    // This clock moves on by a millisecond whenever somebody looks at it, so the speed of the computer does not matter.
+    let now = 0;
+
+    t.mock.method(performance, 'now', () => now++);
+
+    assert.throws(
+        () => $$render.toPNG(stack, { views: ['front'], maxMs: 5 }),
+        (error) => error instanceof DesignFormatError && /takes too long to draw/.test(error.message),
+    );
+    assert.ok($$render.toPNG(stack, { views: ['front'], maxMs: 1e9 }));
 });
 
 test('a detailed model stays fast and small', () => {

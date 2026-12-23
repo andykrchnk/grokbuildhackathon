@@ -1,6 +1,7 @@
 import { DesignFormatError, type CompiledDesign, type DesignPreview, type MeshData, type Transform } from '@repo/types';
 
 import { buildTree, crossings, crossTriangle, isInside, nearestOnTriangle, nearestPoint, newNearest, type Nearest, type Tree } from './bvh.ts';
+import { createCheck, type Check } from './deadline.ts';
 import { flatten } from './mesh.ts';
 
 type Model = CompiledDesign | DesignPreview;
@@ -37,6 +38,8 @@ export interface ClearanceOptions {
     parts?: string[];
     /** World transforms by part ID. The worst value over all poses is reported. */
     poses?: Pose[];
+    /** Gives up after this many milliseconds. Default 2000. */
+    maxMs?: number;
 }
 
 /** Rotation rows and translation in mm that take part B's coordinates into part A's. */
@@ -45,6 +48,12 @@ type Relative = Float64Array;
 const TOUCHING_MM = 0.01;
 
 const MAX_PAIRS = 40;
+
+/** Nobody else is answered while this thread measures. Large but ordinary designs take a tenth of this. */
+const MAX_MS = 2000;
+
+/** Asking for the time costs as much as a step of the search, so it is asked once in this many steps. */
+const STEPS_PER_LOOK = 1024;
 
 const trees = new WeakMap<MeshData, Tree>();
 
@@ -163,9 +172,11 @@ interface Contact {
 }
 
 /** Closest pair of surface points, or null when the surfaces are farther apart than limit. */
-function separation(a: Tree, b: Tree, m: Relative, limit: number): Contact | null {
+function separation(a: Tree, b: Tree, m: Relative, limit: number, check: Check): Contact | null {
 
     let best = limit * limit;
+
+    let steps = 0;
 
     let found: { a: Nearest; b: Nearest } | undefined;
 
@@ -354,6 +365,8 @@ function separation(a: Tree, b: Tree, m: Relative, limit: number): Contact | nul
 
         if (lower >= best) return;
 
+        if (++steps % STEPS_PER_LOOK === 0) check();
+
         const innerA = a.right[na],
             innerB = b.right[nb];
 
@@ -432,7 +445,7 @@ interface Deepest {
 }
 
 /** Deepest surface point of inner within the material of outer. m takes inner's coordinates into outer's. */
-function deepestInside(inner: Tree, outer: Tree, m: Relative): Deepest | null {
+function deepestInside(inner: Tree, outer: Tree, m: Relative, check: Check): Deepest | null {
 
     if (!outer.closed) return null;
 
@@ -456,6 +469,8 @@ function deepestInside(inner: Tree, outer: Tree, m: Relative): Deepest | null {
 
     // The point is on a flat triangle; its true position on a round face decides the depth.
     function probe(triangle: number, u: number, v: number, w: number) {
+
+        check();
 
         const o = triangle * 9,
             t = inner.triangles;
@@ -547,6 +562,8 @@ function deepestInside(inner: Tree, outer: Tree, m: Relative): Deepest | null {
     const cuts: number[] = [];
 
     for (let i = 0; i < inside.length * 3; i += edgeStride) {
+
+        check();
 
         const { triangle } = inside[Math.floor(i / 3)],
             c = i % 3;
@@ -691,17 +708,27 @@ function* spread({ triangles }: Tree, triangle: number, m: Relative, region: Flo
 const inverse = (m: Relative) => relate(m, Float64Array.of(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0));
 
 /** Compares two placed trees in the coordinates of the first. Null when they are farther apart than limit. */
-function compare(a: Tree, b: Tree, m: Relative, limit: number): (Contact & { depth?: number }) | null {
+function compare(a: Tree, b: Tree, m: Relative, limit: number, check: Check): (Contact & { depth?: number }) | null {
 
-    const contact = separation(a, b, m, Math.max(limit, TOUCHING_MM * 2));
+    const contact = separation(a, b, m, Math.max(limit, TOUCHING_MM * 2), check);
 
     const back = inverse(m);
 
     const contained = () => {
 
-        for (let i = 0; i < b.seeds.length; i += 3) if (isInside(a, ...(apply(m, b.seeds[i], b.seeds[i + 1], b.seeds[i + 2]) as [number, number, number]))) return true;
+        for (let i = 0; i < b.seeds.length; i += 3) {
 
-        for (let i = 0; i < a.seeds.length; i += 3) if (isInside(b, ...(apply(back, a.seeds[i], a.seeds[i + 1], a.seeds[i + 2]) as [number, number, number]))) return true;
+            check();
+
+            if (isInside(a, ...(apply(m, b.seeds[i], b.seeds[i + 1], b.seeds[i + 2]) as [number, number, number]))) return true;
+        }
+
+        for (let i = 0; i < a.seeds.length; i += 3) {
+
+            check();
+
+            if (isInside(b, ...(apply(back, a.seeds[i], a.seeds[i + 1], a.seeds[i + 2]) as [number, number, number]))) return true;
+        }
 
         return false;
     };
@@ -711,8 +738,8 @@ function compare(a: Tree, b: Tree, m: Relative, limit: number): (Contact & { dep
 
     if (!touching && !contained()) return contact;
 
-    const ofB = deepestInside(b, a, m),
-        ofA = deepestInside(a, b, back);
+    const ofB = deepestInside(b, a, m, check),
+        ofA = deepestInside(a, b, back, check);
 
     if (ofB && ofB.depth >= (ofA?.depth ?? 0)) return { distance: 0, depth: ofB.depth, a: ofB.exit, b: ofB.point };
 
@@ -775,17 +802,23 @@ function findPart({ parts }: Model, id: string) {
 
 const transformOf = (part: Model['parts'][number], pose?: Pose) => (pose && Object.hasOwn(pose, part.id) ? pose[part.id] : part.transform);
 
-/** Shortest distance or overlap of two parts, in the saved assembly or a pose. */
-function between(design: Model, partA: string, partB: string, pose?: Pose): PartDistance {
+/** Shortest distance or overlap of two parts, in the saved assembly or a pose. Gives up after maxMs. */
+function between(design: Model, partA: string, partB: string, pose?: Pose, maxMs = MAX_MS): PartDistance {
 
     const a = findPart(design, partA),
         b = findPart(design, partB);
 
     if (a === b) throw new DesignFormatError('Choose two different parts.');
 
+    const check = createCheck(maxMs, 'These two parts are too detailed to measure. Simplify one of them.');
+
     const world = toMatrix(transformOf(a, pose));
 
-    const result = compare(treeOf(a.mesh), treeOf(b.mesh), relate(world, toMatrix(transformOf(b, pose))), Infinity);
+    const [treeA, treeB] = [treeOf(a.mesh), treeOf(b.mesh)];
+
+    check();
+
+    const result = compare(treeA, treeB, relate(world, toMatrix(transformOf(b, pose))), Infinity, check);
 
     if (!result) throw new DesignFormatError('These parts have no measurable surface.');
 
@@ -801,9 +834,14 @@ function between(design: Model, partA: string, partB: string, pose?: Pose): Part
 }
 
 /** Pairs of parts that overlap or are closer than limitMm, worst first. */
-function clearances(design: Model, { limitMm = 1, parts: only, poses }: ClearanceOptions = {}): Clearance[] {
+function clearances(design: Model, { limitMm = 1, parts: only, poses, maxMs = MAX_MS }: ClearanceOptions = {}): Clearance[] {
 
     only?.forEach((id) => findPart(design, id));
+
+    const check = createCheck(
+        maxMs,
+        'Too many parts are close together to measure them all at once. ' + (only?.length ? 'Measure two of them at a time.' : 'Name the parts to check.'),
+    );
 
     const limit = Math.max(0, limitMm);
 
@@ -849,8 +887,9 @@ function clearances(design: Model, { limitMm = 1, parts: only, poses }: Clearanc
 
                 if (last?.every((value, k) => Math.abs(value - m[k]) < 1e-6)) continue;
                 measured.set(name, m);
+                check();
 
-                const result = compare(bodies[i].tree, bodies[j].tree, m, limit);
+                const result = compare(bodies[i].tree, bodies[j].tree, m, limit, check);
 
                 if (!result || (result.depth === undefined && result.distance >= limit && result.distance > TOUCHING_MM)) continue;
 

@@ -38,6 +38,17 @@ export function box(a: Point, b: Point): MeshData {
     };
 }
 
+/** Several solids in one mesh. */
+export const joined = (...meshes: MeshData[]): MeshData => ({
+    vertices: meshes.flatMap((mesh) => mesh.vertices),
+    triangles: meshes.flatMap((mesh, i) => {
+
+        const before = meshes.slice(0, i).reduce((sum, { vertices }) => sum + vertices.length, 0);
+
+        return mesh.triangles.map(([a, b, c]): [number, number, number] => [a + before, b + before, c + before]);
+    }),
+});
+
 /** A tube around Z, faceted like a CAD mesh: every face has its own vertices. Bore 0 gives a solid pin. */
 export function tube(bore: number, radius: number, length: number, segments = 72): MeshData {
 

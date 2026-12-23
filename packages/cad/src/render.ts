@@ -1,5 +1,6 @@
 import { DesignFormatError, materialPresets, type CompiledDesign, type DesignPreview, type MeshData, type Transform } from '@repo/types';
 
+import { createCheck, type Check } from './deadline.ts';
 import { eachTextPixel, TEXT_HEIGHT, textWidth } from './font.ts';
 import { cornerNormals, flatten, place, placement, type FlatMesh } from './mesh.ts';
 import { encodePNG } from './png.ts';
@@ -17,6 +18,8 @@ export interface RenderOptions {
     colors?: 'material' | 'parts';
     /** World transforms by part ID: one cell per pose in time order, from the first view. */
     poses?: Record<string, Transform>[];
+    /** Gives up after this many milliseconds. Default 5000. */
+    maxMs?: number;
 }
 
 export interface RenderedSheet {
@@ -67,6 +70,9 @@ const MAX_VIEWS = 6;
 const MAX_POSES = 12;
 
 const MAX_LABELS = 12;
+
+/** Nobody else is answered while this thread draws. Large but ordinary designs take a tenth of this. */
+const MAX_MS = 5000;
 
 /** Hi-res pixels per sheet pixel in each direction. */
 const SAMPLES = 2;
@@ -377,7 +383,7 @@ function readOwners({ owners }: Soup, { triangle }: Layer, target: Int32Array) {
 
 // Where a cut solid shows its inner side first, the sight line entered through the plane: that
 // pixel is cut material. Two solids claiming the same pixel overlap there.
-function drawCut(scene: Scene, { main, part, owner }: Buffers, camera: Camera, cut: Cut, pixels: { k: number; cx: number; cy: number }, fit: Fit) {
+function drawCut(scene: Scene, { main, part, owner }: Buffers, camera: Camera, cut: Cut, pixels: { k: number; cx: number; cy: number }, fit: Fit, check: Check) {
 
     const toward = camera.toward[cut.axis];
 
@@ -413,7 +419,7 @@ function drawCut(scene: Scene, { main, part, owner }: Buffers, camera: Camera, c
             part.depth.fill(-Infinity, y * part.width + x0, y * part.width + x1 + 1);
         }
 
-        rasterize(scene, part, first, end, item.shape.mesh.inverted);
+        rasterize(scene, part, first, end, item.shape.mesh.inverted, check);
 
         for (let y = y0; y <= y1; y++)
             for (let x = x0; x <= x1; x++) {
@@ -535,7 +541,16 @@ function moveInside(spots: Map<number, Spot>, owner: Int32Array, width: number, 
     for (const [index, { x, y }] of best) Object.assign(spots.get(index)!, { x, y });
 }
 
-function paintCell(scene: Scene, buffers: Buffers, parts: RenderPart[], camera: Camera, cut: Cut | undefined, pixels: { k: number; cx: number; cy: number }, fit: Fit): CellImage {
+function paintCell(
+    scene: Scene,
+    buffers: Buffers,
+    parts: RenderPart[],
+    camera: Camera,
+    cut: Cut | undefined,
+    pixels: { k: number; cx: number; cy: number },
+    fit: Fit,
+    check: Check,
+): CellImage {
 
     const { main, ghost, owner, ghostOwner, normals, edges, ghostEdges } = buffers;
 
@@ -543,10 +558,10 @@ function paintCell(scene: Scene, buffers: Buffers, parts: RenderPart[], camera: 
 
     clearLayer(main);
 
-    if (cut) drawCut(scene, buffers, camera, cut, pixels, fit);
+    if (cut) drawCut(scene, buffers, camera, cut, pixels, fit, check);
     else {
 
-        for (const { part, first, end } of scene.ranges) if (!part.ghost) rasterize(scene, main, first, end, part.shape.mesh.inverted);
+        for (const { part, first, end } of scene.ranges) if (!part.ghost) rasterize(scene, main, first, end, part.shape.mesh.inverted, check);
 
         readOwners(scene, main, owner);
     }
@@ -559,7 +574,7 @@ function paintCell(scene: Scene, buffers: Buffers, parts: RenderPart[], camera: 
 
         clearLayer(ghost);
 
-        for (const { part, first, end } of scene.ranges) if (part.ghost) rasterize(scene, ghost, first, end, part.shape.mesh.inverted);
+        for (const { part, first, end } of scene.ranges) if (part.ghost) rasterize(scene, ghost, first, end, part.shape.mesh.inverted, check);
 
         readOwners(scene, ghost, ghostOwner);
         surfaceNormals(scene, ghost, normals);
@@ -911,7 +926,9 @@ function toPNG(model: CompiledDesign | DesignPreview, options: RenderOptions = {
 
     validate(model, options);
 
-    const { section, colors = 'material', poses } = options;
+    const { section, colors = 'material', poses, maxMs = MAX_MS } = options;
+
+    const check = createCheck(maxMs, 'This picture takes too long to draw, because many large faces lie behind each other. Ask for one view, or simplify the parts.');
 
     const focus = new Set(options.parts?.length ? options.parts : model.parts.map((part) => part.id));
 
@@ -986,7 +1003,7 @@ function toPNG(model: CompiledDesign | DesignPreview, options: RenderOptions = {
 
         const fit = shared ?? fitBounds(bounds, cell);
 
-        const image = paintCell(scene, buffers, parts, camera, cut, toPixels(scene, cell, fit), fit);
+        const image = paintCell(scene, buffers, parts, camera, cut, toPixels(scene, cell, fit), fit, check);
 
         const box = { x: (i % columns) * cell.width, y: Math.floor(i / columns) * cell.height, width: cell.width, height: cell.height };
 
