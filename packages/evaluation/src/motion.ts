@@ -1,5 +1,7 @@
 import { DesignFormatError, meshMiddle, placePoint, testUnits, type CompiledDesign, type SimulationResult, type TestPlan, type Metrics } from '@repo/types';
 
+import { meets } from './compare.ts';
+
 function angles({ frames }: SimulationResult, id: string, axis: TestPlan['axis']) {
 
     let angle = 0;
@@ -94,7 +96,7 @@ export function measure(design: CompiledDesign, result: SimulationResult, plan: 
 
         const direction = Math.sign(input[input.length - 1]) || 1;
 
-        const minimum = checks.find((c) => c.metric === 'sweep' && c.operator === 'atLeast')?.target ?? 0;
+        const target = checks.find((c) => c.metric === 'sweep' && c.operator === 'atLeast')?.target ?? 0;
 
         let low = 0,
             high = 0,
@@ -124,7 +126,7 @@ export function measure(design: CompiledDesign, result: SimulationResult, plan: 
 
                 sweep = Math.min(sweep, range);
 
-                if (range >= minimum && range > Math.abs(end - start) + 0.01) cycles++;
+                if (meets(range, { operator: 'atLeast', target, unit: testUnits.sweep }) && range > Math.abs(end - start) + 0.01) cycles++;
                 error = Math.max(error, Math.abs(end));
                 turns++;
                 low = high = start = end;
