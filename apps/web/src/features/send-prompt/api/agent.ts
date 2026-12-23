@@ -6,13 +6,10 @@ import {
     ChatMessageZod,
     DesignPreviewZod,
     ExperimentEventZod,
-    ExperimentZod,
-    IdentifierZod,
     SendMessageResultZod,
     SuggestionZod,
     type AddToRunInput,
     type ExperimentEvent,
-    type ExperimentInput,
     type SendMessageInput,
 } from '@repo/types';
 import type { AppRouter } from '@/shared/api/router';
@@ -70,124 +67,11 @@ export async function loadDraft(input: Parameters<Api['agent']['preview']>[0], s
     return z.object({ result: z.object({ data: DesignPreviewZod.nullable() }) }).parse(await response.json()).result.data;
 }
 
-/** @deprecated The server creates and links the experiment on a design's first message. */
-export async function createExperiment(requirements: string) {
-
-    const input: ExperimentInput = {
-        task: { requirements },
-        environment: { gravity: { x: 0, y: -9.81, z: 0 }, objects: [] },
-        objectives: [],
-    };
-
-    return ExperimentZod.parse(await post('experiment.create', input)).id;
-}
-
-type SendInput = { experimentId: string; message: string };
-
-/** Longer than any run, which can take 45 minutes. */
-const RUN_LIMIT = 50 * 60000;
-
 type Session = Parameters<Api['agent']['cancel']>[0];
 
 export async function cancel(session: Session) {
 
     await post('agent.cancel', session);
-}
-
-/** @deprecated Experiment-scoped send flow; designs use sendMessage and watchEvents. */
-export async function stream(input: SendInput, onStart: (session: Session) => void, onEvent: (event: ExperimentEvent) => void) {
-
-    const { experimentId } = input;
-
-    const source = new EventSource('/trpc/agent.events?input=' + encodeURIComponent(JSON.stringify({ experimentId })));
-
-    const done = Promise.withResolvers<void>();
-
-    const pending: ExperimentEvent[] = [];
-
-    let sessionId: string | undefined;
-
-    let closed = false;
-
-    function receive(event: ExperimentEvent) {
-
-        if (closed || event.experimentId !== experimentId || !('sessionId' in event)) return;
-
-        // A fast provider can emit before the mutation response arrives.
-        if (!sessionId) {
-
-            pending.push(event);
-
-            return;
-        }
-
-        if (event.sessionId !== sessionId) return;
-
-        if (event.type === 'agent.started') {
-
-            clearTimeout(deadline);
-            deadline = setTimeout(disconnect, RUN_LIMIT);
-        }
-
-        onEvent(event);
-
-        if (event.type === 'agent.completed' || event.type === 'agent.failed' || event.type === 'agent.cancelled') done.resolve();
-    }
-
-    function disconnect() {
-
-        done.reject(new ChatError('Lost the live connection. Check the server and try again.'));
-    }
-
-    let deadline = setTimeout(disconnect, 15000);
-
-    source.onerror = disconnect;
-    source.addEventListener('serialized-error', disconnect);
-    source.addEventListener('return', disconnect);
-    source.onmessage = ({ data }) => {
-
-        try {
-
-            receive(ExperimentEventZod.parse(JSON.parse(data)));
-        } catch {
-
-            disconnect();
-        }
-    };
-
-    source.addEventListener(
-        'connected',
-        async () => {
-
-            clearTimeout(deadline);
-            deadline = setTimeout(disconnect, RUN_LIMIT);
-
-            try {
-
-                const result = await post('agent.sendMessage', input);
-
-                sessionId = z.object({ sessionId: IdentifierZod }).parse(result).sessionId;
-
-                if (closed) return;
-                onStart({ experimentId, sessionId });
-                pending.forEach(receive);
-            } catch (error) {
-
-                done.reject(error);
-            }
-        },
-        { once: true },
-    );
-
-    try {
-
-        await done.promise;
-    } finally {
-
-        closed = true;
-        clearTimeout(deadline);
-        source.close();
-    }
 }
 
 // Design-scoped chat: one stored conversation per design.

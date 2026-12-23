@@ -11,11 +11,21 @@ const first = { failed: false, before: false };
 
 const problem = { code: 'rate_limited' as const, title: 'Limit reached', detail: 'Try again at 18:00.', steps: [] };
 
-test('only a computer where nothing was chosen asks first', () => {
+test('the app asks for an AI first where nothing was chosen', () => {
 
-    assert.equal(gateFor(status({ chosen: false, ready: false }), first), 'choose');
-    assert.equal(gateFor(status(), first), 'open');
-    assert.equal(gateFor(status({ place: 'server', chosen: false, ready: false }), first), 'open');
+    for (const place of ['computer', 'server'] as const) {
+
+        assert.equal(gateFor(status({ place, chosen: false, ready: false }), first), 'choose');
+        assert.equal(gateFor(status({ place }), first), 'open');
+    }
+});
+
+test('on a server "Not now" is enough, and removing the AI later does not lock the projects away', () => {
+
+    const none = { chosen: false, ready: false };
+
+    assert.equal(gateFor(status({ ...none, place: 'server' }), { failed: false, before: true }), 'open');
+    assert.equal(gateFor(status({ ...none, place: 'computer' }), { failed: false, before: true }), 'choose');
 });
 
 test('a provider that stopped working does not lock the designs away', () => {
@@ -31,10 +41,9 @@ test('the app waits for a first answer, but not for a server that gives none', (
     assert.equal(gateFor(status({ chosen: false }), { failed: true, before: true }), 'choose');
 });
 
-test('somebody who was in before does not wait, unless the choice is gone', () => {
+test('somebody who was in before does not wait', () => {
 
     assert.equal(gateFor(undefined, { failed: false, before: true }), 'open');
-    assert.equal(gateFor(status({ chosen: false }), { failed: false, before: true }), 'choose');
 });
 
 test('a tool that has not answered yet is asked about again soon', () => {

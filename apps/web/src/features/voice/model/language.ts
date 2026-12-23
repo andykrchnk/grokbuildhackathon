@@ -1,9 +1,11 @@
 import { create } from 'zustand';
 
+import { personalSettings } from '@/shared/lib/personal-settings';
+
 // Browsers cannot tell which language someone speaks, so it is a setting. It starts with the
 // browser's own language.
 
-const key = 'axial.voice.language';
+const key = personalSettings.voiceLanguage;
 
 export const voiceLanguages = [
     ['en-US', 'English'],

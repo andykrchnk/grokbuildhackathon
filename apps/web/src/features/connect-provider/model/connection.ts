@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import type { CliId, ConnectionStatus, ProviderId } from '@repo/types';
 import { AGENT_MODELS_KEY } from '@/shared/api/queries';
+import { openedKey } from '@/shared/lib/personal-settings';
 
 import { cancelSignIn, checkConnection, ConnectionError, fetchConnection, removeConnection, saveConnection, startSignIn } from '../api/connection';
 
@@ -94,44 +95,54 @@ export function useStatusUpdate() {
     );
 }
 
-// Kept under the app's existing `axial.*` prefix like the other saved settings.
-const OPEN_BEFORE = 'axial.connection.chosen';
-
-function openBefore() {
+function readOpened(key: string) {
 
     try {
 
-        return localStorage.getItem(OPEN_BEFORE) !== null;
+        return localStorage.getItem(key) !== null;
     } catch {
 
         return false;
     }
 }
 
-/** Whether the app opens, waits or asks for a provider. Mounted once: it also drops what came from a provider that is no longer in use. */
-export function useConnectionGate() {
+function saveOpened(key: string, opened: boolean) {
+
+    try {
+
+        if (opened) localStorage.setItem(key, '1');
+        else localStorage.removeItem(key);
+    } catch {
+
+        // Private mode: the next visit waits for the first answer again.
+    }
+}
+
+/**
+ * Whether the app opens, waits or asks `person` for a provider. Mounted once: it also drops
+ * what came from a provider that is no longer in use.
+ */
+export function useConnectionGate(person: string | undefined) {
 
     const { status, failed } = useConnection();
 
     const client = useQueryClient();
 
-    const [before] = useState(openBefore);
+    const key = openedKey(person);
+
+    const [before, setBefore] = useState(() => readOpened(key));
 
     const gate = gateFor(status, { failed, before });
 
+    // Only an answer counts: without one the app may be open just because nobody can say.
+    const opened = status && gate === 'open';
+
+    if (opened && !before) setBefore(true);
+
     useEffect(() => {
 
-        if (!status) return;
-
-        try {
-
-            if (gate === 'open') localStorage.setItem(OPEN_BEFORE, '1');
-            else localStorage.removeItem(OPEN_BEFORE);
-        } catch {
-
-            // Private mode: the next visit waits for the first answer again.
-        }
-    }, [gate, status]);
+        if (opened !== undefined) saveOpened(key, opened);
+    }, [key, opened]);
 
     const identity = status && connectionIdentity(status);
 
@@ -146,7 +157,12 @@ export function useConnectionGate() {
         if (identity) last.current = identity;
     }, [client, identity]);
 
-    return { gate, status };
+    return {
+        gate,
+        status,
+        /** Goes on without an AI, where that is possible. */
+        later: status?.place === 'server' ? () => setBefore(true) : undefined,
+    };
 }
 
 /** Signing in to a command line tool: starts it, opens the page and ends it on request. */

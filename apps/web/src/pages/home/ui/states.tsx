@@ -53,7 +53,8 @@ export function ProjectLoadError({ onRetry }: { onRetry: () => void }) {
     );
 }
 
-export function ProjectsEmpty() {
+/** `personal`: the list is new because the account is, so it says how to begin. */
+export function ProjectsEmpty({ personal = false }: { personal?: boolean }) {
 
-    return <p className="text-muted-foreground text-caption">No projects yet.</p>;
+    return <p className="text-muted-foreground text-caption">{personal ? 'No projects yet. Create one and describe what to build.' : 'No projects yet.'}</p>;
 }

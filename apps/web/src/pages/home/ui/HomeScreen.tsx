@@ -4,7 +4,7 @@ import { motion, useReducedMotion } from 'motion/react';
 
 import type { DesignRecord } from '@repo/types';
 import { ProviderTool } from '@/features/connect-provider';
-import { AccountTools } from '@/features/sign-in';
+import { AccountMenu } from '@/features/sign-in';
 import { BrandMark } from '@/shared/components/brand-mark';
 import { useTheme } from '@/shared/components/theme';
 import { Tool } from '@/shared/components/tool';
@@ -31,6 +31,8 @@ export interface HomeScreenProps {
     ref?: Ref<HomeScreenHandle>;
     designs: DesignRecord[];
     status: 'loading' | 'error' | 'ready';
+    /** Only this person sees the projects. */
+    personal?: boolean;
     onOpen: (designId: string) => void;
     creating?: boolean;
     createError?: string;
@@ -71,7 +73,7 @@ function byLastEdit(a: DesignRecord, b: DesignRecord) {
  * Presentational: the caller supplies the designs and their load status, and
  * owns opening, creating, renaming and deleting.
  */
-export function HomeScreen({ ref, designs, status, onOpen, onCreate, onRename, onDelete, onRetry, creating, createError }: HomeScreenProps) {
+export function HomeScreen({ ref, designs, status, personal, onOpen, onCreate, onRename, onDelete, onRetry, creating, createError }: HomeScreenProps) {
 
     const { dark, toggle } = useTheme();
 
@@ -153,7 +155,7 @@ export function HomeScreen({ ref, designs, status, onOpen, onCreate, onRename, o
                         </span>
                     </Tool>
                     <ProviderTool className="h-8 min-w-8 rounded-lg" />
-                    <AccountTools />
+                    <AccountMenu />
                 </Elevated>
             </header>
 
@@ -213,7 +215,7 @@ export function HomeScreen({ ref, designs, status, onOpen, onCreate, onRename, o
                             <ProjectLoadError onRetry={onRetry} />
                         ) : sorted.length === 0 ? (
                             <div className="max-w-3xl">
-                                <ProjectsEmpty />
+                                <ProjectsEmpty personal={personal} />
                             </div>
                         ) : shown.length === 0 ? (
                             <Elevated offset={2} shadowLevel={2} className="rounded-xl px-4 py-8 text-center">

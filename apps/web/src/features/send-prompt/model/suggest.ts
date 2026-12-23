@@ -1,13 +1,13 @@
 import { useQuery } from '@tanstack/react-query';
 import { create } from 'zustand';
 
+import { personalSettings } from '../../../shared/lib/personal-settings.ts';
 import { suggestNext } from '../api/agent.ts';
 
 import { useConversation } from './conversation.ts';
 import { chooseSuggestions, settledReply } from './suggestions.ts';
 
-// Kept under the app's existing `axial.*` prefix like the other saved settings.
-const key = 'axial.agent.suggestions';
+const key = personalSettings.suggestions;
 
 function read() {
 

@@ -5,14 +5,22 @@ import { ProviderDialog } from './ProviderDialog';
 
 import type { ReactNode } from 'react';
 
-/** Asks for an AI provider before the app opens for the first time on somebody's own computer. */
-export function ConnectionGate({ children }: { children: ReactNode }) {
+interface ConnectionGateProps {
+    /** The username of whoever is signed in. "Not now" is remembered for them alone. */
+    person?: string;
+    /** Their account menu, for the page that shows before the app. */
+    account?: ReactNode;
+    children: ReactNode;
+}
 
-    const { gate, status } = useConnectionGate();
+/** Asks for an AI provider before the app opens for the first time. */
+export function ConnectionGate({ person, account, children }: ConnectionGateProps) {
+
+    const { gate, status, later } = useConnectionGate(person);
 
     if (gate === 'wait') return null;
 
-    if (gate === 'choose' && status) return <Onboarding status={status} />;
+    if (gate === 'choose' && status) return <Onboarding status={status} account={account} onLater={later} />;
 
     return (
         <>

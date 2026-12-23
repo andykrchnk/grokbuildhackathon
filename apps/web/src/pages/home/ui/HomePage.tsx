@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import { useNavigate } from '@tanstack/react-router';
 
 import { useCreateDesign, useDesigns } from '@/entities/workspace';
+import { useAccount } from '@/features/sign-in';
 import { ManageProjectDialogs, type ProjectAction } from '@/widgets/toolbar';
 
 import { HomeScreen, type HomeScreenHandle } from './HomeScreen';
@@ -14,6 +15,8 @@ export function HomePage() {
     const designs = useDesigns();
 
     const create = useCreateDesign();
+
+    const account = useAccount();
 
     const [action, setAction] = useState<ProjectAction | null>(null);
 
@@ -34,6 +37,7 @@ export function HomePage() {
                 ref={screen}
                 designs={designs.data ?? []}
                 status={status}
+                personal={account?.role !== 'admin'}
                 onOpen={open}
                 onCreate={start}
                 creating={create.isPending}

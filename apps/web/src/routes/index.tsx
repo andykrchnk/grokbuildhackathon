@@ -1,6 +1,7 @@
 import { createFileRoute } from '@tanstack/react-router';
 
 import { IdentifierZod } from '@repo/types';
+import { SignedIn } from '@/app/providers/SignedIn';
 import { HomePage } from '@/pages/home';
 import { Workspace } from '@/pages/workspace';
 
@@ -16,5 +17,5 @@ function IndexPage() {
 
     const { design, experiment } = Route.useSearch();
 
-    return design || experiment ? <Workspace /> : <HomePage />;
+    return <SignedIn>{design || experiment ? <Workspace /> : <HomePage />}</SignedIn>;
 }

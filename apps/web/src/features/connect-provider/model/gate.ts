@@ -1,16 +1,17 @@
 import type { ConnectionStatus } from '@repo/types';
 
 /**
- * What the app shows for a connection. `choose` replaces everything, but only where one
- * person runs TendonAI on their own computer; on a server the agent panel asks instead.
- * Without an answer the app opens anyway: most of it works without an AI model.
+ * What the app shows for a connection. `choose` replaces everything until there is an AI.
+ * On a server it only greets: whoever was in the app before, or said "Not now", goes on
+ * without one, and the agent panel asks instead. Without an answer the app opens anyway:
+ * most of it works without an AI model.
  */
 export function gateFor(
     status: ConnectionStatus | undefined,
-    { failed, before }: { failed: boolean; /** It was open on the last visit. */ before: boolean },
+    { failed, before }: { failed: boolean; /** It was open for this person before. */ before: boolean },
 ): 'wait' | 'choose' | 'open' {
 
-    if (status) return status.place === 'computer' && !status.chosen ? 'choose' : 'open';
+    if (status) return status.chosen || (before && status.place === 'server') ? 'open' : 'choose';
 
     return failed || before ? 'open' : 'wait';
 }

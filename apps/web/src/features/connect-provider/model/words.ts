@@ -58,7 +58,7 @@ export function ownership({ provider, source, place, keyEnding, options }: Pick<
 
     if (provider === 'demo') return 'Plays a script. No AI model is used.';
 
-    if (source === 'server') return place === 'server' ? 'Set up by this server for everyone on it' : 'Set up in the settings of the server on this computer';
+    if (source === 'server') return place === 'server' ? 'Set up by this server' : 'Set up in the settings of the server on this computer';
 
     if (keyEnding) return 'Your key, ending in ' + keyEnding;
 

@@ -4,12 +4,12 @@ import { create } from 'zustand';
 
 // Relative so node:test can load this module without the @/ alias.
 import { AGENT_MODELS_KEY } from '../../../shared/api/queries.ts';
+import { personalSettings } from '../../../shared/lib/personal-settings.ts';
 import { loadModels } from '../api/agent.ts';
 
-// Kept under the app's existing `axial.*` prefix like the other saved settings.
-const key = 'axial.agent.model';
+const key = personalSettings.model;
 
-const teamKey = 'axial.agent.team';
+const teamKey = personalSettings.team;
 
 function read(name: string) {
 

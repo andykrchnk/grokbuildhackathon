@@ -7,12 +7,18 @@ const title = env.VITE_APP_NAME + ': describe a machine, watch it get built';
 
 const description = 'AI agents model, simulate and refine your mechanical design in 3D, from one sentence to parts you can export.';
 
+/** 1200 x 630, with the name and a headline on its left half. */
+export const sharePicture = {
+    src: '/share.jpg',
+    alt: 'A yellow lattice desk crane with a hand winch and a hook, modeled in ' + env.VITE_APP_NAME,
+};
+
 const image = {
-    url: new URL('/share.jpg', env.VITE_SITE_URL).href,
+    url: new URL(sharePicture.src, env.VITE_SITE_URL).href,
     type: 'image/jpeg',
     width: '1200',
     height: '630',
-    alt: 'A yellow lattice desk crane with a hand winch and a hook, modelled in ' + env.VITE_APP_NAME,
+    alt: sharePicture.alt,
 };
 
 export const shareMeta = [

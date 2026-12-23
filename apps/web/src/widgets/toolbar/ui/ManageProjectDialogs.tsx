@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react';
 
 import type { DesignRecord } from '@repo/types';
 import { checkDesignName, DESIGN_NAME_MAX, useRemoveDesign, useRenameDesign } from '@/entities/workspace';
+import { useAccount } from '@/features/sign-in';
 import { Banner, BannerDescription, BannerTitle } from '@/shared/ui/banner';
 import { Button } from '@/shared/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/shared/ui/dialog';
@@ -16,6 +17,8 @@ export interface ProjectAction {
 
 interface StepProps {
     design: DesignRecord;
+    /** Nobody else sees the project. */
+    personal: boolean;
     open: boolean;
     onClose: () => void;
 }
@@ -71,7 +74,7 @@ function RenameForm({ design, rename, onClose }: { design: DesignRecord; rename:
     );
 }
 
-function RenameProjectDialog({ design, open, onClose }: StepProps) {
+function RenameProjectDialog({ design, personal, open, onClose }: StepProps) {
 
     const rename = useRenameDesign();
 
@@ -86,7 +89,7 @@ function RenameProjectDialog({ design, open, onClose }: StepProps) {
             <DialogContent size="sm">
                 <DialogHeader>
                     <DialogTitle>Rename project</DialogTitle>
-                    <DialogDescription>Projects are shared. Everyone who signs in sees the new name.</DialogDescription>
+                    <DialogDescription>{personal ? 'Only you can see this project.' : 'This project is shared with the team. Everyone on it sees the new name.'}</DialogDescription>
                 </DialogHeader>
                 <RenameForm design={design} rename={rename} onClose={close} />
             </DialogContent>
@@ -100,7 +103,7 @@ interface DeleteProps {
     focusAfterDelete?: () => HTMLElement | null;
 }
 
-function DeleteProjectDialog({ design, open, onClose, onDeleted, focusAfterDelete }: StepProps & DeleteProps) {
+function DeleteProjectDialog({ design, personal, open, onClose, onDeleted, focusAfterDelete }: StepProps & DeleteProps) {
 
     const remove = useRemoveDesign();
 
@@ -116,8 +119,9 @@ function DeleteProjectDialog({ design, open, onClose, onDeleted, focusAfterDelet
                 <DialogHeader>
                     <DialogTitle className="pr-8 [overflow-wrap:anywhere]">Delete “{design.name}”?</DialogTitle>
                     <DialogDescription>
-                        Projects are shared. This one disappears with its conversation and models for everyone who signs in. You cannot undo this in the app, but the person who
-                        runs the server can bring it back.
+                        {personal
+                            ? 'This project disappears with its conversation and models. You cannot undo this.'
+                            : 'This project is shared with the team. It disappears with its conversation and models for everyone on it. You cannot undo this in the app, but the person who runs the server can bring it back.'}
                     </DialogDescription>
                 </DialogHeader>
                 {remove.isError && (
@@ -154,6 +158,8 @@ function DeleteProjectDialog({ design, open, onClose, onDeleted, focusAfterDelet
 /** The step an action asks for: a new name, or a yes before a project is deleted. Closed while `action` is null. */
 export function ManageProjectDialogs({ action, onClose, ...rest }: { action: ProjectAction | null; onClose: () => void } & DeleteProps) {
 
+    const personal = useAccount()?.role !== 'admin';
+
     // The dialog keeps its words while it fades out.
     const [shown, setShown] = useState(action);
 
@@ -161,7 +167,7 @@ export function ManageProjectDialogs({ action, onClose, ...rest }: { action: Pro
 
     if (!shown) return null;
 
-    const step = { design: shown.design, open: action !== null, onClose };
+    const step = { design: shown.design, personal, open: action !== null, onClose };
 
     return shown.kind === 'rename' ? <RenameProjectDialog key={shown.design.id} {...step} /> : <DeleteProjectDialog key={shown.design.id} {...step} {...rest} />;
 }

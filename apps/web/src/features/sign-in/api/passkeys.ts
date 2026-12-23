@@ -10,11 +10,12 @@ import {
 } from '@simplewebauthn/browser';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
+import type { Account } from '@repo/types';
 import { apiFetch } from '@/shared/api/http';
 
 import { keepOffering } from '../model/offers';
 
-import { AuthError, openSession, postAuth, type Session } from './session';
+import { AuthError, openSession, postAuth } from './session';
 
 export interface Passkey {
     id: string;
@@ -74,12 +75,12 @@ export function usePasskeySignIn() {
 
             const answer = await startAuthentication({ optionsJSON }).catch((error: unknown) => {
 
-                throw describe(error, 'No passkey was used. Try again or enter your password.');
+                throw describe(error, 'No passkey was used. Try again or choose another way to sign in.');
             });
 
-            return postAuth<Session>('/auth/passkey/login', answer);
+            return postAuth<Account>('/auth/passkey/login', answer);
         },
-        onSuccess: (session) => openSession(client, session),
+        onSuccess: (account) => openSession(client, account),
     });
 }
 
@@ -125,7 +126,7 @@ export function usePasskeyAutofill({ paused, onError }: { paused: boolean; onErr
 
             try {
 
-                await openSession(client, await postAuth<Session>('/auth/passkey/login', answer));
+                await openSession(client, await postAuth<Account>('/auth/passkey/login', answer));
             } catch (error) {
 
                 if (active && error instanceof AuthError) report.current(error.message);
