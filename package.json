@@ -13,7 +13,8 @@
         "prepare": "husky",
         "setup:dev": "bash scripts/setup.sh",
         "doctor": "bash scripts/doctor.sh",
-        "verify": "prettier --check . \"!**/*.{ts,tsx}\" && node scripts/check-format.mjs && node scripts/check-boundaries.mjs && turbo run lint check-types test build"
+        "verify:static": "prettier --check . \"!**/*.{ts,tsx}\" && node scripts/check-format.mjs && node scripts/check-boundaries.mjs && turbo run lint check-types build",
+        "verify": "pnpm verify:static && turbo run test"
     },
     "devDependencies": {
         "@stylistic/eslint-plugin": "^5.10.0",

@@ -245,7 +245,8 @@ Before handoff, fetch again and check for changes to shared contracts. Coordinat
 ## Checks
 
 - `pnpm dev` starts workspace dev scripts. For isolation run `pnpm --filter @repo/web dev` for a workspace named @repo/web with its own port options.
-- `pnpm verify` checks formatting and runs lint, check-types, test and build through Turbo. Empty workspaces execute zero tasks. Each package must declare its own scripts.
+- `pnpm verify` checks formatting, runs lint, check-types and build through Turbo (`pnpm verify:static`) and then the tests. Empty workspaces execute zero tasks. Each package must declare its own scripts.
+- [Verify](.github/workflows/ci.yml) runs the same on GitHub in several jobs, because the heavy suites slow each other down on one small runner. To repeat one of them, run for example `pnpm exec turbo run test --filter=@repo/cad`.
 - `pnpm lint`, `pnpm check-types` and `pnpm build` run individually. `pnpm format` rewrites files across the repository.
 - If hooks or binaries are missing, rerun setup. If login fails, check `gh auth status` or `railway whoami`. For failed deployments follow [Railway diagnostics](.agents/skills/deployment/SKILL.md) with the [CLI or MCP](https://docs.railway.com/ai/mcp-server).
 
