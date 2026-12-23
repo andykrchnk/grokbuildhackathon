@@ -751,6 +751,10 @@ function testBrief(config: SimulationConfig, objectives: Experiment['objectives'
         '. Tracked part id: ' +
         config.trackPartId +
         '. ' +
+        // The mesh cannot show which way a part was meant to stand, so a drawn lean stays unseen.
+        (objectives.some((o) => o.metric === 'maximumTilt')
+            ? "maximumTilt is the largest angle between the tracked part's own +Y and world +Y, read only from the rotation in its transform: a lean drawn in design.ts measures 0. Draw that part in the pose its lean is counted from, normally upright, and give any lean to its transform. If a specialist draws it, pass this on. "
+            : '') +
         (tests
             ? 'Measurement axis ' +
               tests.axis +

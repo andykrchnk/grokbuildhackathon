@@ -1354,6 +1354,92 @@ test('only the final edit is scored if a live simulation starts on an earlier dr
     );
 });
 
+test('a tilt check tells the designer that only the transform counts as a lean', { timeout: 8000 }, async (t) => {
+
+    const root = await mkdtemp(join(tmpdir(), 'tilt-brief-'));
+
+    t.after(() => rm(root, { recursive: true, force: true }));
+
+    const lean = (15 * Math.PI) / 180;
+
+    const upright = { x: 0, y: 0, z: 0, w: 1 };
+
+    const leaning = { x: -Math.sin(lean / 2), y: 0, z: 0, w: Math.cos(lean / 2) };
+
+    /** Designs a plate 90 mm high, first with the lean in the drawing and then with the lean in its transform. */
+    async function briefs(experimentId: string, checks: { metric: 'maximumTilt' | 'width'; operator: 'atLeast' | 'atMost'; target: number }[]) {
+
+        const target = { root, experimentId, runtime: null };
+
+        const told: string[] = [];
+
+        await $$experiment.create(target, { ...input, objectives: [] });
+        await $$experiment.freeze(target, { part: 'plate', axis: 'z', driver: null, seconds: 0.1, checks, unsupported: [] });
+
+        await $$harness.optimize(target, {
+            signal: new AbortController().signal,
+            preview: () => {},
+            progress: () => {},
+            async edit(dir, instructions) {
+
+                const drawn = !told.length;
+
+                told.push(instructions);
+
+                const plate = {
+                    id: 'plate',
+                    name: 'Plate',
+                    geometry: 'plate',
+                    motion: 'fixed',
+                    material: { name: 'PLA', density: 1240, friction: 0.35 },
+                    transform: { position: { x: 0, y: 0, z: 0 }, rotation: drawn ? upright : leaning },
+                };
+
+                const box = 'makeBox([-40, 0, 0], [40, 90, 5])' + (drawn ? '.rotate(-15, [0, 0, 0], [1, 0, 0])' : '');
+
+                await writeFile(join(dir, 'design.ts'), 'import { makeBox } from "replicad";\nexport function design() {\n  const plate = ' + box + ';\n  return { plate };\n}\n');
+                await writeFile(join(dir, 'assembly.json'), JSON.stringify({ version: 1, name: 'Stand', parts: [plate], joints: [] }));
+            },
+            compile(source) {
+
+                const angle = source.design.includes('.rotate(') ? lean : 0;
+
+                const raw = { vertices: [0, 0, 0, 80, 0, 0, 0, 90 * Math.cos(angle), -90 * Math.sin(angle)], triangles: [0, 1, 2] };
+
+                return $$cad.compileDesign({ run: async () => [raw] }, source);
+            },
+        });
+
+        const iterations = await $$experiment.getIterations(target);
+
+        return { told, tilts: iterations.map(({ evaluation }) => Math.round(evaluation.metrics.find((m) => m.metric === 'maximumTilt')?.value ?? NaN)) };
+    }
+
+    const checked = await briefs('leaning', [
+        { metric: 'maximumTilt', operator: 'atLeast', target: 14 },
+        { metric: 'maximumTilt', operator: 'atMost', target: 16 },
+    ]);
+
+    // The same plate in the finished model, measured once from the drawing and once from the transform.
+    assert.deepEqual(checked.tilts, [0, 15]);
+
+    // Known before the first attempt, and again with every correction.
+    assert.equal(checked.told.length, 2);
+
+    for (const instructions of checked.told) {
+
+        assert.match(instructions, /maximumTilt is .*only from the rotation in its transform/);
+        assert.match(instructions, /a lean drawn in design\.ts measures 0/);
+        assert.match(instructions, /specialist/);
+    }
+
+    // Other designs may still be drawn in their assembled pose.
+    const unchecked = await briefs('wide', [{ metric: 'width', operator: 'atLeast', target: 70 }]);
+
+    assert.equal(unchecked.told.length, 1);
+    assert.doesNotMatch(unchecked.told[0], /maximumTilt|lean/);
+});
+
 test('a watched simulation shows its frames in order and keeps all of them', async (t) => {
 
     const root = await mkdtemp(join(tmpdir(), 'live-'));
