@@ -4,6 +4,8 @@
 
 ![Rover designed by Grok climbing the ramp and crossing the green 5 m line, next to its three passed checks](docs/showcase/rover.webp)
 
+> **This is a demo from a hackathon, not a finished product.** On the hosted demo everybody gets one project of up to 25 MB. [On your own computer](#try-it) there is no such limit.
+
 **New: bring your own AI provider.** Grok Build runs the show, and you can now also connect your own key for Grok, OpenAI, Anthropic, Google Gemini or OpenRouter, your own Claude Code, Codex or Antigravity, or a model on your own computer. [Try it without an account](#try-it).
 
 ## A design has to pass its test
@@ -81,13 +83,13 @@ Designs run as code on your computer in this mode, without the Docker sandbox. U
 
 ## Host it for others
 
-People sign in with Google or GitHub, get private projects and bring their own AI: Grok Build with their own account first of all, or their own API key. The server needs no key of its own.
+People sign in with Google or GitHub, get one private project each and bring their own AI: Grok Build with their own account first of all, or their own API key. The server needs no key of its own.
 
-1. Deploy the [Dockerfile](Dockerfile) with a MongoDB and a volume at `/data`. The container has to run as root, because it gives the CAD compiler and the Grok Build of each person a system user of their own.
+1. Deploy the [Dockerfile](Dockerfile) with a MongoDB and a volume at `/data`. The container has to run as root, because it gives the CAD compiler and the Grok Build of each person a system user of their own. Give it [at least 2 GB of memory](docs/engineering.md#what-a-server-needs).
 2. [Register TendonAI at Google, GitHub or both](docs/SIGN_IN.md). That page has every step.
 3. Set `PUBLIC_URL`, `SESSION_SECRET`, `MONGODB_URI`, `MONGODB_DB_NAME` and the two values of each service. [.env.example](.env.example) explains all settings.
 
-GitHub accounts in `ADMIN_GITHUB_IDS` and usernames in `ALLOWED_USERS` share the projects of the team. Everybody else has [limits](docs/engineering.md#limits-for-members), so that nobody can fill the server.
+GitHub accounts in `ADMIN_GITHUB_IDS` and usernames in `ALLOWED_USERS` share the projects of the team. Everybody else has [limits](docs/engineering.md#limits-for-members), such as one project of up to 25 MB, so that nobody can fill the server.
 
 ## What happens after a prompt?
 
@@ -98,7 +100,7 @@ GitHub accounts in `ADMIN_GITHUB_IDS` and usernames in `ALLOWED_USERS` share the
 
 ## Quickstart
 
-Use Node 24, pnpm 9.0.2, Bun 1.2.20 or newer and a running Docker engine. Run from the repository root.
+Use Node 24, pnpm 9.0.2, Bun and a running Docker engine. The [image](Dockerfile) uses Bun 1.3.14. Version 1.2.20 or newer is enough on your own computer, but a server that others can reach needs [1.3.11 or newer](docs/engineering.md#what-a-server-needs). Run from the repository root.
 
 ```sh
 pnpm install --frozen-lockfile
@@ -129,7 +131,7 @@ pnpm dev:local
 
 Open <http://localhost:5175> and choose **Continue as local developer**. This starts the API (3005) and the web app (5175), or the next free ports, and prints the address. Use `localhost`, not `127.0.0.1`, or passkeys will not work.
 
-- It cannot reach the shared database: it does not read `.env` and loads no database driver. Projects, chats, experiment files and the local account live in the git-ignored `.local/` folder and survive a restart. Delete the folder to start over.
+- It cannot reach a MongoDB: it does not read `.env` and loads no database driver. Projects, chats, experiment files and the local account live in the git-ignored `.local/` folder and survive a restart. Delete the folder to start over.
 - Without credentials a scripted demo agent answers. For real answers, put `ANTHROPIC_API_KEY` into `.env.local` yourself.
 - The CAD compiler runs as a child process without Docker, so it is not isolated. Use this mode only for your own designs.
 - The one-click sign-in exists only here. `src/main.ts`, which production runs, does not contain it.
@@ -138,7 +140,7 @@ Open <http://localhost:5175> and choose **Continue as local developer**. This st
 
 ## Database
 
-The server requires MongoDB and refuses to start, naming the missing variables, without `MONGODB_URI` and `MONGODB_DB_NAME`. For the shared database copy the real `MONGODB_URI` yourself from Railway (project spacexai-hackathon → MongoDB service → Variables), using the scoped development login, never the admin URI. Set `MONGODB_DB_NAME=spacexai`. The public TCP proxy is unencrypted, so store only synthetic data and use throwaway passwords.
+The server requires MongoDB and refuses to start, naming the missing variables, without `MONGODB_URI` and `MONGODB_DB_NAME`. Develop with the local MongoDB, which `docker compose up -d --wait mongo` starts and [.env.example](.env.example) points to, or with a development database of your own. Never use the database of a server with accounts: it holds private projects, which a checkout from before accounts shows to the whole team, and your server could erase their records while the files stay behind on the other server.
 
 Bun reads `.env` from its working directory, so point it at the root file explicitly.
 
@@ -146,7 +148,7 @@ Bun reads `.env` from its working directory, so point it at the root file explic
 cd apps/server && bun --env-file=../../.env --watch src/main.ts
 ```
 
-Tests never use that database. Database tests run only with `MONGODB_TEST_URI` set to an isolated standalone MongoDB, each in a throwaway database that is dropped afterwards. They are skipped without it and refused when it matches `MONGODB_URI` or a Railway host.
+Tests never use the database in `MONGODB_URI`. Database tests run only with `MONGODB_TEST_URI` set to an isolated standalone MongoDB, each in a throwaway database that is dropped afterwards. They are skipped without it and refused when it matches `MONGODB_URI` or a Railway host.
 
 ```bash
 pnpm --filter @repo/server test
@@ -170,7 +172,7 @@ The current prototype tests rigid-body motion, contact and selected dimensions. 
 
 ## Development
 
-`pnpm setup:dev` installs dependencies and hooks, creates a missing `.env` and runs `pnpm run doctor`. Replace placeholder database values before starting the server or supply the environment overrides above. Use `pnpm verify` for the workspace checks. MongoDB integration tests require a separate `MONGODB_TEST_URI` on an isolated test host.
+`pnpm setup:dev` installs dependencies and hooks, creates a missing `.env` and runs `pnpm run doctor`. That file points to the local MongoDB, so start it before the server or supply the environment overrides above. Use `pnpm verify` for the workspace checks. MongoDB integration tests require a separate `MONGODB_TEST_URI` on an isolated test host.
 
 <details>
 <summary>Contributor tools, parallel work and troubleshooting</summary>

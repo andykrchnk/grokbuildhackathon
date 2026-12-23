@@ -41,6 +41,8 @@ There are two kinds of accounts. The team signs in with a username and a passwor
 
 A signed-in user with a password can add up to ten passkeys. This needs the password again unless the sign-in is less than ten minutes old. They can rename and remove their own. Passkeys are stored in the `auth_passkeys` collection, which the server creates. Each belongs to the host name it was made on, needs HTTPS (or `localhost`) and stops working when its user is removed from `ALLOWED_USERS`. A new `SESSION_SECRET` ends sessions, not passkeys. The server never deletes them by itself, so before you give a removed person's username to someone else, delete that username's entries in `auth_passkeys`, or choose another username.
 
+The AI connection of a removed username stays as well, and the next person with that username would use it. So before you take a username out of `ALLOWED_USERS`, let the person remove the connection in the app. Afterwards you can only do it yourself: delete the entry with that `_id` in `provider_connections` and empty the folder `u-<username>` in `GROK_HOMES`, which is `grok-homes` beside `EXPERIMENTS_ROOT` unless you set it. Do not delete the folder, because it keeps its system user taken. Somebody who moves to a GitHub account in `ADMIN_GITHUB_IDS` finds the projects of the team there and connects their AI again.
+
 ### Accounts from Google and GitHub
 
 [SIGN_IN.md](SIGN_IN.md) has the steps to register the app at both services, and the settings. A service is offered when its client ID and its client secret are both set. The callback addresses are `<PUBLIC_URL>/auth/callback/google` and `<PUBLIC_URL>/auth/callback/github`. Without `PUBLIC_URL` the server uses `https://$RAILWAY_PUBLIC_DOMAIN`. A setting that is incomplete or not usable stops the start with an error that names the variable and never its value.
@@ -59,11 +61,13 @@ The first sign-in makes an account named `acct:<uuid>` in the `auth_accounts` co
 | --------------------------------------- | ------ | -------------------- | ----------------------------------------------- |
 | A username in `ALLOWED_USERS`           | Admin  | Shared with the team | Their own, or the one the server is set up with |
 | A GitHub account in `ADMIN_GITHUB_IDS`  | Admin  | Shared with the team | Their own, or the one the server is set up with |
-| Any other account from Google or GitHub | Member | Private              | Always their own                                |
+| Any other account from Google or GitHub | Member | One, private         | Always their own                                |
 
 `ADMIN_GITHUB_IDS` takes numeric IDs, because a GitHub name can be given up and taken by somebody else. An account from Google is never an admin. The role is not stored. The server works it out on every request, so after a change of the lists it also holds for sessions that are still open. When a member becomes an admin, the private projects stay stored and are out of reach until the ID leaves the list again.
 
 A design of a member carries the ID of the account as its `workspace`. A design without that field belongs to the team. `access.ts` decides what a request can reach, and every tRPC procedure and `/export` ask it first. A design or an experiment of somebody else gets the same answer as one that does not exist. Admins do not see the projects of members either. An experiment without a design, such as those of the seed scripts, belongs to the team.
+
+A release from before accounts does not know the `workspace` field and shows all private projects to the team. So when something is wrong, fix forward instead of rolling back. To stop members meanwhile, remove the client IDs and secrets of Google and GitHub and restart the server. Their accounts and projects stay stored. `ALLOWED_USERS` has to name somebody then, because a server without any way to sign in does not start, and Railway leaves the old one running.
 
 Build a new procedure on `procedure` in `router.ts`. It refuses a call that names neither a design nor an experiment. `unbound` is for calls that need none, and `access.test.ts` lists all of them.
 
@@ -71,7 +75,7 @@ Build a new procedure on `procedure` in `router.ts`. It refuses a call that name
 
 The session is a signed, HTTP-only cookie that lasts seven days. Signing out ends it on the server too, also after a restart. So does removing the username from `ALLOWED_USERS`, deleting the account or changing `SESSION_SECRET`. An open event stream ends within 15 seconds after its session, and at once when its account is deleted.
 
-Sign-ins that fail or are never finished count towards one limit, 20 in 15 minutes for each internet address. For one username it is five wrong passwords. One address can also make only five new accounts an hour. People behind one Wi-Fi often share an address, so raise `MAX_NEW_ACCOUNTS` in `auth.ts` before a workshop.
+Sign-ins that fail or are never finished count towards one limit, 20 in 15 minutes for each internet address. A sign-in counts from its start until the person has proved who they are, so at most 20 sign-ins for each address can be under way at the same time. For one username it is five wrong passwords. One address can also make only 20 new accounts an hour. People behind one Wi-Fi often share an address, so raise `MAX_NEW_ACCOUNTS` in `auth.ts` before a bigger workshop.
 
 `GET /auth/me` tells the web app who is signed in. To a signed-out browser it answers 401 with the ways to sign in that this server has, and the sign-in screen shows only those. The page `/privacy` says what is stored and needs no sign-in. Keep it true when you change what the server stores.
 
@@ -79,23 +83,64 @@ Accounts, used sign-ins, passkey challenges and the counts of all limits live in
 
 ### Limits for members
 
-Everybody shares one server and one volume, so members have limits. The numbers are in [limits.ts](../apps/server/src/limits.ts).
+TendonAI is a demo, and everybody shares one server and one volume. So members have limits. The numbers are in [limits.ts](../apps/server/src/limits.ts). The first two come from `DEMO_LIMITS` in `@repo/types`, because the pages name them too.
 
-| What                                          | One member | All members together |
-| --------------------------------------------- | ---------- | -------------------- |
-| Runs of the design agent at once              | 1          | 2 of the 3 places    |
-| Runs started in 24 hours                      | 30         |                      |
-| Simulations at once, waiting ones too         | 1          | 8                    |
-| Stress tests at once                          | 1          | 4                    |
-| Downloads at once                             | 1          | 2                    |
-| Open pages that follow a design               | 8          |                      |
-| Requests to `/trpc` and `/export` in a minute | 300        |                      |
-| Projects, removed ones not counted            | 20         |                      |
-| Stored files, versions and removed projects   | 200 MB     |                      |
+| What                                                 | One member |
+| ---------------------------------------------------- | ---------- |
+| Projects                                             | 1          |
+| Stored files and versions, those of deleted ones too | 25 MB      |
+| Runs of the design agent started in 24 hours         | 30         |
+| Requests to `/trpc` and `/export` in a minute        | 300        |
+| Requests that are answered at the same time          | 12         |
+| Open pages that follow a design                      | 8          |
 
-The limits for connecting an AI provider are in [PROVIDERS.md](PROVIDERS.md#host-it-yourself). Admins and a server without sign-in have none of these limits. They share what the server can do at once: three runs, two simulations and, [without Docker](#isolation-without-docker), four CAD builds. Other simulations and builds wait for a turn.
+Of the work below, a member can have one of each kind at once. How much all members together can have depends on the memory of the server:
 
-`places.ts` counts what goes on, and a restart sets those counts back. `room.ts` measures what is stored before a run or a new project starts, so one run can still go over the 200 MB. When an account is full, its removed projects are erased first. Runs and projects of members are also refused while the volume with `EXPERIMENTS_ROOT` has less than 1 GB free. The disk of MongoDB is not checked, so give it room for the accounts you allow. A refusal is a 429 with a sentence for the person.
+| At once, of all members together         | Below 3 GB | From 3 GB on |
+| ---------------------------------------- | ---------- | ------------ |
+| Runs of the design agent                 | 1          | 2            |
+| Simulations, waiting ones too            | 2          | 8            |
+| Stress tests, waiting ones too           | 2          | 4            |
+| Downloads                                | 1          | 2            |
+| Requests that read or send a whole model | 1          | 2            |
+| Prompts that are being improved          | 1          | 4            |
+
+- **Waiting.** A member's request for a model, a simulation, a stress test or a download waits up to 15 seconds for its place, and the accounts take turns. A run does not wait. It is refused at once.
+- **The team.** Admins, and everybody on a server without sign-in, have none of these limits. They share what the server can do at once: two runs, or three from 3 GB of memory on. Members never get the last of these places. In the queues for simulations and stress tests the team goes first. CAD builds have one queue for everybody. `limits.ts` has a few numbers for the team too, such as three whole models at once below 3 GB.
+- **Storage.** `room.ts` measures what is stored before a run or a new project starts, and in a run before each further attempt. So a project can go over the 25 MB by one tested version. Then the run ends with the reason, and the next one is refused. The person can look at the project, download it or delete it. A new project erases at once what the account deleted before. So does a run that finds the account full.
+- **Disk.** While less than 15% of the volume with `EXPERIMENTS_ROOT` is free, members cannot start runs or projects. On a large volume 1 GB is enough. The disk of MongoDB is not checked, so give it room for the accounts you allow.
+
+`places.ts` counts what goes on, and a restart sets those counts back. A refusal is a 429 with a sentence for the person. The limits for connecting an AI provider are in [PROVIDERS.md](PROVIDERS.md#host-it-yourself).
+
+`http.ts` also refuses requests that would fill the memory or hold it for a long time:
+
+| Refused                                                                                                | Answer |
+| ------------------------------------------------------------------------------------------------------ | ------ |
+| A body of more than 256 KB                                                                             | 413    |
+| A body that has not arrived after 30 seconds                                                           | 408    |
+| More than 20 bodies on their way from one account or, before the sign-in, one address, or 400 together | 429    |
+| Another answer, while a member has not fetched 64 MB of earlier ones, or all members together 192 MB   | 429    |
+
+The last two do not count for the team. An answer that nobody reads is dropped after 75 seconds.
+
+### What a server needs
+
+Give a server for others at least 2 GB of memory. Beside the server itself, a run of a command line tool such as Grok Build takes about 450 MB, a stress test up to 750 MB and a simulation up to 370 MB, the last two for a few seconds. With less memory the server does less at once, but a run and a stress test can still be too much together. Then Linux should stop one of them and not the server, and the person reads that the memory ran out.
+
+The server asks for its memory at start and needs no setting for it:
+
+| Memory         | At once, of everybody                                                          |
+| -------------- | ------------------------------------------------------------------------------ |
+| Below 2 GB     | Two runs, two CAD builds, and one simulation or one stress test                |
+| From 2 GB on   | The same, but a simulation and a stress test do not wait for each other        |
+| From 3 GB on   | Three runs, four CAD builds and [more places for members](#limits-for-members) |
+| More than 6 GB | Two simulations and two stress tests as well                                   |
+
+The volume holds the files of all projects and the sign-ins to Grok Build. Count up to 25 MB for each member, about 15 MB more for one who uses Grok Build, the projects of the team, which have no limit, and the 15% that stay free. MongoDB needs a disk of its own for the accounts, the conversations and compressed copies of all projects.
+
+The large program of Grok Build, about 350 MB, is unpacked once for everybody. It lies in the temporary folder of the container, outside the volume, and goes away with the server. When that does not work, each person gets a copy on the volume. The log says at start which of both it is.
+
+The image uses Bun 1.3.14. Do not run a server that others can reach with a Bun before 1.3.11. A stranger could stop it: it hangs for ever when an upload that is sent in pieces is cut in the middle of a line end.
 
 ### Deleting an account
 
@@ -115,7 +160,7 @@ Time is in seconds, mass in kilograms, density in kg/m³, angles in radians, ang
 
 Run `pnpm cad:setup` once with Docker running. From the repository root, run `bun apps/server/src/seed-pendulum.ts` with the server’s `EXPERIMENTS_ROOT`. Open the printed path in the web app and press Play. The example uses a fixed stand, an 800 mm rod released at 30°, a revolute pivot and a steel bob fixed to the rod. It needs no agent login.
 
-The viewport requests 10 seconds at 120 Hz for saved designs with joints and dynamic parts. The server checks the revision before simulating. Frames include the initial pose. Playback interpolates position and quaternion rotation in the original CAD coordinate system. Drafts and older previews without revision IDs stay static until rebuilt. The CLI `simulate` command rebuilds the workspace from source and accepts its own step count and timestep.
+The viewport requests 10 seconds at 120 Hz for saved designs with joints and dynamic parts. The server checks the revision before simulating. Each simulation runs in a process of its own, without the server's environment, and ends after 60 seconds. The person then reads that the design takes too long to simulate. One runs at a time, or two with more than 6 GB of memory. Others wait for up to two minutes, those of the team first. Frames include the initial pose. Playback interpolates position and quaternion rotation in the original CAD coordinate system. Drafts and older previews without revision IDs stay static until rebuilt. The CLI `simulate` command rebuilds the workspace from source and accepts its own step count and timestep.
 
 Each run uses a separate Rapier world. The solver works in centimetres, because at metre scale the inertia of parts of a few millimetres falls below its rounding limits. Inputs and results stay in SI units. Parts connected by fixed joints move as one rigid body. A moving joint inside such a group is an error.
 
@@ -151,7 +196,7 @@ A test holds the part by faces, loads others (a force, a force on a small spot, 
 - When there is no room, a new test takes the place of one whose part is gone. After that the agent gives up its own oldest one, and a person is asked to delete one. A test that a person set up stays theirs when the agent repeats it.
 - A test in `stress.json` that cannot be read is skipped, and the others still open.
 - The server saves a snapshot after every test, new name, deletion and change of a material, and keeps every version of a design of the team. Of a design in a private account it keeps the newest two. With a detailed design each takes a few megabytes of MongoDB. A release from before stress tests cannot open a snapshot that has one.
-- Each calculation runs in a process of its own, without the server's environment. Two run at a time (one with 6 GB of memory or less), six can wait, and each ends after 120 seconds. Stopping the run of an agent stops its test.
+- Each calculation runs in a process of its own, without the server's environment, and ends after 120 seconds. Two run at a time, or one with 6 GB of memory or less. With less than 2 GB it also takes turns with the simulations. Six of the team and six of others can wait, for up to two minutes, and the team goes first. Stopping the run of an agent stops its test.
 - A result with a doubt is only a rough estimate and never a pass. Show the doubts wherever the safety factor is shown. They depend on the load, so read them with `readStress` or `judgeStress` for the load on screen.
     - Three doubts only say how high the highest stress gets: a sharp inside corner, where it has no true value, the rim of a hold, and a hole or inner rounding only a few cells wide, or a shallow groove that the cells close. They stop mattering once the part has five times the reserve that is needed.
     - The others always count: walls thinner than a cell that carry load or bend furthest, which come out too stiff, walls hardly thicker than a cell that bend, a gap that counts as solid, solids that touch or overlap but were never fused, loose pieces that were left out, buckling that could not be worked out or that may come sooner because the walls are too thin for the cells, a peak that a finer grid still moves, a face that lifts off, bending of more than 10% of the size of the part, stretching of more than 5%, and a solution that did not settle.
@@ -227,7 +272,7 @@ The harness retains the latest successful `preview.json` outside the editable wo
 A design is code, and on a server with sign-in it can come from people nobody knows. `CAD_RUNTIME=process`, which the Docker image sets, runs each build as a child process with these limits:
 
 - **Node's permission rules.** A build reads the runner, its libraries and its own empty work folder, and writes only in that folder. It cannot start programs or workers. It gets none of the server's settings in its environment.
-- **A system user of its own**, when the server runs as root. Four builds can run at once, each as another user: `CAD_UID` and the three numbers after it. The work folder is closed to the others, and so is `EXPERIMENTS_ROOT`.
+- **A system user of its own**, when the server runs as root. Four builds can run at once, or two with less than 3 GB of memory, each as another user: `CAD_UID` and the numbers after it. The work folder is closed to the others, and so is `EXPERIMENTS_ROOT`.
 - **A kernel filter**, also when the server runs as root. `kernel-filter.ts` lists the system calls it refuses: network and local sockets, other programs, namespaces and shared memory. `setpriv` loads it, which needs util-linux 2.41 or newer. The image uses Debian 13 for that.
 - **Time and size.** A build has 35 seconds, 320 MB for its JavaScript objects and 12 MB of output. Up to 24 builds wait for a place, each for a minute at most. The next one is turned away.
 
@@ -235,7 +280,9 @@ A server that runs as root builds nothing when `CAD_UID` is missing or the filte
 
 At start, `cad-guard.ts` runs a small probe the way a build runs. It tries to read the settings of the server and to open a socket. Then the server builds a tiny design. When the probe gets through, the design does not build, or a production server does not run as root, only admins can sign in. The log says which of these it was, or that the compiler is isolated.
 
-This does not limit the processor time or all of the memory of a build, and the filter is a list of refused calls, not of allowed ones. A server that is not root, such as `pnpm demo` and `pnpm dev:local`, has only Node's rules and takes your own designs only. The stress test runs beside the compiler as the user of the server. It reads numbers and never code from a design.
+On Railway, `scripts/check-config.ts` of the server runs before a deployment, as `railway.json` says. It checks the settings and does the same check of the compiler. When one of them fails, the deployment stops, its log says why and the old server keeps running. The build of the image also tries a few things that depend on the system, such as uploads and one stress test. When one of them fails, there is no new image.
+
+This does not limit the processor time or all of the memory of a build, and the filter is a list of refused calls, not of allowed ones. A server that is not root, such as `pnpm demo` and `pnpm dev:local`, has only Node's rules and takes your own designs only. Simulations and stress tests run beside the compiler as the user of the server. They read numbers and never code from a design.
 
 ## Design files (version 1)
 
@@ -270,13 +317,13 @@ experiments/<experiment-id>/
     source/
       design.ts
       assembly.json
-    assembly.json
-    simulation.json
+    assembly.json.gz    # without .gz in older iterations
+    simulation.json.gz  # without .gz in older iterations
     evaluation.json
     artifacts/
 ```
 
-Initialization creates an empty design.ts and the JSON value `null` for the unbuilt assembly. A conversation without edits can leave this draft untouched. Only the trusted host chooses the root and reads frozen criteria. The trusted harness calls `$$experiment.saveIteration` with the design text, parsed assembly and validated outputs. It stages the files outside history, then publishes them by directory rename. Never edit a published snapshot. History reads `iteration.json` (id, experimentId, createdAt) and `evaluation.json`. Store the compiled design in `assembly.json`.
+Initialization creates an empty design.ts and the JSON value `null` for the unbuilt assembly. A conversation without edits can leave this draft untouched. Only the trusted host chooses the root and reads frozen criteria. The trusted harness calls `$$experiment.saveIteration` with the design text, parsed assembly and validated outputs. It stages the files outside history, then publishes them by directory rename. Never edit a published snapshot. History reads `iteration.json` (id, experimentId, createdAt) and `evaluation.json`. Store the compiled design in `assembly.json.gz`. It and `simulation.json.gz` are compressed to about a fifth of their size.
 
 A run without measurable checks saves no iteration. Whenever the saved design is replaced, the harness therefore keeps the one before it and the new one in `versions`, unless an iteration holds them. Each file has the source pair and the model. The newest 30 stay. `$$experiment.getVersions` lists them, and `preview`, `readSource`, the export and `experiment.simulate` accept a version's ID. A version was never tested, so it is not in `getIterations` and agents do not see it as a result.
 
@@ -284,7 +331,7 @@ Servers can share the database, but each keeps its own experiment files. When a 
 
 Everybody who can reach a design can rename and delete it: the whole team for its designs, and only the owner for those of a private account. The app calls designs projects. Both are refused with a conflict while the design runs on the server that gets the request. A rename keeps the design's place in the list and stops automatic naming.
 
-`design.remove` erases nothing. It sets `deletedAt` in `app-designs`, which hides the design and its chat, and moves the experiment directory to `.trash/<experiment-id>` beside the others. The disk space stays in use. The team's designs stay there. Designs of a private account are erased for good after 14 days, or earlier when the account needs the room. To bring a design back, find its `id` in `app-designs`, sign in to the app and run this in the browser console:
+`design.remove` erases nothing. It sets `deletedAt` in `app-designs`, which hides the design and its chat, and moves the experiment directory to `.trash/<experiment-id>` beside the others. The disk space stays in use. The team's designs stay there. Designs of a private account are erased for good at the first clean-up after one day, or at once when the member starts a new project. Until then the member can bring one back, but only without another project, because the server checks the number of projects then and not their size. To bring a design back, find its `id` in `app-designs`, sign in to the app as somebody it belongs to and run this in the browser console:
 
 ```js
 await fetch('/trpc/design.restore', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ designId: '<id>' }) });
@@ -314,7 +361,7 @@ Short requests beside a run go through `ask` on the provider and `apps/server/sr
 
 `talk` answers aloud for the whole team. It takes what the user said, or `progress` or `finished` when the team should speak up by itself, and the last spoken turns, which are not stored. It also sees the live run: who works on what, the newest steps and what came out. The reply holds the words to read, the parts and agents they name, and an action. `send` hands a request to the ordinary chat, or to its queue while a run is working; the spokesperson never changes a design itself. A newer question for the same design cancels the older one.
 
-Speech stays in the browser (`apps/web/src/features/voice`): SpeechRecognition listens, speechSynthesis reads, and neither needs a key. Chrome, Edge and Safari can listen, Firefox cannot, and Chrome sends the sound to Google to recognize it. The server never receives sound. While the app speaks it keeps listening, so the user can cut in; words that match its own text are dropped as echo. Phones cannot do both, so there a tap on the orb interrupts. The `Permissions-Policy` header must allow `microphone=(self)`.
+Speech stays in the browser (`apps/web/src/features/voice`): SpeechRecognition listens, speechSynthesis reads, and neither needs a key. Chrome, Edge and Safari can listen, Firefox cannot, and Chrome sends the sound to Google to recognize it. In Chrome and Edge the app prefers voices that Google and Microsoft run online, so these get the text it reads. The server never receives sound. While the app speaks it keeps listening, so the user can cut in; words that match its own text are dropped as echo. Phones cannot do both, so there a tap on the orb interrupts. The `Permissions-Policy` header must allow `microphone=(self)`.
 
 A design created without a name is stored as `New project` with `unnamed: true`. Its first message starts a naming request beside the run. When that request fails, the name comes from the words of the message. A name the user has set is never replaced.
 
@@ -345,7 +392,7 @@ curl -H 'Content-Type: application/json' -d '{"designId":"DESIGN_ID","clientMess
 curl -N -G --data-urlencode 'input={"experimentId":"EXPERIMENT_ID","sessionId":"SESSION_ID"}' http://127.0.0.1:3001/trpc/agent.events
 ```
 
-To stop a run, POST the experiment ID and session ID as JSON to `/trpc/agent.cancel`. Wait for `agent.completed`, `agent.cancelled` or `agent.failed`. One run per experiment per server is allowed. Use one server per root. Each design pass starts a fresh CLI process with the current source, task and iteration history. The server stores user prompts and assistant replies in MongoDB. The CLI may retain local session data in its login home.
+To stop a run, POST the experiment ID and session ID as JSON to `/trpc/agent.cancel`. Wait for `agent.completed`, `agent.cancelled` or `agent.failed`. One run per experiment per server is allowed. Use one server per root. Each design pass starts a fresh CLI process with the current source, task and iteration history. The server stores user prompts and assistant replies in MongoDB. On your own computer the CLI keeps its conversations in its login home. A server with accounts erases those of a person who connected their own Grok Build when their last run ends, and once more at every clean-up. It leaves the folder in `GROK_LOGIN_HOME` alone.
 
 Grok receives a temporary prompt, a copy of the two source files, an optional review image, a file tool allowlist and a deadline: a run ends after six minutes without a sign of life or 30 minutes in total. Only successful runs can publish regular source files back to the workspace. The host supplies history directly. The agent cannot run shell commands. Permission rules keep its file tools in the design folder; the sandbox of the CLI stays off, because it does not start with that many rules. The harness runs the generated design separately in Docker. Keep this unauthenticated server on loopback for trusted local use.
 
@@ -371,6 +418,6 @@ The server saves an experiment when created and after each agent run, including 
 
 Opening a saved project restores its current version under `EXPERIMENTS_ROOT` on demand. Wait for the run to finish before switching machines. Live streams, unfinished edits, credentials and CLI-only runs stay local. The archive limit is 256 MiB before compression including base64 overhead. Older versions of the team's designs and local restore directories have no automatic cleanup. Of a design in a private account only the newest two versions stay stored.
 
-`clean-up.ts` runs at start and every six hours. It goes on with [deletions of accounts](#deleting-an-account) that did not finish, erases the designs that members removed more than 14 days ago, and empties the Grok Build folders of accounts that nobody used for 14 days. It never touches the team's designs.
+`clean-up.ts` runs at start and every six hours. On every server it tidies the Grok Build folders on its own disk: it erases conversations and old copies of the program, and empties the folders of Google and GitHub accounts that nobody used for 14 days. In production, and wherever sign-in with Google or GitHub is set up, it also goes on with [deletions of accounts](#deleting-an-account) that did not finish and erases the designs that members removed more than a day ago. Any other server leaves the accounts in its database alone, because their files may be on the server they belong to. The clean-up never touches the team's designs.
 
 Run `bun apps/server/src/import-projects.ts` from the repository root on each machine with pre-existing projects. It skips experiments already in MongoDB and reports missing local files.

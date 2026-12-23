@@ -41,7 +41,7 @@ For generated test plans, the reviewer sees the frozen checks, part metadata and
 
 These are roles within the [session coordinator](../apps/server/src/sessions.ts). A request can skip roles. The [provider](../packages/agent/src/grok.ts) uses streaming JSON, a file-tool allowlist and an 18-turn limit. It stops a run after six minutes of silence or 30 minutes in total. It denies Bash and disables web search, subagents and MCP servers.
 
-[Permission rules](../packages/agent/src/grok-access.ts) keep the file tools inside the design folder: everything next to the path that leads there is closed for reading and writing, including the home folder and the sign-in. The sandbox of the CLI stays off, because version 2.0.21 does not start with rules of that size. A hosted server runs the CLI of each person as a separate system user as well. The host calls the engineering harness directly. Grok does not need shell access to run a simulation.
+[Permission rules](../packages/agent/src/grok-access.ts) keep the file tools inside the design folder: everything next to the path that leads there is closed for reading and writing, including the home folder and the sign-in. The sandbox of the CLI stays off, because version 2.0.21 does not start with rules of that size. A hosted server runs the CLI of each person as a separate system user as well. They share one unpacked copy of its large program, which none of them can change. The CLI keeps the conversation of every run. On your own computer they stay with the CLI. A hosted server erases them when the last run of the person ends. The host calls the engineering harness directly. Grok does not need shell access to run a simulation.
 
 ## Feedback and stopping
 

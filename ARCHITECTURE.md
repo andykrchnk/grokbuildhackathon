@@ -43,16 +43,16 @@ A sketch can arrive before CAD compilation. A valid draft can also begin simulat
 
 The render mesh can show holes that a moving convex collider fills. [Cylinder detection](packages/physics/src/cylinder.ts) provides smoother rolling contact for qualifying wheels. [Motor impulses](packages/physics/src/motor.ts) are torque-limited. Motorized worlds use smaller solver steps than the recorded frame interval when needed. See [physics details](docs/engineering.md#rapier-playback).
 
-The [stress test](docs/engineering.md#stress-test) is separate from this. It estimates the strength of one part at a time with a [finite element solver](packages/physics/src/stress/stress.ts) in its own process, and it never decides whether a run passes.
+The [stress test](docs/engineering.md#stress-test) is separate from this. It estimates the strength of one part at a time with a [finite element solver](packages/physics/src/stress/stress.ts), and it never decides whether a run passes. Simulations and stress tests each run in [a process of their own](packages/harness/src/calculation.ts) with a time limit, so a heavy design does not hold up the server.
 
 The CAD container runs as an unprivileged user with a read-only root, no network, limited memory and a timeout. A hosted server runs in a container without Docker of its own. There each build is a child process with [a system user of its own and a kernel filter](docs/engineering.md#isolation-without-docker). The Grok CLI runs separately on the host. A server that runs as root gives the CLI of each person a system user of its own too. None of this isolates the whole server.
 
 ## Accounts
 
-`pnpm demo` has no sign-in and answers only to the computer it runs on. On a hosted server the team signs in with passwords and shares its projects. Other people sign in with Google or GitHub, get private projects and bring their own AI provider. They have limits, because everybody shares one server and one volume. A server without settings for sign-in lets everybody in, so keep that one on loopback. See [sign-in](docs/engineering.md#sign-in).
+`pnpm demo` has no sign-in and answers only to the computer it runs on. On a hosted server the team signs in with passwords and shares its projects. Other people sign in with Google or GitHub, get one private project of up to 25 MB and bring their own AI provider. They have [limits](docs/engineering.md#limits-for-members), because everybody shares one server and one volume. A server without settings for sign-in lets everybody in, so keep that one on loopback. See [sign-in](docs/engineering.md#sign-in).
 
 ## Storage
 
-The server keeps project and chat records in MongoDB. [Experiment files](docs/engineering.md#files-and-trust) live under `EXPERIMENTS_ROOT`. The [snapshot implementation](apps/server/src/snapshots.ts) on the persistence branch additionally saves compressed archives to GridFS and restores them on demand. A standalone CLI run writes locally. No credentials or live processes are part of a replay.
+The server keeps project and chat records in MongoDB. [Experiment files](docs/engineering.md#files-and-trust) live under `EXPERIMENTS_ROOT`. The [snapshots](apps/server/src/snapshots.ts) also save them as compressed archives to GridFS and restore them on demand. A standalone CLI run writes locally. No credentials or live processes are part of a replay.
 
 [Run the demo](docs/DEMO.md) · [Provider behavior](docs/GROK.md) · [Contributor rules](AGENTS.md)

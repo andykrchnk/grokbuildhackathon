@@ -1,8 +1,8 @@
 # Sign-in with Google and GitHub
 
-People can sign in to a server you host with Google, GitHub or both. Everybody gets private projects and brings their own AI: Grok Build with their own account first of all, or [another provider](PROVIDERS.md). For this you register TendonAI once at each service and give the server the two values you get there.
+People can sign in to a server you host with Google, GitHub or both. TendonAI is a demo and not a finished product, so everybody gets one private project of up to 25 MB. They bring their own AI: Grok Build with their own account first of all, or [another provider](PROVIDERS.md). For this you register TendonAI once at each service and give the server the two values you get there.
 
-TendonAI asks a service only who somebody is. It never asks for an email address or for access to anything else, and it does not keep the token. [How accounts work](engineering.md#sign-in) has the details.
+TendonAI asks a service only who somebody is. It never asks for an email address or for access to anything else, and it does not keep the token. [How accounts work](engineering.md#sign-in) has the details, and [what a server needs](engineering.md#what-a-server-needs) says how much memory and disk to give it.
 
 In the steps below, `<your-domain>` is the address people open, without `https://`, such as `app.example.com`. The names of pages and buttons come from the help pages of Google and GitHub in December 2026 and may have changed a little.
 
@@ -62,6 +62,8 @@ GITHUB_CLIENT_SECRET=<client-secret>
 
 Leave `AGENT_PROVIDER` out as well, unless the admins should share one AI provider. Nobody else can use it.
 
+From now on the database holds private projects, so only this server may use it. Develop with [another one](../README.md#database).
+
 ## Check that it works
 
 The server says at start which ways to sign in are on:
@@ -71,7 +73,7 @@ Sign-in with Google is on.
 Sign-in with GitHub is on.
 ```
 
-With the Docker image it also has to say `The CAD compiler is isolated: ...`. Otherwise only admins can sign in, and the log has [the reason](engineering.md#isolation-without-docker).
+With the Docker image it also has to say `The CAD compiler is isolated: ...`. Otherwise only admins can sign in, and the log has [the reason](engineering.md#isolation-without-docker). On Railway the same check also runs before a deployment. When it fails, the deployment stops, its log says why and the old server keeps running.
 
 Then open `https://<your-domain>` in a private window and sign in with each service. A new account starts without projects and asks which AI to use.
 
@@ -79,15 +81,18 @@ Read `https://<your-domain>/privacy` too. It says that the server and its databa
 
 ## When it does not work
 
-| What you see                                | What to do                                                                                                                                                                                         |
-| ------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| The button is missing                       | Set both values of the service and start the server again.                                                                                                                                         |
-| The server does not start                   | The log names the setting that is missing or wrong.                                                                                                                                                |
-| Google says `redirect_uri_mismatch`         | Compare the address at Google with the one above letter by letter. A change there can take from five minutes to a few hours.                                                                       |
-| "Open https://… to sign in with Google."    | You opened the server under another address than the one in `PUBLIC_URL`.                                                                                                                          |
-| "Google did not confirm the sign-in."       | Look for the reason in the log. Most likely the client secret or the callback address is wrong. The same goes for GitHub.                                                                          |
-| "TendonAI takes no new accounts right now." | `MAX_ACCOUNTS` is reached, five people signed in for the first time from one internet address within an hour, the old account is still being deleted, or the check of the CAD compiler has failed. |
-| Google does not let you publish the app     | Fill in the home page and the privacy policy under **Branding**. According to Google, an app that asks only for `openid` and the profile also works for everybody while it is still in testing.    |
+| What you see                                                | What to do                                                                                                                                                                                      |
+| ----------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The button is missing                                       | Set both values of the service and start the server again.                                                                                                                                      |
+| The server does not start                                   | The log names the setting that is missing or wrong.                                                                                                                                             |
+| Railway stops the deployment                                | Its log says "This deployment cannot run" and names the setting, or says what is wrong with the CAD compiler. The old server keeps running.                                                     |
+| Google says `redirect_uri_mismatch`                         | Compare the address at Google with the one above letter by letter. A change there can take from five minutes to a few hours.                                                                    |
+| "Open https://… to sign in with Google."                    | You opened the server under another address than the one in `PUBLIC_URL`.                                                                                                                       |
+| "Google did not confirm the sign-in."                       | Look for the reason in the log. Most likely the client secret or the callback address is wrong. The same goes for GitHub.                                                                       |
+| "TendonAI takes no new accounts right now."                 | `MAX_ACCOUNTS` is reached, 20 people signed in for the first time from one internet address within an hour, or the check of the CAD compiler has failed.                                        |
+| "Your old account is still being deleted. Try again later." | Somebody deleted their account and came back before it was gone. When it stays like this, look for the reason in the log. The deletion goes on by itself every six hours and at every start.    |
+| "This server has almost no disk space left…"                | The volume is nearly full. Make it larger, or see [what takes the room](engineering.md#what-a-server-needs).                                                                                    |
+| Google does not let you publish the app                     | Fill in the home page and the privacy policy under **Branding**. According to Google, an app that asks only for `openid` and the profile also works for everybody while it is still in testing. |
 
 ## Show the name TendonAI at Google
 
