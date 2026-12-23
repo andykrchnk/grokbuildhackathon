@@ -117,7 +117,6 @@ describe('on the own computer', () => {
             expect(option).toMatchObject({ needs: 'sign-in', canSignIn: false, available: true });
             expect(option.problem).toBeUndefined();
             expect(option.detail).toContain('on this computer');
-            expect(option.detail.startsWith('Experimental.')).toBe(option.id !== 'claude-code');
         }
     });
 

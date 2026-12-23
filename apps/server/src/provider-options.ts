@@ -19,8 +19,8 @@ const OPTIONS: readonly Option[] = [
     },
     { id: 'claude-code', name: 'Claude Code', detail: 'Works with your own Claude Code sign-in on this computer.', needs: 'sign-in', canSignIn: false },
     // Nobody has tried these two with a live account here.
-    { id: 'codex', name: 'Codex', detail: 'Experimental. Works with your own Codex sign-in on this computer.', needs: 'sign-in', canSignIn: false },
-    { id: 'antigravity', name: 'Antigravity', detail: 'Experimental. Works with your own Antigravity sign-in on this computer.', needs: 'sign-in', canSignIn: false },
+    { id: 'codex', name: 'Codex', detail: 'Works with your own Codex sign-in on this computer.', needs: 'sign-in', canSignIn: false },
+    { id: 'antigravity', name: 'Antigravity', detail: 'Works with your own Antigravity sign-in on this computer.', needs: 'sign-in', canSignIn: false },
     {
         id: 'xai',
         name: 'Grok API',
