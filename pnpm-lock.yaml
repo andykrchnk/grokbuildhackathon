@@ -48,6 +48,9 @@ importers:
       '@types/bun':
         specifier: ^1.2.20
         version: 1.4.5
+      '@types/node':
+        specifier: ^24
+        version: 24.19.5
 
   apps/server:
     dependencies:

@@ -193,7 +193,8 @@ test('forty parts in eight poses stay interactive', () => {
 
     const started = cpuMs();
 
-    const found = $$measure.clearances(model(parts), { poses });
+    // The time limit of the product runs on a clock, which also moves on while other programs have the processor.
+    const found = $$measure.clearances(model(parts), { poses, maxMs: 60_000 });
 
     // The bound leaves room for a slow machine.
     assert.ok(cpuMs() - started < 6000);

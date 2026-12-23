@@ -13,8 +13,26 @@ concurrency:
 
 jobs:
     verify:
+        name: verify (${{ matrix.name }})
         runs-on: ubuntu-latest
         timeout-minutes: 10
+        strategy:
+            # Show everything that is broken, not only what fails first.
+            fail-fast: false
+            matrix:
+                # Together these run the same as `pnpm verify`. The heavy suites compile, simulate and measure under time
+                # limits of the product, so each of them gets a computer of its own. A new package lands in the last one.
+                include:
+                    - name: static
+                      run: pnpm verify:static
+                    - name: cad
+                      run: pnpm exec turbo run test --filter=@repo/cad
+                    - name: harness
+                      run: pnpm exec turbo run test --filter=@repo/harness
+                    - name: server
+                      run: pnpm exec turbo run test --filter=@repo/server
+                    - name: other tests
+                      run: pnpm exec turbo run test --concurrency=1 --filter=!@repo/cad --filter=!@repo/harness --filter=!@repo/server
         steps:
             - uses: actions/checkout@v6
               with:
@@ -26,4 +44,4 @@ jobs:
                   cache: pnpm
             - uses: oven-sh/setup-bun@v2
             - run: pnpm install --frozen-lockfile
-            - run: pnpm verify
+            - run: ${{ matrix.run }}
