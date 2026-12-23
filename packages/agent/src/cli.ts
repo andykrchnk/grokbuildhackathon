@@ -1,5 +1,4 @@
 import { stat } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 
 import type { AgentModel } from '@repo/types';
@@ -38,6 +37,8 @@ export type CliDefinition = Marks & {
     models: readonly AgentModel[];
     /** The model of a run without a choice; left out, the tool decides. */
     model?: string;
+    /** The longest silence of a run, for a tool that says nothing while the model thinks or writes. */
+    idleMs?: number;
     /** How to start a run. `env` adds to the clean environment and must not hold a key or a token. */
     launch(job: Job & Pick<CliRunOptions, 'effort'>): Launched | Promise<Launched>;
     reader(job: Job): Reader;
@@ -91,7 +92,7 @@ export function defineTool(definition: CliDefinition): CliTool {
         // First of all, because a version that does not know the question could take it for a prompt and answer it for money.
         const version = await readVersion(definition, { executable, env, runAs }, signal);
 
-        const { exit, output, diagnosis, late } = await capture({ executable, args: signIn.args, cwd: tmpdir(), env, runAs }, SIGN_IN_TIME, signal);
+        const { exit, output, diagnosis, late } = await capture({ executable, args: signIn.args, env, runAs }, SIGN_IN_TIME, signal);
 
         if (late) throw fail('slowStart');
 
@@ -118,7 +119,7 @@ export function defineTool(definition: CliDefinition): CliTool {
         return { signedIn: (await inspect(setup, signal)).signedIn };
     }
 
-    function create({ model = definition.model, effort, models, timeoutMs, idleMs, leaveMs, ...setup }: CliRunOptions) {
+    function create({ model = definition.model, effort, models, timeoutMs, idleMs = definition.idleMs, leaveMs, ...setup }: CliRunOptions) {
 
         confirm(setup);
 

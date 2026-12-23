@@ -1434,6 +1434,87 @@ describe('the list of models', () => {
     });
 });
 
+describe('the server of the user', () => {
+
+    const own = { name: 'Your model server', isOwnServer: true, baseUrl: 'http://localhost:8080/v1' };
+
+    const down = async () => {
+
+        throw Object.assign(new Error('refused'), { code: 'ECONNREFUSED' });
+    };
+
+    test.each([
+        [
+            'has no credit',
+            () => refuse(402, ''),
+            'no_credit',
+            'Your account at your model server has no credit left or reached its spending limit. Add credit or raise the limit there, then try again.',
+        ],
+        [
+            'gets too much',
+            () => refuse(429, ''),
+            'rate_limited',
+            'Your model server limits how much you may use, and that limit is reached. Wait a few minutes and try again, or choose another model.',
+        ],
+        [
+            'does not have the model',
+            () => refuse(404, 'model "x" not found'),
+            'model_unavailable',
+            'Your model server does not offer the model qwen3:8b. Load it there, or choose another model.',
+        ],
+        ['breaks off', () => sse([], { ending: 'drop' }), 'unreachable', 'The connection to your model server broke off. Check that it is still running and try again.'],
+        ['does not run', down, 'unreachable', 'Your model server does not answer at localhost:8080. Check that it is running and that the address is right.'],
+        ['has no API here', () => refuse(404, 'page not found'), 'unreachable', 'No OpenAI-compatible API answers at localhost:8080. Check the address.'],
+    ] as const)('is told apart from a company when it %s', async (_name, reply, code, message) => {
+
+        for (const baseUrl of [own.baseUrl, 'https://llm.example.com/v1']) {
+
+            const { fetch } = transport([reply]);
+
+            const error = await $$openai.create({ ...own, baseUrl, wire: 'chat', model: 'qwen3:8b', fetch }).probe!().catch((cause: unknown) => cause);
+
+            expect(error).toMatchObject({ code, message: message.replace('localhost:8080', new URL(baseUrl).host) });
+        }
+    });
+
+    test('needs time to load a model', async () => {
+
+        const { fetch } = transport([() => sse([], { ending: 'silent' })]);
+
+        const error = await $$openai.create({ ...own, wire: 'chat', model: 'qwen3:8b', fetch, stallMs: 20 }).probe!().catch((cause: unknown) => cause);
+
+        expect(error).toMatchObject({ code: 'timed_out', message: 'Your model server did not answer in time. Try again once the model has loaded, or choose a smaller one.' });
+    });
+
+    test('reads well inside a sentence', async () => {
+
+        const { events, error } = await converse('chat', [() => refuse(503, ''), ...[1, 2, 3].map(() => () => sse(DIALECTS.chat.cut()))], own);
+
+        expect(lines(events)).toContain('agent.progress: Lost the connection to your model server. Trying again…');
+        expect(error?.message).toBe('The answers of your model server were too long to finish. Ask for a smaller change.');
+    });
+
+    test('may have no list of models, which says nothing about the address yet', async () => {
+
+        const list = (reply: () => Response | Promise<Response>, more: Partial<OpenAiOptions> = {}) =>
+            $$openai.listModels({ ...own, ...more, fetch: transport([reply]).fetch }).catch((error: unknown) => error);
+
+        const page = (status: number) => () => new Response('<html>Cannot GET /v1/models</html>', { status, headers: { 'content-type': 'text/html' } });
+
+        for (const reply of [() => refuse(404, ''), () => refuse(405, ''), page(404), () => refuse(404, { error: 'Unexpected endpoint or method. (GET /v1/models)' })])
+            expect(await list(reply)).toEqual([]);
+
+        // Something else lives there, nothing answers, or a key is missing.
+        for (const reply of [page(200), () => Response.json({ hello: 'world' }), down]) expect(await list(reply)).toMatchObject({ code: 'unreachable' });
+        expect(await list(() => refuse(401, ''))).toMatchObject({ code: 'key_missing' });
+        // A company always has a list.
+        expect(await list(() => refuse(404, ''), { name: 'OpenAI', isOwnServer: false, baseUrl: 'https://api.openai.com/v1' })).toMatchObject({ code: 'unreachable' });
+        // The hint about /v1 is only for an address without it.
+        expect(await list(page(200), { baseUrl: 'http://localhost:8080' })).toMatchObject({ message: expect.stringContaining('most end with /v1') });
+        expect(await list(page(200))).toMatchObject({ message: 'No OpenAI-compatible API answers at localhost:8080. Check the address.' });
+    });
+});
+
 test('the chosen model leads the list, and only listed models can be picked', async () => {
 
     const models = [

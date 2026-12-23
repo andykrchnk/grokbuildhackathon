@@ -89,6 +89,11 @@ function commonFailures({ name, service, command, install, update, signIn }: Cli
             title: 'The system stopped ' + name,
             message: 'The system stopped ' + name + ', usually because the memory was full. Close other programs, then try again.',
         },
+        diskFull: {
+            code: 'cli_broken',
+            title: 'The disk is full',
+            message: name + ' could not save its files because the disk is full. Free up some space, then try again.',
+        },
         userSwitch: {
             code: 'cli_broken',
             title: name + ' does not start',
@@ -223,21 +228,31 @@ export type CommonFailure = keyof ReturnType<typeof commonFailures>;
 /** A text of a tool and the failure behind it. A group in the pattern fills the gap in the message, so it must only match what is safe to show. */
 export type Sign<Name extends string> = readonly [RegExp, Name];
 
+/**
+ * A sign with a status code besides its words. The code only counts next to a word for it, in brackets or at
+ * the start of a line, because the number in a log can also be a time (10:40:08.512) or a line (main.rs:401:5).
+ */
+export const withStatus = (code: string, words: RegExp) =>
+    new RegExp('(?:(?:status|error|http(?:/[\\d.]+)?|code|rejected)\\W{0,12}|^\\s*|\\((?=\\d+\\)))' + code + '\\b|' + words.source, 'im');
+
+/** Looked at before everything else, because a tool without space for its files fails in many other ways as well. */
+const DISK_FULL: Sign<CommonFailure> = [/ENOSPC|no space left|disk quota|disk[^\n]{0,30} is full/i, 'diskFull'];
+
 // What the tools and the services behind them write when something fails. The first match wins, so the narrow ones come first.
 const SIGNS: readonly Sign<CommonFailure>[] = [
     [/unexpected argument|unrecognized subcommand|invalid value [^\n]* for '-/i, 'outdated'],
     [/cannot use this model|unknown model|model_not_found|\bmodel\b[^\n]{0,80}(not found|not available|unavailable|does not exist|not supported)/i, 'model'],
     [/context.?(length|window)|(prompt|input|request) is too (long|large)|too many tokens/i, 'tooLong'],
     [/(sign-?in|log-?in|session|token|credentials?)\b[^\n]{0,60}(expired|revoked|no longer valid)|(sign|log) in again|re-?auth/i, 'expired'],
-    [/not (signed|logged) in|not authenticated|unauthenticated|unauthori[sz]ed|authentication (failed|required)|(incorrect|invalid) api key|\b401\b/i, 'signedOut'],
+    [withStatus('401', /not (signed|logged) in|not authenticated|unauthenticated|unauthori[sz]ed|authentication (failed|required)|(incorrect|invalid) api key/), 'signedOut'],
     [/usage (limit|cap)|(hourly|daily|weekly|monthly|plan) (usage )?limit|quota|allowance/i, 'usageLimit'],
-    [/credit|payment required|billing|spend(ing)? limit|insufficient (funds|balance)|\b402\b/i, 'noCredit'],
-    [/rate.?limit|too many requests|\b429\b/i, 'rateLimit'],
+    [withStatus('402', /credit|payment required|billing|spend(ing)? limit|insufficient (funds|balance)/), 'noCredit'],
+    [withStatus('429', /rate.?limit|too many requests/), 'rateLimit'],
     [
         /\bdns\b|failed to lookup|resolve host|ENOTFOUND|ECONN|connection (was )?(refused|reset|closed|failed|timed out|error)|(connect|network|tls|certificate) error|error sending request|network is unreachable|no internet|offline/i,
         'offline',
     ],
-    [/overloaded|at capacity|server error|bad gateway|service unavailable|gateway time-?out|\b5\d\d\b/i, 'service'],
+    [withStatus('5\\d\\d', /overloaded|at capacity|server error|bad gateway|service unavailable|gateway time-?out/), 'service'],
     [/timed? ?out|deadline|without output|no output for/i, 'silent'],
 ];
 
@@ -345,7 +360,7 @@ export function describeProblems<Extra extends Failures = Record<never, Failure>
             .filter((line) => !NOTICE.test(line) && !notice?.test(line))
             .join('\n');
 
-        for (const [sign, name] of [...signs, ...SIGNS]) {
+        for (const [sign, name] of [DISK_FULL, ...signs, ...SIGNS]) {
 
             const found = sign.exec(relevant);
 

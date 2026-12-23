@@ -88,12 +88,18 @@ function createReader(explain: (text: string) => AgentError | undefined): Reader
 
     let stopReason: string | undefined;
 
+    // The CLI says so first and then still writes its last answer.
+    let outOfTurns = false;
+
     let reported: Ending | undefined;
 
     // What the model says after a step is a paragraph of its own.
     let spoken = false;
 
     let isNew = false;
+
+    /** What the model said since its last step. */
+    let answer = '';
 
     function* read(event: CliEvent): Generator<Shown> {
 
@@ -103,6 +109,7 @@ function createReader(explain: (text: string) => AgentError | undefined): Reader
                 if (typeof event.data === 'string' && event.data) {
 
                     yield { type: 'agent.message', message: (isNew ? '\n\n' : '') + event.data };
+                    answer = (isNew ? '' : answer) + event.data;
                     spoken = true;
                     isNew = false;
                 }
@@ -133,10 +140,10 @@ function createReader(explain: (text: string) => AgentError | undefined): Reader
 
                 break;
             case 'max_turns_reached':
-                stopReason = 'max_turn_requests';
+                outOfTurns = true;
                 break;
             case 'end':
-                stopReason = stopReason === 'max_turn_requests' ? stopReason : String(event.stopReason);
+                stopReason = String(event.stopReason);
                 break;
             case 'error':
                 reported = explain(typeof event.message === 'string' ? event.message : '') ?? 'failed';
@@ -144,14 +151,18 @@ function createReader(explain: (text: string) => AgentError | undefined): Reader
         }
     }
 
-    function ending(): Ending | undefined {
+    function ending(left = false): Ending | undefined {
 
-        if (reported || !stopReason) return reported;
+        if (reported) return reported;
+
+        if (outOfTurns && (stopReason || left)) return fail('stepLimit');
+
+        if (!stopReason) return undefined;
 
         return stopReason === 'end_turn' ? 'complete' : fail(STOP_REASONS.get(stopReason) ?? 'failed');
     }
 
-    return { read, ending };
+    return { read, answer: () => answer, ending };
 }
 
 function create({ executable, model, effort, models, loginHome, apiKey, runAs, ...limits }: GrokOptions): AgentProvider {

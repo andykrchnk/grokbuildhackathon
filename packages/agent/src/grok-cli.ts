@@ -1,10 +1,9 @@
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 
 import type { AgentModel, AgentProblem } from '@repo/types';
 
 import { firstWorking, isFile, places, readVersion } from './cli-find.ts';
+import { makeFolder, removeFolder } from './cli-folder.ts';
 import { capture, give } from './cli-process.ts';
 import { status } from './grok-auth.ts';
 import { crash, explain, fail, problem, problems, startFailure } from './grok-problems.ts';
@@ -108,7 +107,7 @@ export async function inspect({ executable, loginHome, apiKey, runAs }: Omit<Che
     if (apiKey === undefined && !(loginHome && isAbsolute(loginHome))) throw fail('wrongHome');
 
     // The CLI prefers a sign-in to a key, so a key gets an empty home. A run does the same.
-    const scratch = apiKey === undefined ? undefined : await mkdtemp(join(tmpdir(), 'grok-home-'));
+    const scratch = apiKey === undefined ? undefined : await makeFolder('grok-home');
 
     const home = scratch ?? loginHome ?? '';
 
@@ -120,7 +119,7 @@ export async function inspect({ executable, loginHome, apiKey, runAs }: Omit<Che
 
         const version = await readVersion(MARKS, { executable, env: environment(home), runAs }, signal);
 
-        const { exit, output, diagnosis, late } = await capture({ executable, args: ['models'], cwd: tmpdir(), env: environment(home, apiKey), runAs }, MODELS_TIME, signal);
+        const { exit, output, diagnosis, late } = await capture({ executable, args: ['models'], env: environment(home, apiKey), runAs }, MODELS_TIME, signal);
 
         if (late) throw fail('slowStart');
 
@@ -140,7 +139,7 @@ export async function inspect({ executable, loginHome, apiKey, runAs }: Omit<Che
         return { version, signedIn, models: signedIn ? choice(models) : [], ids: models.ids };
     } finally {
 
-        if (scratch) await rm(scratch, { recursive: true, force: true });
+        if (scratch) await removeFolder(scratch);
     }
 }
 

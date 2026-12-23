@@ -1,8 +1,10 @@
-import { spawn, type ChildProcessByStdio } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcessByStdio } from 'node:child_process';
 import { lchown, readdir } from 'node:fs/promises';
 import { userInfo } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
+
+import { makeFolder, removeFolder, removeFolders } from './cli-folder.ts';
 
 import type { Readable, Writable } from 'node:stream';
 import type { RunAs } from './index.ts';
@@ -31,6 +33,8 @@ export type Program = {
     exited: Promise<Exit>;
     /** The end of what it wrote to stderr. For finding the cause only, never for the user. */
     diagnosis(): string;
+    /** Notes what it has started so far. Once it is gone, nothing tells any more what belonged to it. */
+    remember(): void;
     stop(): void;
 };
 
@@ -41,6 +45,9 @@ const STOP_GRACE = 3000;
 
 // A program that left the group could hold the output open for ever.
 const DRAIN_TIME = 2000;
+
+// The list of processes takes some milliseconds. The server waits for it, because the last chance to ask is its own end.
+const LIST_TIME = 1000;
 
 /** Names that say how the computer is set up. Everything else stays with the server, such as its keys and its database. */
 const HARMLESS = /^(PATH|USER|LOGNAME|LANG|LANGUAGE|TERM|TMPDIR|TZ|SHELL|LC_\w+|XDG_\w+|SSL_CERT_(FILE|DIR)|(HTTPS?|ALL|NO)_PROXY|(https?|all|no)_proxy|SystemRoot)$/;
@@ -113,18 +120,46 @@ function endWithServer(kill: () => void) {
     if (watching) return;
     watching = true;
 
-    const endAll = () => running.forEach((end) => end());
+    const endAll = () => {
+
+        running.forEach((end) => end());
+        removeFolders();
+    };
 
     process.once('exit', endAll);
 
-    // A signal ends Bun without the event above. Without a listener of the server it then does what it always does.
-    for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const)
-        process.once(signal, () => {
+    // A signal ends Bun without the event above.
+    for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) {
+
+        const listener = () => {
 
             endAll();
 
-            if (!process.listenerCount(signal)) process.kill(process.pid, signal);
-        });
+            // A server that listens itself closes its connections first and then ends on its own.
+            if (process.listenerCount(signal) > 1) return;
+            process.off(signal, listener);
+            process.kill(process.pid, signal);
+        };
+
+        // The first in line, because a listener for one time is no longer counted once it was called.
+        process.prependListener(signal, listener);
+    }
+}
+
+/** The process groups of everything that a program started and that still runs. */
+function groupsBelow(program: number) {
+
+    const { stdout } = spawnSync('/bin/ps', ['-axo', 'pid=,ppid=,pgid='], { encoding: 'utf8', timeout: LIST_TIME });
+
+    // A system without this command has no list.
+    const processes = (stdout ?? '').split('\n').map((line) => line.trim().split(/\s+/).map(Number));
+
+    const below = new Set([program]);
+
+    // The set grows while it is read, so this also finds what the children started.
+    for (const parent of below) for (const [id, startedBy] of processes) if (id && startedBy === parent) below.add(id);
+
+    return processes.flatMap(([id, , group]) => (id && group && below.has(id) ? [group] : []));
 }
 
 async function* nothing(): AsyncGenerator<string> {}
@@ -133,7 +168,7 @@ function notStarted(error: unknown): Program {
 
     const cause = error instanceof Error ? error : new Error('Unknown start failure');
 
-    return { lines: nothing, exited: Promise.resolve({ code: null, signal: null, error: cause }), diagnosis: () => '', stop: () => {} };
+    return { lines: nothing, exited: Promise.resolve({ code: null, signal: null, error: cause }), diagnosis: () => '', remember: () => {}, stop: () => {} };
 }
 
 export function start(launch: Launch): Program {
@@ -170,32 +205,54 @@ export function start(launch: Launch): Program {
 
     let ending: ReturnType<typeof setTimeout> | undefined;
 
-    // A tool can start a background service, so every signal goes to the whole group.
-    function send(signal: NodeJS.Signals) {
+    /** Groups that what it started made for itself. */
+    const others = new Set<number>();
 
-        if (child.pid === undefined) return;
+    // A tool can start a background service, so every signal goes to a whole group.
+    function send(signal: NodeJS.Signals, group = child.pid) {
+
+        if (group === undefined) return;
 
         try {
 
-            process.kill(-child.pid, signal);
+            process.kill(-group, signal);
         } catch {
 
             // The group is gone already.
         }
     }
 
-    const kill = () => send('SIGKILL');
+    // Codex starts every command in a session of its own, which a signal to its group does not reach.
+    function remember() {
+
+        if (child.pid === undefined || finished) return;
+
+        for (const group of groupsBelow(child.pid)) if (group !== child.pid) others.add(group);
+    }
+
+    function kill() {
+
+        send('SIGKILL');
+        others.forEach((group) => send('SIGKILL', group));
+        others.clear();
+    }
+
+    function killAll() {
+
+        remember();
+        kill();
+    }
 
     function finish(exit: Exit) {
 
         finished = true;
         clearTimeout(ending);
-        running.delete(kill);
+        running.delete(killAll);
         reader.close();
         resolve(exit);
     }
 
-    endWithServer(kill);
+    endWithServer(killAll);
 
     reader.on('line', (line) => {
 
@@ -247,33 +304,45 @@ export function start(launch: Launch): Program {
     function stop() {
 
         if (finished || ending) return;
+        remember();
         send('SIGTERM');
-        ending = setTimeout(kill, STOP_GRACE);
+        ending = setTimeout(killAll, STOP_GRACE);
     }
 
-    return { lines, exited, diagnosis: () => diagnosis, stop };
+    return { lines, exited, diagnosis: () => diagnosis, remember, stop };
 }
 
 const MAX_OUTPUT = 200_000;
 
-/** Runs a short command to its end. `late`: it took too long and was stopped. */
-export async function capture(launch: Launch, timeoutMs: number, signal?: AbortSignal) {
+/** Runs a short command to its end, in an empty folder. `late`: it took too long and was stopped. */
+export async function capture(launch: Omit<Launch, 'cwd'>, timeoutMs: number, signal?: AbortSignal) {
 
     signal?.throwIfAborted();
 
-    const program = start(launch);
+    const cwd = await makeFolder('cli');
 
-    let late = false;
+    let program: Program | undefined;
 
-    const timer = setTimeout(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
 
-        late = true;
-        program.stop();
-    }, timeoutMs);
+    const stop = () => program?.stop();
 
-    signal?.addEventListener('abort', program.stop, { once: true });
+    signal?.addEventListener('abort', stop, { once: true });
 
     try {
+
+        if (launch.runAs) await give(cwd, launch.runAs);
+
+        signal?.throwIfAborted();
+        program = start({ ...launch, cwd });
+
+        let late = false;
+
+        timer = setTimeout(() => {
+
+            late = true;
+            stop();
+        }, timeoutMs);
 
         let output = '';
 
@@ -287,7 +356,8 @@ export async function capture(launch: Launch, timeoutMs: number, signal?: AbortS
     } finally {
 
         clearTimeout(timer);
-        signal?.removeEventListener('abort', program.stop);
+        signal?.removeEventListener('abort', stop);
+        await removeFolder(cwd);
     }
 }
 

@@ -18,6 +18,11 @@ export function events(...list: object[]) {
     return say(list.map((event) => JSON.stringify(event)).join('\n'));
 }
 
+/** Shell code that starts a program in a session of its own, as Codex starts every command, and writes its ID to a file in the home. */
+export const AWAY = `perl -MPOSIX -e 'POSIX::setsid(); open F, ">$ENV{HOME}/away"; print F $$; close F; exec "sleep", "60"' > /dev/null 2>&1 &
+while [ ! -s "$HOME/away" ]; do sleep 0.02; done
+`;
+
 /** A temporary folder that stands for the computer of a user. */
 export async function computer() {
 

@@ -102,6 +102,32 @@ const KEEP = `printf '%s\\n' "$@" > args\nenv > env\nls -ln "$2" | cut -c1-10 > 
 
 const kept = async (folder: string, name: string) => (await readFile(join(folder, name), 'utf8')).trim();
 
+test('a program gets nothing but the answer', async () => {
+
+    await using grok = await studio({
+        run: events(
+            text('I look at {the plan} first.'),
+            { type: 'tool_call', toolCallId: 'a', toolName: 'read_file' },
+            { type: 'tool_call_update', toolCallId: 'a', status: 'completed' },
+            text('{"a":'),
+            text('1}'),
+            END,
+        ),
+        request: { role: 'planner' },
+    });
+
+    await grok.work();
+    expect(grok.seen.flatMap((event) => (event.type === 'agent.message' ? [event.message] : []))).toEqual(['{"a":1}']);
+});
+
+test('the last words after the step limit still arrive', async () => {
+
+    await using grok = await studio({ run: events({ type: 'max_turns_reached' }) + 'sleep 0.6\n' + events(text('The wheel is done.'), END), leaveMs: 200 });
+
+    expect(await failure(grok.work())).toMatchObject({ code: 'provider_failed', message: expect.stringContaining('step limit') });
+    expect(grok.seen.some((event) => event.type === 'agent.message' && event.message === 'The wheel is done.')).toBe(true);
+});
+
 test('the CLI gets a private prompt, a clean environment and only file tools', async () => {
 
     await using grok = await studio({ run: KEEP + events(END), model: 'grok-4.7', request: { message: 'Now with a door' } });
@@ -176,6 +202,8 @@ test.each([
     ['may not run headless', errored('Your team administrator has disabled headless mode'), 'not_allowed', 'administrator'],
     ['uses up its turns', stopped('max_turn_requests'), 'provider_failed', 'step limit'],
     ['uses up its turns and says it first', events({ type: 'max_turns_reached' }, END), 'provider_failed', 'step limit'],
+    ['uses up its turns and leaves without another word', events({ type: 'max_turns_reached' }), 'provider_failed', 'step limit'],
+    ['has a full disk', say('Error: No space left on device (os error 28)', 'err') + 'exit 1\n', 'cli_broken', 'disk is full'],
     ['writes too much', stopped('max_tokens'), 'context_too_long', 'too long'],
     ['declines', stopped('refusal'), 'provider_failed', 'declined'],
     ['is cancelled by itself', stopped('cancelled'), 'provider_failed', 'stopped before'],
@@ -286,7 +314,7 @@ test('cancel stays a cancel and leaves nothing running', async () => {
 
 test('a CLI that ignores the request to stop is killed', async () => {
 
-    await using grok = await studio({ run: "trap '' TERM\necho $$ > pid\n" + events(text('Hello')) + 'while :; do sleep 0.1; done\n', idleMs: 200 });
+    await using grok = await studio({ run: "trap '' TERM\necho $$ > pid\n" + events(text('Hello')) + 'while :; do sleep 0.1; done\n', idleMs: 1000 });
 
     expect((await failure(grok.work())).code).toBe('timed_out');
     expect(alive(Number(await kept(grok.workspace, 'pid')))).toBe(false);

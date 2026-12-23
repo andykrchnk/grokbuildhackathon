@@ -1,5 +1,4 @@
 import { stat } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 
 import type { AgentProblem } from '@repo/types';
@@ -38,7 +37,7 @@ type Trial = { executable: string; env: Record<string, string>; runAs?: RunAs };
 /** The version of a tool. Throws an AgentError when the program does not start, is something else or is too old. */
 export async function readVersion({ problems, version, oldest }: Marks, { executable, env, runAs }: Trial, signal?: AbortSignal) {
 
-    const { exit, output, diagnosis, late } = await capture({ executable, args: ['--version'], cwd: tmpdir(), env, runAs }, VERSION_TIME, signal);
+    const { exit, output, diagnosis, late } = await capture({ executable, args: ['--version'], env, runAs }, VERSION_TIME, signal);
 
     const found = version.exec(output)?.[1];
 

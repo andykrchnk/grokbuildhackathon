@@ -1,9 +1,9 @@
-import { mkdtemp, realpath, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import type { AgentEvent, AgentRequest } from '@repo/types';
 
+import { makeFolder, removeFolder } from './cli-folder.ts';
 import { minutes, type CliProblems } from './cli-problems.ts';
 import { give, start, type Program } from './cli-process.ts';
 
@@ -29,8 +29,10 @@ export type Ending = 'complete' | 'failed' | AgentError;
 export interface Reader {
     /** What people see of an event. Never reasoning, raw tool arguments, outputs or the texts of errors. */
     read(event: CliEvent): Iterable<Shown>;
-    /** How the answer ended; undefined while the tool still works on it. */
-    ending(): Ending | undefined;
+    /** The last message, whole and without what was said before it. For the roles whose answer a program reads. */
+    answer(): string | undefined;
+    /** How the answer ended; undefined while the tool still works on it. `left`: the tool is gone, so nothing more comes. */
+    ending(left?: boolean): Ending | undefined;
 }
 
 /** What a tool gets to work on. */
@@ -76,9 +78,9 @@ type RunnerOptions = {
     prepare?(runAs: RunAs): Promise<void>;
 } & Limits;
 
-// Every step of a tool writes a line, so a long run that still works is not cut off: silence means
-// that it is stuck. The tools themselves give a silent model 5 minutes and then say why they stopped,
-// so this limit comes a little later.
+// Grok Build and Claude Code write a line for every piece of an answer, so silence means that they are
+// stuck. They give a silent model 5 minutes themselves and then say why they stopped, so this limit
+// comes a little later. A tool that says nothing while the model thinks has a longer one of its own.
 const IDLE_TIME = 6 * 60_000;
 
 // Only stops a run that goes on for ever. The turn limit normally ends it long before.
@@ -86,6 +88,9 @@ const TOTAL_TIME = 30 * 60_000;
 
 // After its last event a tool needs a moment to leave. The answer is complete by then.
 const LEAVE_TIME = 15_000;
+
+/** Roles whose answer a program reads, mostly as JSON. Whatever the model says before it would only be in the way. */
+const READ_BY_PROGRAM: ReadonlySet<AgentRequest['role']> = new Set(['planner', 'reviewer', 'observer', 'repair'] as const);
 
 /** One event of a tool. Nothing for notices and warnings between the events. */
 function parseEvent(line: string): CliEvent | undefined {
@@ -166,8 +171,7 @@ export function createRunner({
 
         try {
 
-            // A sandbox can refuse a folder that is reached through a link, as the temporary folder of a Mac is.
-            scratch = await realpath(await mkdtemp(join(tmpdir(), names.command + '-home-')));
+            scratch = await makeFolder(names.command + '-home');
 
             const cwd = await realpath(workspace);
 
@@ -223,6 +227,8 @@ export function createRunner({
 
             const reader = createReader(job);
 
+            const isRead = READ_BY_PROGRAM.has(request.role);
+
             let output = false;
 
             let heard = false;
@@ -250,10 +256,11 @@ export function createRunner({
                 if (!event) continue;
                 heard = true;
 
-                for (const shown of reader.read(event)) yield { ...shown, ...base() };
+                for (const shown of reader.read(event)) if (!isRead || shown.type !== 'agent.message') yield { ...shown, ...base() };
 
                 if (leaving || !reader.ending()) continue;
                 leaving = true;
+                program.remember();
                 after(leaveMs, close);
             }
 
@@ -261,10 +268,17 @@ export function createRunner({
 
             signal.throwIfAborted();
 
-            const ending = reader.ending();
+            const ending = reader.ending(true);
 
             // The answer is complete. How the tool left after it does not matter when it had to be told to leave.
-            if (ending === 'complete' && (left || limit || exit.code === 0)) return;
+            if (ending === 'complete' && (left || limit || exit.code === 0)) {
+
+                const message = isRead ? reader.answer() : undefined;
+
+                if (message) yield { ...base(), type: 'agent.message', message };
+
+                return;
+            }
 
             if (limit) throw limit;
 
@@ -297,7 +311,7 @@ export function createRunner({
             // The host owns the design again, out of reach of other runs of the same user.
             if (lent) await give(lent, { uid: process.getuid?.() ?? 0, gid: process.getgid?.() ?? 0 }).catch(() => {});
 
-            if (scratch) await rm(scratch, { recursive: true, force: true });
+            if (scratch) await removeFolder(scratch);
         }
     }
 

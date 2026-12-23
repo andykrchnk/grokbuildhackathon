@@ -186,5 +186,8 @@ function ask({ provider }: Agent, input: AskInput) {
 export const $$agent = { create, run, cancel, ask } as const;
 export { $$grok } from './grok.ts';
 export { $$grokAuth } from './grok-auth.ts';
+export { $$claudeCode } from './claude-code.ts';
+export { $$codex } from './codex.ts';
+export { $$antigravity } from './antigravity.ts';
 export { $$claude, claudeModels } from './claude.ts';
 export { $$openai, type OpenAiOptions } from './openai.ts';

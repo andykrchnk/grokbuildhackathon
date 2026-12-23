@@ -177,7 +177,7 @@ test('a command that hangs is stopped with everything it started', async () => {
 
     const executable = await machine.install('grok', '#!/bin/sh\nsleep 60 &\necho $!\necho $$\nwait\n');
 
-    const { late, output } = await capture({ executable, args: [], cwd: machine.root, env: environment(machine.root) }, 300);
+    const { late, output } = await capture({ executable, args: [], env: environment(machine.root) }, 300);
 
     const pids = output.trim().split('\n').map(Number);
 
@@ -210,7 +210,7 @@ test('the environment holds nothing of the server', async () => {
 
         const executable = await machine.install('grok', '#!/bin/sh\nenv\n');
 
-        const { output } = await capture({ executable, args: [], cwd: machine.root, env: environment(machine.root) }, 5000);
+        const { output } = await capture({ executable, args: [], env: environment(machine.root) }, 5000);
 
         expect(output).toContain('HOME=' + machine.root);
         expect(output).not.toContain('server-secret');

@@ -9,6 +9,8 @@ import { AgentError, type AgentProvider, type AskInput, type HostTool, type RunO
 export type OpenAiOptions = {
     /** The provider's name in messages to the user, such as `Grok` or `OpenAI`. */
     name: string;
+    /** `name` is no company but describes the user's own server, such as Your model server. Its messages speak of it that way, and it may have no list of models. */
+    isOwnServer?: boolean;
     /** API root without a trailing slash, such as https://api.openai.com/v1. */
     baseUrl: string;
     /** Servers on the user's own computer may need none. */
@@ -637,8 +639,10 @@ class RequestError extends Error {
     readonly waitMs: number;
     /** The provider's own words. They may quote the request, so they are only searched and never shown. */
     readonly clue: string;
+    /** The address answered that it has nothing here. */
+    readonly isMissing: boolean;
 
-    constructor(message: string, code: AgentProblemCode | undefined, { isPassing = false, waitMs = 0, clue = '' } = {}) {
+    constructor(message: string, code: AgentProblemCode | undefined, { isPassing = false, waitMs = 0, clue = '', isMissing = false } = {}) {
 
         super(message);
         this.name = 'RequestError';
@@ -646,6 +650,7 @@ class RequestError extends Error {
         this.isPassing = isPassing;
         this.waitMs = waitMs;
         this.clue = clue;
+        this.isMissing = isMissing;
     }
 }
 
@@ -734,43 +739,53 @@ function statusWithin(body: unknown) {
 const LOCAL = /^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|\[::1\]|host\.docker\.internal)|\.(local|localhost|lan)$|^[^.]+$/i;
 
 /** The address of a provider: sends requests there and says what their failures mean. */
-function connect({ name, baseUrl, apiKey, fetch = globalThis.fetch }: Pick<OpenAiOptions, 'name' | 'baseUrl' | 'apiKey' | 'fetch'>) {
+function connect({ name, isOwnServer = false, baseUrl, apiKey, fetch = globalThis.fetch }: Pick<OpenAiOptions, 'name' | 'isOwnServer' | 'baseUrl' | 'apiKey' | 'fetch'>) {
 
     const root = baseUrl.replace(/\/+$/, '');
 
     const { host, hostname } = new URL(root);
 
-    const isLocal = LOCAL.test(hostname);
+    /** Whoever runs the server can look after it, so that comes before the internet connection. */
+    const isTheirs = isOwnServer || LOCAL.test(hostname);
+
+    /** The name inside a sentence. */
+    const within = isOwnServer ? name.charAt(0).toLowerCase() + name.slice(1) : name;
 
     /** Something that is not the API answered, or the API lives at another path. */
-    const wrongAddress = () =>
+    const wrongAddress = (isMissing = false) =>
         new RequestError(
-            isLocal
-                ? 'No OpenAI-compatible API answers at ' + host + '. Check the address; most end with /v1.'
-                : 'The answer from ' + host + ' did not come from the API of ' + name + '. Check the address and whether a proxy, VPN or firewall is in the way.',
+            isTheirs
+                ? 'No OpenAI-compatible API answers at ' + host + '. Check the address' + (/\/v\d+$/.test(root) ? '.' : '; most end with /v1.')
+                : 'The answer from ' + host + ' did not come from the API of ' + within + '. Check the address and whether a proxy, VPN or firewall is in the way.',
             'unreachable',
+            { isMissing },
         );
 
     const silent = () =>
         new RequestError(
-            name + ' did not answer in time. ' + (isLocal ? 'Try again once the model has loaded, or choose a smaller one.' : 'Try again in a few minutes.'),
+            name + ' did not answer in time. ' + (isTheirs ? 'Try again once the model has loaded, or choose a smaller one.' : 'Try again in a few minutes.'),
             'timed_out',
             { isPassing: true },
         );
 
-    const broken = () => new RequestError('The connection to ' + name + ' broke off. Check the internet connection and try again.', 'unreachable', { isPassing: true });
+    const broken = () =>
+        new RequestError(
+            'The connection to ' + within + ' broke off. ' + (isTheirs ? 'Check that it is still running and try again.' : 'Check the internet connection and try again.'),
+            'unreachable',
+            { isPassing: true },
+        );
 
     function unreachable(error: unknown) {
 
         const code = isJson(error) ? textOf(error.code) : '';
 
         if (/CERT|SELF_SIGNED|SSL|TLS|SIGNATURE/i.test(code))
-            return new RequestError('The secure connection to ' + name + ' at ' + host + ' failed. Check the address and whether a proxy or VPN is in the way.', 'unreachable');
+            return new RequestError('The secure connection to ' + within + ' at ' + host + ' failed. Check the address and whether a proxy or VPN is in the way.', 'unreachable');
 
         return new RequestError(
-            isLocal
+            isTheirs
                 ? name + ' does not answer at ' + host + '. Check that it is running and that the address is right.'
-                : 'Could not reach ' + name + ' at ' + host + '. Check the internet connection and try again.',
+                : 'Could not reach ' + within + ' at ' + host + '. Check the internet connection and try again.',
             'unreachable',
             { isPassing: true },
         );
@@ -797,17 +812,21 @@ function connect({ name, baseUrl, apiKey, fetch = globalThis.fetch }: Pick<OpenA
 
         const needsKey = () => fail('key_missing', name + ' needs an API key. Add one and try again.');
 
-        if ((at >= 300 && at < 400) || at === 407 || (isPage && at < 500 && at !== 429) || says(NO_ROUTE)) return wrongAddress();
+        if ((at >= 300 && at < 400) || at === 407 || (isPage && at < 500 && at !== 429) || says(NO_ROUTE)) return wrongAddress(at === 404 || at === 405 || says(NO_ROUTE));
 
         if (says(REGION)) return fail('provider_failed', name + ' does not offer its API in the region of this computer or server. Choose another provider.');
 
         if (at === 402 || says(NO_CREDIT))
-            return fail('no_credit', 'The ' + name + ' account has no credit left or reached its spending limit. Add credit or raise the limit there, then try again.');
+            return fail(
+                'no_credit',
+                (isOwnServer ? 'Your account at ' + within : 'The ' + name + ' account') +
+                    ' has no credit left or reached its spending limit. Add credit or raise the limit there, then try again.',
+            );
 
         if (at === 429)
             return fail(
                 'rate_limited',
-                name + ' limits how much this key may use, and that limit is reached. Wait a few minutes and try again, or choose another model.',
+                name + ' limits how much ' + (apiKey ? 'this key' : 'you') + ' may use, and that limit is reached. Wait a few minutes and try again, or choose another model.',
                 // A request larger than the limit itself never gets through.
                 !/request too large/i.test(clue),
             );
@@ -826,9 +845,13 @@ function connect({ name, baseUrl, apiKey, fetch = globalThis.fetch }: Pick<OpenA
 
         if (says(NO_TOOLS)) return fail('tools_unsupported', noTools(model));
 
-        if (at < 500 && says(NO_MODEL)) return fail('model_unavailable', name + ' does not offer ' + chosen + ' to this account. Choose another model.');
+        if (at < 500 && says(NO_MODEL))
+            return fail(
+                'model_unavailable',
+                name + ' does not offer ' + chosen + (isOwnServer ? '. Load it there, or choose another model.' : ' to this account. Choose another model.'),
+            );
 
-        if (at === 404 || at === 405) return wrongAddress();
+        if (at === 404 || at === 405) return wrongAddress(true);
 
         if (at === 403)
             return apiKey ? fail('key_refused', name + ' does not allow this API key to use ' + chosen + '. Check what the key may do, or create a new one.') : needsKey();
@@ -878,7 +901,7 @@ function connect({ name, baseUrl, apiKey, fetch = globalThis.fetch }: Pick<OpenA
         throw explain({ status: response.status, headers: response.headers, body: text, model });
     }
 
-    return { host: hostname, send, explain, silent, broken };
+    return { host: hostname, within, send, explain, wrongAddress, silent, broken };
 }
 
 const noTools = (model: string | undefined) =>
@@ -915,6 +938,7 @@ const PROBE_TOOL: ToolDefinition = {
 
 function create({
     name,
+    isOwnServer,
     baseUrl,
     apiKey,
     wire: wireName,
@@ -928,7 +952,7 @@ function create({
     maxTurns = 90,
 }: OpenAiOptions): AgentProvider {
 
-    const connection = connect({ name, baseUrl, apiKey, fetch });
+    const connection = connect({ name, isOwnServer, baseUrl, apiKey, fetch });
 
     const wire = WIRES[wireName];
 
@@ -1053,7 +1077,10 @@ function create({
             const waitMs = Math.max(failure.waitMs, Math.min(30_000, retryMs * 2 ** (attempt - 1)));
 
             yield {
-                message: failure.problem.code === 'rate_limited' ? name + ' asks for a short break. Trying again soon…' : 'Lost the connection to ' + name + '. Trying again…',
+                message:
+                    failure.problem.code === 'rate_limited'
+                        ? name + ' asks for a short break. Trying again soon…'
+                        : 'Lost the connection to ' + connection.within + '. Trying again…',
                 kind: 'stage',
             };
             await delay(waitMs, undefined, { signal });
@@ -1164,7 +1191,7 @@ function create({
 
                 if (end === 'cut') {
 
-                    if (++cutOff > 2) throw new AgentError('The answers of ' + name + ' were too long to finish. Ask for a smaller change.');
+                    if (++cutOff > 2) throw new AgentError('The answers of ' + connection.within + ' were too long to finish. Ask for a smaller change.');
                     say(turns, CUT_OFF);
                     continue;
                 }
@@ -1281,8 +1308,8 @@ const isTimeout = (reason: unknown) => reason instanceof Error && reason.name ==
 
 const LIST_MS = 20_000;
 
-/** The IDs of the models the key can use. Free of charge; a refused key throws an AgentError. */
-async function listModels({ signal, ...options }: Pick<OpenAiOptions, 'name' | 'baseUrl' | 'apiKey' | 'fetch'> & { signal?: AbortSignal }): Promise<string[]> {
+/** The IDs of the models the key can use. Free of charge; a refused key throws an AgentError. Empty for an own server that answers but has no list. */
+async function listModels({ signal, ...options }: Pick<OpenAiOptions, 'name' | 'isOwnServer' | 'baseUrl' | 'apiKey' | 'fetch'> & { signal?: AbortSignal }): Promise<string[]> {
 
     const connection = connect(options);
 
@@ -1304,7 +1331,7 @@ async function listModels({ signal, ...options }: Pick<OpenAiOptions, 'name' | '
         if (isJson(answer) && answer.error) throw connection.explain({ status: 200, body: JSON.stringify(answer) });
 
         // Something else lives at this address, such as a web page.
-        if (!Array.isArray(answer) && !(isJson(answer) && ('data' in answer || 'models' in answer))) throw connection.explain({ status: 404, body: '' });
+        if (!Array.isArray(answer) && !(isJson(answer) && ('data' in answer || 'models' in answer))) throw connection.wrongAddress();
 
         const ids = listOf(isJson(answer) ? (answer.data ?? answer.models) : answer)
             .map(({ id, name }) => (textOf(id) || textOf(name)).replace(/^models\//, ''))
@@ -1315,6 +1342,9 @@ async function listModels({ signal, ...options }: Pick<OpenAiOptions, 'name' | '
     } catch (error) {
 
         if (limit.aborted && isTimeout(limit.reason)) throw connection.silent().problem;
+
+        // The name of a model can still be typed there, and the probe then shows whether the address is right.
+        if (options.isOwnServer && error instanceof RequestError && error.isMissing) return [];
 
         throw error instanceof RequestError ? error.problem : limit.aborted ? error : connection.broken().problem;
     }
