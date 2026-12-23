@@ -7,15 +7,18 @@ import type { ExperimentEvent } from '@repo/types';
 import { createAssistant } from './assistant.ts';
 import { createSessions } from './sessions.ts';
 
+import type { Connections } from './connections.ts';
 import type { Snapshots } from './snapshots.ts';
-import type { AgentAuth } from './agent-auth.ts';
 import type { ServerContext } from './router.ts';
 
 // The first send creates the experiment, so its browser cannot subscribe before dispatch.
 // Keep a small handoff window per session. Durable history belongs to MongoDB.
 const handoffLimit = 128;
 
-export function createContext(root: string, provider?: AgentProvider, sandbox?: DesignSandbox, auth?: AgentAuth, snapshots?: Snapshots): ServerContext {
+/** `connections` finds the provider of each user; without it `provider` serves everybody. */
+export function createContext(root: string, provider?: AgentProvider, sandbox?: DesignSandbox, connections?: Connections, snapshots?: Snapshots): ServerContext {
+
+    const source = connections?.provider ?? provider;
 
     const relay = new EventEmitter<Record<string, [ExperimentEvent]>>();
 
@@ -61,10 +64,10 @@ export function createContext(root: string, provider?: AgentProvider, sandbox?: 
 
     return {
         store,
-        auth,
+        connections,
         snapshots,
-        sessions: provider && createSessions(store, provider, sandbox, { snapshots }),
-        assistant: provider && createAssistant(provider),
+        sessions: source && createSessions(store, source, sandbox, { snapshots }),
+        assistant: source && createAssistant(source),
         async *events(experimentId, signal, sessionId) {
 
             if (signal?.aborted) return;

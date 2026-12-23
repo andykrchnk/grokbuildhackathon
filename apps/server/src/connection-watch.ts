@@ -1,0 +1,79 @@
+import { AgentError, type AgentProvider } from '@repo/agent';
+import type { AgentModel, AgentProblem } from '@repo/types';
+
+import { hideKey, sentence } from './connection-problems.ts';
+
+export interface WatchOptions {
+    key?: string;
+    failed(error: AgentError, from: 'run' | 'ask'): void;
+    worked(from: 'run' | 'ask'): void;
+    /** Called when a run starts. What it returns is called when that run has ended, however it did. */
+    hold?(): () => Promise<void>;
+}
+
+/** The same provider, but somebody hears how its requests end, and its errors never carry the key. */
+export function watchProvider(provider: AgentProvider, { key, failed, worked, hold }: WatchOptions): AgentProvider {
+
+    function report(error: unknown, from: 'run' | 'ask') {
+
+        if (error instanceof AgentError) failed(error, from);
+
+        if (!key || !(error instanceof Error) || !error.message.includes(key)) return error;
+
+        // The original is dropped with everything it carries.
+        return error instanceof AgentError ? new AgentError(hideKey(error.message, key), error.code) : new Error(hideKey(error.message, key));
+    }
+
+    const { hostTools, models, quickModel } = provider;
+
+    return {
+        hostTools,
+        models,
+        quickModel,
+        async *run(request, tools, options) {
+
+            const release = hold?.();
+
+            try {
+
+                yield* provider.run(request, tools, options);
+            } catch (error) {
+
+                throw report(error, 'run');
+            } finally {
+
+                await release?.();
+            }
+
+            worked('run');
+        },
+        // Whether it exists tells the app what the provider can do.
+        ask:
+            provider.ask &&
+            (async (input) => {
+
+                const answer = await provider.ask!(input).catch((error: unknown) => {
+
+                    throw report(error, 'ask');
+                });
+
+                worked('ask');
+
+                return answer;
+            }),
+        cancel: (sessionId) => provider.cancel(sessionId),
+    };
+}
+
+/** Fails like the real provider would, with the reason why there is no real one. */
+export function brokenProvider(reason: AgentProblem, models?: readonly AgentModel[]): AgentProvider {
+
+    const fail = () => new AgentError(sentence(reason), reason.code);
+
+    return {
+        models,
+        run: () => ({ [Symbol.asyncIterator]: () => ({ next: () => Promise.reject(fail()) }) }),
+        ask: () => Promise.reject(fail()),
+        async cancel() {},
+    };
+}

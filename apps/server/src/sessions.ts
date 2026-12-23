@@ -20,7 +20,7 @@ import {
     type SketchPart,
     type TeamMember,
 } from '@repo/types';
-import { $$agent, AgentError, type AgentProvider } from '@repo/agent';
+import { $$agent, AgentError, type Agent, type AgentProvider } from '@repo/agent';
 import {
     $$harness,
     $$experiment,
@@ -41,23 +41,26 @@ import {
 
 import { createAdditions } from './additions.ts';
 import { createDesignTools } from './design-tools.ts';
+import { jsonIn } from './json-answer.ts';
 import { locate } from './locate.ts';
+import { providerFailure, requireProvider, toSource, type ProviderSource } from './provider-source.ts';
 import { createTeam, type TeamLimits } from './team.ts';
 import { needsTerrain, terrainInstructions, terrainPlan } from './terrain.ts';
 
 import type { Snapshots } from './snapshots.ts';
 
-// Every signed-in user shares one Anthropic key, so a few designs at a time bounds the bill.
+// Every run keeps a compiler busy, and users without a provider of their own share the server's key.
+// A few designs at a time bound both, whoever asks.
 const MAX_ACTIVE_SESSIONS = 3;
 
 const BUSY = 'The assistant is working on other designs. Try again in a few minutes.';
 
 export interface RunLimits {
-    /** Silence after which a run counts as stuck. Longer than the provider waits before it asks again. */
+    /** Silence after which a run of an agent with tools counts as stuck. Longer than the provider waits before it asks again. */
     idleMs: number;
     /** When the agent is told to finish what it has. */
     wrapUpMs: number;
-    /** When a run is stopped whatever it does. */
+    /** When a run is stopped whatever it does. Longer than a command line tool gets for one answer. */
     totalMs: number;
     team?: Partial<TeamLimits>;
 }
@@ -75,7 +78,11 @@ export interface GenerationOptions {
     autoEvaluate?: boolean;
     live?: boolean;
     quickSketch?: boolean;
-    /** The AI model the user chose; absent means the provider's default. */
+    /** The provider of the user who asked. The run keeps it to its end, whatever they connect meanwhile. */
+    provider?: AgentProvider;
+    /** Who asked. Nobody else can add to the run, because their provider does the work and they pay for it. */
+    user?: string;
+    /** The AI model the user chose, one of the provider's own; absent means its default. */
     model?: string;
     /** The user wants specialists in this run, whatever the size of the request. */
     withTeam?: boolean;
@@ -114,26 +121,40 @@ function sketchPart(line: string) {
 
 export function createSessions(
     store: ExperimentStore,
-    provider: AgentProvider,
+    providers: AgentProvider | ProviderSource,
     sandbox?: DesignSandbox,
     { snapshots, maxActive = MAX_ACTIVE_SESSIONS, limits = RUN_LIMITS }: SessionOptions = {},
 ) {
 
-    const agent = $$agent.create(provider);
+    const providerOf = toSource(providers);
 
     // Host tools come with a conversation that goes on between its steps, which a team and what the user adds both need.
-    const steerable = Boolean(provider.hostTools && sandbox?.compile);
+    const canSteer = (provider: AgentProvider | undefined) => Boolean(provider?.hostTools && sandbox?.compile);
 
+    // One run per design and a few in total, whoever started them.
     const active = new Map<
         string,
-        { sessionId: string; controller: AbortController; add: (addition: { id: string; text: string }) => boolean; draft?: { revision: number; model: DesignPreview } }
+        {
+            sessionId: string;
+            agent: Agent;
+            controller: AbortController;
+            user?: string;
+            add: (addition: { id: string; text: string }) => boolean;
+            draft?: { revision: number; model: DesignPreview };
+        }
     >();
 
     async function sendMessage(
         experimentId: string,
         message: string,
-        { visualReview, autoEvaluate, live, quickSketch, model, withTeam, request = message }: GenerationOptions = {},
+        { provider: chosen, user, visualReview, autoEvaluate, live, quickSketch, model, withTeam, request = message }: GenerationOptions = {},
     ) {
+
+        const provider = chosen ?? (await requireProvider(providerOf));
+
+        const agent = $$agent.create(provider);
+
+        const steerable = canSteer(provider);
 
         const target = await locate({ store, snapshots }, experimentId);
 
@@ -160,7 +181,9 @@ export function createSessions(
 
         active.set(experimentId, {
             sessionId,
+            agent,
             controller,
+            user,
             add(addition) {
 
                 if (!steerable || controller.signal.aborted || !additions.add(addition)) return false;
@@ -225,13 +248,17 @@ export function createSessions(
                     workspace,
                     task,
                     previousIterations: history,
-                    instructions,
+                    // A command line tool would first spend a minute on looking for files.
+                    instructions: image ? instructions : instructions + '\nThis request holds everything you need, and the folder is empty. Answer at once, without tools.',
                 })) {
 
                     controller.signal.throwIfAborted();
                     touch();
 
                     if (inspectionId === sessionId && (event.type === 'agent.started' || event.type === 'agent.progress')) store.emit?.(event);
+
+                    // What was said before a look into a file only announces it.
+                    if (event.type === 'agent.tool.started') text = '';
 
                     if (event.type === 'agent.message') text += event.message;
 
@@ -311,11 +338,15 @@ export function createSessions(
         // A long run that still works is asked to finish first and stopped much later.
         function touch() {
 
-            if (!provider.hostTools || !compile || controller.signal.aborted) return;
+            if (!compile || controller.signal.aborted) return;
+
+            total ??= setTimeout(() => expire('Generation timed out after ' + Math.round(limits.totalMs / 60_000) + ' minutes.'), limits.totalMs);
+
+            // A command line tool can think for long without an event for us. Its provider hears that and ends a silent one itself.
+            if (!provider.hostTools) return;
 
             clearTimeout(timer);
             timer = setTimeout(() => expire('Generation timed out: the AI model stopped answering.'), limits.idleMs);
-            total ??= setTimeout(() => expire('Generation timed out after ' + Math.round(limits.totalMs / 60_000) + ' minutes.'), limits.totalMs);
         }
 
         let toldToFinish = false;
@@ -330,21 +361,9 @@ export function createSessions(
             return WRAP_UP;
         }
 
-        function startDeadline() {
-
-            if (provider.hostTools) return touch();
-
-            // A slow first design must leave time for measured corrections.
-            if (compile && (!timer || !task.simulation || experiment.tests)) {
-
-                clearTimeout(timer);
-                timer = setTimeout(() => expire('Generation timed out.'), 300000);
-            }
-        }
-
         async function repairContact(path: string, feedback: string, failed: Iteration) {
 
-            startDeadline();
+            touch();
 
             const file = join(path, 'design.ts');
 
@@ -380,7 +399,7 @@ export function createSessions(
 
             try {
 
-                raw = JSON.parse(answer.replace(/^```(?:json)?\s*|\s*```$/gi, ''));
+                raw = jsonIn(answer);
             } catch {
 
                 throw new DesignFormatError('Expected a JSON clearance edit.');
@@ -497,9 +516,12 @@ export function createSessions(
             for (const part of await $$experiment.sketches(workspace)) drawPart(part, 'files');
         }
 
+        /** Whether an earlier pass has spoken, so that the next one starts a paragraph of its own. */
+        let spoken = false;
+
         async function run(workspace: string, feedback = '', history = previousIterations, failed?: Iteration) {
 
-            startDeadline();
+            touch();
 
             if (visualReview && failed) {
 
@@ -582,16 +604,27 @@ export function createSessions(
 
             async function follow() {
 
-                for await (const event of events) {
+                let isNew = spoken;
+
+                for await (let event of events) {
 
                     controller.signal.throwIfAborted();
                     touch();
 
-                    if (event.type === 'agent.tool.started' && /^(write|edit|strreplace)$/i.test(event.tool)) sandbox?.prewarm?.(controller.signal);
+                    if (event.type === 'agent.tool.started' && /^(write|edit|strreplace|search_replace|apply_patch|write_file|edit_file)$/i.test(event.tool))
+                        sandbox?.prewarm?.(controller.signal);
 
                     if (sketch && event.type === 'agent.tool.completed' && event.success) await draw(workspace);
 
-                    if (event.type === 'agent.message' && additions.isConfirmation(event.message)) continue;
+                    if (event.type === 'agent.message') {
+
+                        if (additions.isConfirmation(event.message)) continue;
+
+                        if (isNew) event = { ...event, message: '\n\n' + event.message };
+                        isNew = false;
+                        spoken = true;
+                    }
+
                     store.emit?.(event);
                     team?.follow(event);
                 }
@@ -931,7 +964,7 @@ export function createSessions(
 
                     try {
 
-                        const tests = TestPlanZod.safeParse(JSON.parse(response.replace(/^```(?:json)?\s*|\s*```$/gi, '')));
+                        const tests = TestPlanZod.safeParse(jsonIn(response));
 
                         if (!tests.success) {
 
@@ -980,7 +1013,7 @@ export function createSessions(
 
                 try {
 
-                    return JSON.parse(response.replace(/^```(?:json)?\s*|\s*```$/gi, ''));
+                    return jsonIn(response);
                 } catch {
 
                     throw new DesignFormatError('Invalid reviewer JSON');
@@ -1009,8 +1042,6 @@ export function createSessions(
 
                 // An agent with tools has already watched and reported its own simulations.
                 if (provider.hostTools) return built;
-
-                clearTimeout(timer);
 
                 const best = await $$experiment.preview(target);
 
@@ -1051,10 +1082,10 @@ export function createSessions(
                             },
                         );
                     } else progress('Unverified visual review. Simulation measurements saved.');
-                } catch {
+                } catch (error) {
 
                     controller.signal.throwIfAborted();
-                    progress('Unverified visual review. Simulation measurements saved.');
+                    progress('Unverified visual review. Simulation measurements saved.' + (error instanceof AgentError ? ' ' + error.message : ''));
                 }
 
                 return built;
@@ -1091,7 +1122,11 @@ export function createSessions(
 
                 if (controller.signal.aborted) throw error;
                 await forgetDrafts();
-                progress(error instanceof DesignFormatError ? 'Kept the original model. ' + error.message : 'Visual review failed. Kept the original model.');
+                progress(
+                    error instanceof DesignFormatError || error instanceof AgentError
+                        ? 'Kept the original model. ' + error.message
+                        : 'Visual review failed. Kept the original model.',
+                );
             }
 
             return true;
@@ -1122,10 +1157,12 @@ export function createSessions(
         return { sessionId };
     }
 
-    /** Gives the run what the user just wrote. False when no run is there to read it. */
-    function add(experimentId: string, addition: { id: string; text: string }) {
+    /** Gives the run what the user just wrote. False when no run of this user is there to read it. */
+    function add(experimentId: string, addition: { id: string; text: string }, user?: string) {
 
-        return active.get(experimentId)?.add(addition) ?? false;
+        const session = active.get(experimentId);
+
+        return session !== undefined && session.user === user && session.add(addition);
     }
 
     async function cancel(experimentId: string, sessionId: string) {
@@ -1134,7 +1171,7 @@ export function createSessions(
 
         if (session?.sessionId !== sessionId) throw new TRPCError({ code: 'NOT_FOUND', message: 'No matching active session' });
         session.controller.abort();
-        await $$agent.cancel(agent, sessionId);
+        await $$agent.cancel(session.agent, sessionId);
     }
 
     function preview(experimentId: string, sessionId: string, revision: number) {
@@ -1162,7 +1199,11 @@ export function createSessions(
     let enhancing = 0;
 
     // A short read-only call that rewrites a draft prompt; it touches no experiment.
-    async function enhance(draft: string) {
+    async function enhance(draft: string, user?: string) {
+
+        const provider = await requireProvider(providerOf, user);
+
+        const agent = $$agent.create(provider);
 
         if (enhancing >= 2) throw new TRPCError({ code: 'TOO_MANY_REQUESTS', message: 'Enhancing another prompt. Try again in a moment.' });
 
@@ -1198,6 +1239,8 @@ export function createSessions(
 
                 if (controller.signal.aborted) throw new TRPCError({ code: 'TIMEOUT', message: 'Enhancing took too long. Try again.' });
 
+                if (event.type === 'agent.tool.started') text = '';
+
                 if (event.type === 'agent.message') text += event.message;
 
                 if (text.length > 4000) break;
@@ -1209,7 +1252,7 @@ export function createSessions(
             if (error instanceof TRPCError) throw error;
 
             if (controller.signal.aborted) throw new TRPCError({ code: 'TIMEOUT', message: 'Enhancing took too long. Try again.' });
-            throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Could not enhance this prompt. Try again.' });
+            throw providerFailure(error) ?? new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Could not enhance this prompt. Try again.' });
         } finally {
 
             clearTimeout(timer);
@@ -1218,5 +1261,13 @@ export function createSessions(
         }
     }
 
-    return { sendMessage, add, cancel, preview, isActive, isFull, enhance, models: provider.models ?? [], teams: steerable, additions: steerable };
+    /** What the provider of a user can do: its models, a team, and reading messages during a run. */
+    async function offers(user?: string) {
+
+        const provider = await providerOf(user);
+
+        return { models: provider?.models ?? [], teams: canSteer(provider), additions: canSteer(provider) };
+    }
+
+    return { sendMessage, add, cancel, preview, isActive, isFull, enhance, offers, provider: (user?: string) => requireProvider(providerOf, user) };
 }

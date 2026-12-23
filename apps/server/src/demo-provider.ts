@@ -338,7 +338,7 @@ async function lead({ request, use, think, say, listen, rest }: Actor) {
     const reply =
         'The rover is ready: chassis and deck by me, wheels with a tread by **Wheels**, a turning sensor head by **Mast**, checked by **Review**. It drives forward on all four wheels. ' +
         strength +
-        '\n\nThis was the local demo, a scripted run without an AI model. Set `ANTHROPIC_API_KEY` in `.env.local` to design with Claude.';
+        '\n\nThis was the demo, a script without an AI model. To design for real, press **Demo** below and connect Grok Build, an API key or your own server.';
 
     let more = await rest(reply);
 
@@ -477,7 +477,7 @@ export function createDemoProvider({ pace = 1 }: { pace?: number } = {}): AgentP
                     message:
                         '\n\nI read your message “' +
                         said +
-                        '”. Claude would work it in now. This scripted demo only shows where it arrives and goes on with the first request.\n\n',
+                        '”. An AI model would work it in now. This scripted demo only shows where it arrives and goes on with the first request.\n\n',
                 });
 
                 return news.slice(0, news.indexOf('The user wrote to you while you work')).trim();

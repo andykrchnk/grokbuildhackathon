@@ -464,6 +464,7 @@ async function toolRun(
     limits = { idleMs: 60_000, wrapUpMs: 60_000, totalMs: 120_000 },
     before?: (target: { root: string; experimentId: string }) => Promise<void>,
     options?: GenerationOptions,
+    hostTools = true,
 ) {
 
     const root = await mkdtemp(join(tmpdir(), 'tool-run-'));
@@ -477,7 +478,7 @@ async function toolRun(
     const stops = new Map<string, () => void>();
 
     const provider: AgentProvider = {
-        hostTools: true,
+        hostTools,
         async *run(input, tools = [], options = {}) {
 
             const stopped = Promise.withResolvers<void>();
@@ -585,6 +586,52 @@ test('a busy run outlasts the silence limit and is asked to finish before the to
     } finally {
 
         await run.cleanup();
+    }
+});
+
+test('a command line tool may think for long without a word, up to the total limit', async () => {
+
+    const limits = { idleMs: 50, wrapUpMs: 60_000, totalMs: 60_000 };
+
+    // The tool writes the files itself and says nothing while it thinks.
+    const slow = await toolRun(
+        async function* ({ workspace }) {
+
+            await Bun.sleep(300);
+            await writeFile(join(workspace, 'design.ts'), design);
+            await writeFile(join(workspace, 'assembly.json'), assembly);
+            yield { type: 'agent.message', message: 'Built' };
+        },
+        limits,
+        undefined,
+        undefined,
+        false,
+    );
+
+    const stuck = await toolRun(
+        async function* (_input, _tools, { stopped }) {
+
+            yield { type: 'agent.started' };
+            await stopped;
+        },
+        { ...limits, totalMs: 300 },
+        undefined,
+        undefined,
+        false,
+    );
+
+    try {
+
+        expect(await slow.last).toMatchObject({ type: 'agent.completed' });
+
+        const last = await stuck.last;
+
+        expect(last.type).toBe('agent.failed');
+        expect('reason' in last && last.reason).toContain('timed out after');
+    } finally {
+
+        await slow.cleanup();
+        await stuck.cleanup();
     }
 });
 
@@ -851,7 +898,7 @@ test('a run without additions ends as before, and one that has ended its convers
         expect(more).toBeUndefined();
         expect(accepted).toBe(false);
         expect(run.events.some((event) => event.type.startsWith('agent.addition'))).toBe(false);
-        expect(run.sessions.additions).toBe(true);
+        expect((await run.sessions.offers()).additions).toBe(true);
     } finally {
 
         await run.cleanup();
@@ -879,7 +926,7 @@ test('the lead is told to bring in a team only when the user asked for one', asy
 
             await last;
             expect(rules.includes(teamInstructions)).toBe(Boolean(withTeam));
-            expect(sessions.teams).toBe(true);
+            expect((await sessions.offers()).teams).toBe(true);
         } finally {
 
             await cleanup();
@@ -887,7 +934,11 @@ test('the lead is told to bring in a team only when the user asked for one', asy
     }
 
     // An agent without the host's tools cannot start anyone, so nothing offers it.
-    expect(createSessions({ root: tmpdir() }, { async *run() {}, async cancel() {} }, { compile: fakeCompile }).teams).toBe(false);
+    expect(await createSessions({ root: tmpdir() }, { async *run() {}, async cancel() {} }, { compile: fakeCompile }).offers()).toEqual({
+        models: [],
+        teams: false,
+        additions: false,
+    });
 });
 
 test('near the time limit everyone is told to finish and nobody new starts', async () => {
@@ -1013,6 +1064,10 @@ test('independent planning freezes dimensions, feeds a failed replay to the desi
 
                 if (input.role === 'planner') {
 
+                    // Command line tools announce a look into a folder, although nothing is there.
+                    yield { ...base, type: 'agent.message', message: 'I look for {files} first.' };
+                    yield { ...base, type: 'agent.tool.started', tool: 'read_file', callId: 'look' };
+                    yield { ...base, type: 'agent.tool.completed', tool: 'read_file', callId: 'look', success: false };
                     yield { ...base, type: 'agent.message', message: JSON.stringify(plan) };
 
                     return;
@@ -1024,7 +1079,9 @@ test('independent planning freezes dimensions, feeds a failed replay to the desi
                     yield {
                         ...base,
                         type: 'agent.message',
-                        message: JSON.stringify({ part: input.instructions.includes('revisedAxle') ? 'revisedAxle' : 'axle', driver: null, covered: ['test-0', 'test-1'] }),
+                        message:
+                            'I match the checks to the parts.' +
+                            JSON.stringify({ part: input.instructions.includes('revisedAxle') ? 'revisedAxle' : 'axle', driver: null, covered: ['test-0', 'test-1'] }),
                     };
 
                     return;

@@ -90,6 +90,48 @@ test.skipIf(process.env.CAD_INTEGRATION !== '1')(
     120_000,
 );
 
+test('the demo ends with what leads to a real design in the app', async () => {
+
+    const workspace = await mkdtemp(join(tmpdir(), 'demo-end-'));
+
+    try {
+
+        await writeFile(join(workspace, 'design.ts'), '');
+        await writeFile(join(workspace, 'assembly.json'), '');
+
+        const names = ['set_environment', 'apply_edits', 'delegate', 'wait_for_team', 'send_message', 'view_design', 'run_simulation', 'stress_test'];
+
+        const tools = names.map((name) => ({
+            name,
+            description: name,
+            inputSchema: { type: 'object' as const, properties: {} },
+            run: async () => ({ text: JSON.stringify({ result: 'Holds', safety: 4, deflection: { mm: 0.1 }, doubts: [] }) }),
+        }));
+
+        const request = {
+            experimentId: 'rover',
+            sessionId: 'end',
+            model: 'demo',
+            workspace,
+            task: { requirements: 'Build a rover' },
+            message: 'Build a rover',
+            instructions: '',
+            previousIterations: [],
+        };
+
+        let said = '';
+
+        for await (const event of createDemoProvider({ pace: 0 }).run(request, tools, { inbox: () => 'News' })) if (event.type === 'agent.message') said += event.message;
+
+        // Nothing in a file: the button is right there, also on a server whose files nobody can reach.
+        expect(said).toContain('press **Demo** below');
+        expect(said).not.toMatch(/\.env|API_KEY/);
+    } finally {
+
+        await rm(workspace, { recursive: true, force: true });
+    }
+});
+
 test('the review of a demo change looks at it and leaves it alone', async () => {
 
     const workspace = await mkdtemp(join(tmpdir(), 'demo-review-'));

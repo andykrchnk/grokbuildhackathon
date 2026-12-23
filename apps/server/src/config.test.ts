@@ -22,7 +22,7 @@ describe('server config', () => {
 
     test('accepts a complete environment and applies defaults', () => {
 
-        expect(parseServerConfig(validEnv)).toEqual({ ...validEnv, PORT: 3001, EXPERIMENTS_ROOT: 'experiments' });
+        expect(parseServerConfig(validEnv)).toEqual({ ...validEnv, PORT: 3001, EXPERIMENTS_ROOT: 'experiments', GROK_UID_BASE: 20_000 });
         expect(parseServerConfig({ ...validEnv, PORT: '4100' }).PORT).toBe(4100);
     });
 
@@ -37,9 +37,15 @@ describe('server config', () => {
 
     test('rejects invalid values without printing them', () => {
 
-        const error = configError({ ...validEnv, MONGODB_URI: 'postgres://synthetic-user:synthetic-password@db.invalid', MONGODB_DB_NAME: 'bad/name', PORT: '70000' });
+        const error = configError({
+            ...validEnv,
+            MONGODB_URI: 'postgres://synthetic-user:synthetic-password@db.invalid',
+            MONGODB_DB_NAME: 'bad/name',
+            PORT: '70000',
+            GROK_UID_BASE: '0',
+        });
 
-        expect(error.variables.sort()).toEqual(['MONGODB_DB_NAME', 'MONGODB_URI', 'PORT']);
+        expect(error.variables.sort()).toEqual(['GROK_UID_BASE', 'MONGODB_DB_NAME', 'MONGODB_URI', 'PORT']);
         expect(error.message).not.toContain('synthetic-password');
         expect(error.message).not.toContain('bad/name');
         expect(error.message).not.toContain('70000');

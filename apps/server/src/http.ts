@@ -1,16 +1,16 @@
 import { execFileSync } from 'node:child_process';
 import { normalize, resolve, sep } from 'node:path';
 
-import type { AgentProvider } from '@repo/agent';
 import { $$experiment, $$harness, type DesignSandbox } from '@repo/harness';
 
 import { createAuth, type Auth, type SessionRevocations } from './auth.ts';
+import { createConnections, type ConnectionsOptions } from './connections.ts';
 import { exportResponse } from './export.ts';
 import { createApp, createContext } from './index.ts';
 import { createPasskeys, type Passkeys } from './passkeys.ts';
+import { isLoopbackAddress, isLoopbackRequest } from './request.ts';
 
 import type { Db } from 'mongodb';
-import type { AgentAuth } from './agent-auth.ts';
 import type { Snapshots } from './snapshots.ts';
 
 // Everything the production server (main.ts) and the local development server (local.ts)
@@ -32,6 +32,8 @@ export interface HttpOptions {
     extraSignIn?: ExtraSignIn;
     /** Folder of the built web app; locally Vite serves the pages. */
     webDist?: string;
+    /** Answers only requests from this computer to this computer: the protection of a server without sign-in. */
+    localOnly?: boolean;
     /** Adds the security headers, which only make sense for the built app over https. */
     production: boolean;
 }
@@ -152,7 +154,7 @@ export function whileSignedIn(request: Request, auth: Auth, every = SESSION_CHEC
 }
 
 /** Routes one request. `peer` is the address the connection came from. */
-export async function createHttpHandler({ app, root, snapshots, sandbox, auth, passkeys, extraSignIn, webDist, production }: HttpOptions) {
+export async function createHttpHandler({ app, root, snapshots, sandbox, auth, passkeys, extraSignIn, webDist, localOnly = false, production }: HttpOptions) {
 
     const headers = production ? Object.entries(await securityHeaders(webDist)) : [];
 
@@ -189,6 +191,9 @@ export async function createHttpHandler({ app, root, snapshots, sandbox, auth, p
     }
 
     async function route(request: Request, peer: string | undefined) {
+
+        // Also stops a foreign site whose name was pointed at this computer.
+        if (localOnly && !isLoopbackRequest(request, peer)) return Response.json({ error: 'Only this computer can use this server' }, { status: 403 });
 
         const { pathname } = new URL(request.url);
 
@@ -283,8 +288,10 @@ export interface StartOptions {
     root: string;
     hostname: string;
     port: number;
-    provider?: AgentProvider;
-    agentAuth: AgentAuth;
+    /** Which AI providers there are and where the choice of each user is kept. */
+    connections: Omit<ConnectionsOptions, 'locked'>;
+    /** Lets everybody in without a sign-in, which is safe only for the person at this computer. */
+    open?: boolean;
     /** Shares experiment files through the database; without it they stay in `root`. */
     snapshots?: Snapshots;
     /** Makes the extra sign-in route once sign-in is set up. The production entry point never passes it. */
@@ -292,7 +299,10 @@ export interface StartOptions {
 }
 
 /** Prepares sign-in, designs and the CAD sandbox, then listens until SIGINT or SIGTERM. */
-export async function startServer({ env, db, closeDb, root, hostname, port, provider, agentAuth, snapshots, extraSignIn }: StartOptions) {
+export async function startServer({ env, db, closeDb, root, hostname, port, connections: choices, open = false, snapshots, extraSignIn }: StartOptions) {
+
+    if (open && (env.NODE_ENV === 'production' || process.env.NODE_ENV === 'production' || !isLoopbackAddress(hostname)))
+        exitWith('A server without sign-in must run on your own computer only.');
 
     // Runs that the last server left unfinished keep the version the user saw last.
     const recovered = await (snapshots ? snapshots.recoverDrafts() : $$experiment.recoverDrafts({ root })).catch((error: unknown) => {
@@ -309,8 +319,6 @@ export async function startServer({ env, db, closeDb, root, hostname, port, prov
 
     let auth: Auth | undefined;
 
-    const app = createApp({ ...createContext(root, provider, sandbox, agentAuth, snapshots), db }, (request) => auth?.readSession(request)?.username);
-
     try {
 
         auth = createAuth(env, createRevocations(db));
@@ -320,6 +328,10 @@ export async function startServer({ env, db, closeDb, root, hostname, port, prov
     }
 
     await auth?.restore().catch((error: unknown) => exitWith(`Could not load sign-outs (${error instanceof Error ? error.name : 'unknown error'}).`));
+
+    const connections = createConnections({ ...choices, locked: !auth && !open });
+
+    const app = createApp({ ...createContext(root, undefined, sandbox, connections, snapshots), db }, (request) => auth?.readSession(request)?.username);
 
     const handle = await createHttpHandler({
         app,
@@ -331,19 +343,34 @@ export async function startServer({ env, db, closeDb, root, hostname, port, prov
         extraSignIn: auth && extraSignIn?.(auth),
         // A single-service deployment also serves the built web app; locally Vite does this.
         webDist: env.WEB_DIST ? resolve(env.WEB_DIST) : undefined,
+        localOnly: open,
         production: env.NODE_ENV === 'production',
     });
 
     checkCadUser(env);
 
-    // The largest legitimate body is a chat message; Bun's default allows 128 MiB.
-    const server = Bun.serve({
-        hostname,
-        port,
-        fetch: (request, connection) => handle(request, connection.requestIP(request)?.address),
-        idleTimeout: 0,
-        maxRequestBodySize: 1024 * 1024,
-    });
+    function listen() {
+
+        try {
+
+            // The largest legitimate body is a chat message; Bun's default allows 128 MiB.
+            return Bun.serve({
+                hostname,
+                port,
+                fetch: (request, connection) => handle(request, connection.requestIP(request)?.address),
+                idleTimeout: 0,
+                maxRequestBodySize: 1024 * 1024,
+            });
+        } catch (error) {
+
+            const code = error instanceof Error && 'code' in error ? error.code : undefined;
+
+            if (code === 'EADDRINUSE') exitWith('Port ' + port + ' is already in use. Stop the program that uses it, or set PORT to another number.');
+            throw error;
+        }
+    }
+
+    const server = listen();
 
     console.log('Engineering server listening on', server.url.href);
 
@@ -351,6 +378,7 @@ export async function startServer({ env, db, closeDb, root, hostname, port, prov
 
         process.once(signal, async () => {
 
+            connections.close();
             // Live streams never end by themselves and would keep the server from stopping.
             await server.stop(true);
             await closeDb();

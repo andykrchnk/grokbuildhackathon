@@ -9,7 +9,7 @@ import { createAuth } from './auth.ts';
 import { $$designs } from './designs.ts';
 import { createHttpHandler, type HttpOptions } from './http.ts';
 import { openLocalDb } from './local-db.ts';
-import { createLocalSignIn, openLocalAccount, readAgentEnv } from './local-mode.ts';
+import { createLocalSignIn, openLocalAccount, readAgentEnv, readCliEnv } from './local-mode.ts';
 
 const folder = await mkdtemp(join(tmpdir(), 'local-mode-'));
 
@@ -166,9 +166,38 @@ describe('entry points', () => {
         expect(await child.exited).toBe(1);
         expect(await new Response(child.stderr).text()).toContain('must not run in production');
     });
+
+    test('the demo, which has no sign-in, refuses to start in production or for other computers', async () => {
+
+        const attempts = [
+            { env: { NODE_ENV: 'production' }, reason: 'must not run in production' },
+            { env: { HOST: '0.0.0.0' }, reason: 'runs only on this computer' },
+            { env: { HOST: 'example.com' }, reason: 'runs only on this computer' },
+        ];
+
+        for (const { env, reason } of attempts) {
+
+            const child = Bun.spawn(['bun', join(import.meta.dir, 'local.ts'), '--demo'], { cwd: folder, env: { PATH: process.env.PATH, ...env }, stdout: 'pipe', stderr: 'pipe' });
+
+            expect(await child.exited).toBe(1);
+            expect(await new Response(child.stderr).text()).toContain(reason);
+        }
+    });
 });
 
 describe('agent settings', () => {
+
+    test('of the demo are only where the command line tool is', () => {
+
+        const shell = { AGENT_PROVIDER: 'claude', ANTHROPIC_API_KEY: 'key', XAI_API_KEY: 'key', GROK_BIN: '/shell/grok', PATH: '/bin', MONGODB_URI: 'mongodb://x' };
+
+        expect(readCliEnv(shell, 'GROK_LOGIN_HOME=/file/home\nGROK_BIN=/file/grok\nGROK_MODEL=model')).toEqual({
+            GROK_BIN: '/shell/grok',
+            GROK_LOGIN_HOME: '/file/home',
+            PATH: '/bin',
+        });
+        expect(readCliEnv({ PATH: '/bin' }, undefined)).toEqual({ PATH: '/bin' });
+    });
 
     test('take only agent variables, the shell first, and never the database address', () => {
 

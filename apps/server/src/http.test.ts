@@ -86,6 +86,62 @@ describe('http', () => {
         expect(response.status).toBe(403);
     });
 
+    test('without a sign-in answers only this computer, on every route', async () => {
+
+        const open = await handler({ auth: undefined, localOnly: true, production: false });
+
+        const refused: { host?: string; peer?: string; headers?: Record<string, string> }[] = [
+            { host: 'evil.example' },
+            { host: 'localhost.evil.example' },
+            { host: '192.168.1.20:5175' },
+            { peer: '192.168.1.20' },
+            { peer: undefined },
+            { headers: { 'x-forwarded-for': '192.168.1.20' } },
+            { headers: { 'x-real-ip': '203.0.113.5' } },
+            { headers: { forwarded: 'for=203.0.113.5' } },
+        ];
+
+        for (const path of ['/', '/health', '/auth/me', '/trpc/connection.get', '/export', '/anything']) {
+
+            const ask = ({ host = 'localhost:5175', headers, ...rest }: (typeof refused)[number] = {}) =>
+                open(new Request('http://' + host + path, { headers: { host, ...headers } }), 'peer' in rest ? rest.peer : '127.0.0.1');
+
+            for (const request of refused) expect((await ask(request)).status).toBe(403);
+
+            if (path !== '/export') expect((await ask()).status).toBe(200);
+
+            // The Vite proxy reports where it was called from.
+            if (path !== '/export') expect((await ask({ headers: { 'x-forwarded-for': '::1' } })).status).toBe(200);
+        }
+
+        const foreign = new Request('http://localhost:5175/trpc/connection.save', {
+            method: 'POST',
+            headers: { host: 'localhost:5175', origin: 'https://evil.example' },
+            body: '{}',
+        });
+
+        expect((await open(foreign, '127.0.0.1')).status).toBe(403);
+    });
+
+    test('does not start without a sign-in where others could reach it', async () => {
+
+        const start = (hostname: string, env: Record<string, string>) =>
+            Bun.spawn(
+                [
+                    'bun',
+                    '-e',
+                    `import { startServer } from ${JSON.stringify(join(import.meta.dir, 'http.ts'))}; await startServer({ open: true, hostname: ${JSON.stringify(hostname)}, env: ${JSON.stringify(env)} });`,
+                ],
+                { cwd: webDist, env: { PATH: process.env.PATH }, stdout: 'pipe', stderr: 'pipe' },
+            );
+
+        for (const child of [start('0.0.0.0', {}), start('127.0.0.1', { NODE_ENV: 'production' })]) {
+
+            expect(await child.exited).toBe(1);
+            expect(await new Response(child.stderr).text()).toContain('your own computer only');
+        }
+    });
+
     test('reports an open server when sign-in is off, and unknown sign-in routes as missing', async () => {
 
         const open = await (await handler({ auth: undefined }))(new Request('http://app.example.com/auth/me'));

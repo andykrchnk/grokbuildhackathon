@@ -1,13 +1,13 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { test, expect } from 'bun:test';
 
-import { $$agent } from '@repo/agent';
+import { $$agent, type AgentProvider } from '@repo/agent';
+import type { AgentRequest } from '@repo/types';
 
-import { createAgentAuth } from './agent-auth.ts';
-import { createAgentProvider } from './agent-provider.ts';
+import { createAgentProvider, readHostedProvider, readServerProvider } from './agent-provider.ts';
 import { appRouter, createApp, createContext } from './index.ts';
 import { createFakeDb } from './test-db.ts';
 
@@ -132,7 +132,7 @@ test('provider configuration validates only the selected adapter', () => {
 
     const config = { AGENT_PROVIDER: 'grok', GROK_BIN: '/bin/grok', XAI_API_KEY: 'fixture' };
 
-    expect(() => createAgentProvider({ ...config, GROK_BIN: 'relative' })).toThrow('absolute');
+    expect(() => createAgentProvider({ ...config, GROK_BIN: 'relative' })).toThrow('GROK_BIN');
     expect(() => createAgentProvider({ ...config, XAI_API_KEY: ' ' })).toThrow('XAI_API_KEY');
     expect(() => createAgentProvider({ ...config, GROK_REASONING_EFFORT: 'invalid' })).toThrow();
     expect(createAgentProvider(config)).toBeDefined();
@@ -140,116 +140,94 @@ test('provider configuration validates only the selected adapter', () => {
     expect(() => createAgentProvider({ ...config, GROK_LOGIN_HOME: 'relative' })).toThrow('GROK_LOGIN_HOME');
 });
 
-test('auth status reports disabled, missing CLI, api key and oauth modes', async () => {
+test('the settings of the server say what everybody works with and what is wrong with it', async () => {
 
-    const disabled = createAgentAuth({});
+    const folder = await mkdtemp(join(tmpdir(), 'server-provider-'));
 
-    expect(await disabled.status()).toMatchObject({
-        mode: 'disabled',
-        signedIn: false,
-        providerEnabled: false,
-        cliInstalled: false,
-        ready: false,
-        blocker: { code: 'provider_disabled' },
-    });
-    expect(disabled.login).toBeUndefined();
-
-    const missing = createAgentAuth({ AGENT_PROVIDER: 'grok', GROK_BIN: '/tmp/missing-grok-bin', GROK_LOGIN_HOME: '/local/grok' });
-
-    expect(await missing.status()).toMatchObject({
-        mode: 'oauth',
-        signedIn: false,
-        providerEnabled: true,
-        cliInstalled: false,
-        ready: false,
-        blocker: { code: 'cli_missing' },
-    });
-
-    const keyBin = await mkdtemp(join(tmpdir(), 'auth-key-'));
-
-    const keyExecutable = join(keyBin, 'grok');
-
-    await writeFile(keyExecutable, '#!/bin/sh\nexit 0\n', { mode: 0o700 });
+    const executable = join(folder, 'grok');
 
     try {
 
-        const key = createAgentAuth({ AGENT_PROVIDER: 'grok', GROK_BIN: keyExecutable, XAI_API_KEY: 'fixture' });
-
-        expect(await key.status()).toMatchObject({ mode: 'apiKey', signedIn: true, providerEnabled: true, cliInstalled: true, ready: true });
-        expect(key.login).toBeUndefined();
-    } finally {
-
-        await rm(keyBin, { recursive: true, force: true });
-    }
-
-    const oauthBin = await mkdtemp(join(tmpdir(), 'auth-oauth-'));
-
-    const oauthExecutable = join(oauthBin, 'grok');
-
-    await writeFile(oauthExecutable, '#!/bin/sh\nexit 0\n', { mode: 0o700 });
-
-    try {
-
-        const oauth = createAgentAuth({ AGENT_PROVIDER: 'grok', GROK_BIN: oauthExecutable, GROK_LOGIN_HOME: oauthBin });
-
-        expect(await oauth.status()).toMatchObject({
-            mode: 'oauth',
-            signedIn: false,
-            providerEnabled: true,
-            cliInstalled: true,
-            ready: false,
-            blocker: { code: 'not_signed_in' },
+        expect(readServerProvider({})).toBeUndefined();
+        expect(readServerProvider({ AGENT_PROVIDER: 'claude', ANTHROPIC_API_KEY: 'fixture', CLAUDE_MODEL: 'claude-sonnet-5-6' })).toMatchObject({
+            id: 'anthropic',
+            model: 'claude-sonnet-5-6',
         });
-        expect(oauth.login).toBeDefined();
+
+        const withKey = readServerProvider({ AGENT_PROVIDER: 'grok', GROK_BIN: executable, XAI_API_KEY: 'fixture' })!;
+
+        const withSignIn = readServerProvider({ AGENT_PROVIDER: 'grok', GROK_BIN: executable, GROK_LOGIN_HOME: folder })!;
+
+        expect(withKey.id).toBe('grok-build');
+        expect((await withKey.problem!())?.code).toBe('cli_missing');
+
+        await writeFile(executable, '#!/bin/sh\nexit 0\n', { mode: 0o700 });
+
+        expect(await withKey.problem!()).toBeUndefined();
+        expect((await withSignIn.problem!())?.code).toBe('not_signed_in');
     } finally {
 
-        await rm(oauthBin, { recursive: true, force: true });
+        await rm(folder, { recursive: true, force: true });
     }
 });
 
-test('authStatus and login are exposed over tRPC', async () => {
+test('a hosted Grok Build runs as the system user made for it, or the server does not start', async () => {
 
-    const loginHome = await mkdtemp(join(tmpdir(), 'auth-login-'));
+    const folder = await mkdtemp(join(tmpdir(), 'hosted-provider-'));
 
-    await mkdir(join(loginHome, '.grok'), { recursive: true });
+    const executable = join(folder, 'grok');
 
-    const executable = join(loginHome, 'fake-grok');
+    const user = { uid: 20_000, gid: 20_000 };
 
-    await writeFile(
-        executable,
-        `#!/usr/bin/env python3
-print('  https://example.test/login', flush=True)
-import time
-time.sleep(2)
-`,
-        { mode: 0o700 },
-    );
+    const homes: (string | undefined)[] = [];
 
-    const auth = createAgentAuth({ AGENT_PROVIDER: 'grok', GROK_BIN: executable, GROK_LOGIN_HOME: loginHome });
+    const grok = {
+        operatorUser: async (loginHome?: string) => {
 
-    const app = createApp(createContext(loginHome, undefined, undefined, auth));
+            homes.push(loginHome);
+
+            return user;
+        },
+    };
+
+    const request: AgentRequest = {
+        role: 'planner',
+        experimentId: 'demo',
+        sessionId: 'session',
+        workspace: folder,
+        task: { requirements: 'Build a box' },
+        previousIterations: [],
+        instructions: 'Answer.',
+    };
+
+    const env = { AGENT_PROVIDER: 'grok', GROK_BIN: executable, XAI_API_KEY: 'fixture' };
+
+    const run = async (provider: AgentProvider) => {
+
+        for await (const _ of provider.run(request));
+    };
 
     try {
 
-        expect(await (await app.request('/trpc/agent.authStatus')).json()).toMatchObject({
-            result: {
-                data: {
-                    mode: 'oauth',
-                    signedIn: false,
-                    providerEnabled: true,
-                    cliInstalled: true,
-                    ready: false,
-                    blocker: { code: 'not_signed_in' },
-                },
-            },
-        });
+        await writeFile(executable, `#!/bin/sh\necho '{"type":"end","stopReason":"end_turn"}'\n`, { mode: 0o700 });
 
-        const login = await (await app.request('/trpc/agent.login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({}) })).json();
+        // Only root can switch the user, so here the switch shows by failing.
+        await run(createAgentProvider(env)!);
+        await expect(run((await readHostedProvider(env, grok))!.provider)).rejects.toThrow();
 
-        expect(login).toMatchObject({ result: { data: { url: 'https://example.test/login' } } });
+        const signedIn = await readHostedProvider({ ...env, GROK_LOGIN_HOME: folder }, grok);
+
+        expect(signedIn!.setup).toEqual({ executable, loginHome: folder, runAs: user });
+        expect(homes).toEqual([undefined, folder]);
+
+        const refused = { operatorUser: () => Promise.reject(new Error('the server does not run as root')) };
+
+        await expect(readHostedProvider(env, refused)).rejects.toThrow('AGENT_PROVIDER=grok does not work on this server: the server does not run as root');
+        await expect(readHostedProvider({ ...env, XAI_API_KEY: '' }, refused)).rejects.toThrow('XAI_API_KEY');
+        expect(await readHostedProvider({}, refused)).toBeUndefined();
     } finally {
 
-        await rm(loginHome, { recursive: true, force: true });
+        await rm(folder, { recursive: true, force: true });
     }
 });
 

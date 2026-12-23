@@ -47,6 +47,8 @@ describe('the check before a deploy', () => {
             SESSION_SECRET: { ...valid, SESSION_SECRET: 'short' },
             MONGODB_URI: { ...valid, MONGODB_URI: '' },
             ANTHROPIC_API_KEY: { ...valid, ANTHROPIC_API_KEY: '' },
+            // The tests do not run as root, so no system user can be made.
+            'as root': { ...valid, NODE_ENV: 'production', AGENT_PROVIDER: 'grok', GROK_BIN: '/opt/grok/bin/grok', XAI_API_KEY: 'test-key' },
         };
 
         for (const [reason, env] of Object.entries(refused)) {

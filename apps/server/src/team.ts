@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 import { IdentifierZod, LEAD, type AgentEvent, type AgentRequest, type TeamMember, type TeamRole } from '@repo/types';
-import { $$agent, type Agent, type HostTool, type HostToolResult } from '@repo/agent';
+import { $$agent, AgentError, type Agent, type HostTool, type HostToolResult } from '@repo/agent';
 import { specialistInstructions, specialistRoles } from '@repo/harness';
 
 // A team of agents that build one design. The lead starts specialists and keeps working;
@@ -465,6 +465,9 @@ export function createTeam({ agent, request, tools, emit, show, review, signal, 
 
         let finished = false;
 
+        /** Why the provider gave up, in its words for the user. */
+        let reason = '';
+
         function start() {
 
             clearTimeout(timer);
@@ -549,6 +552,8 @@ export function createTeam({ agent, request, tools, emit, show, review, signal, 
         } catch (error) {
 
             if (!stop.aborted) console.error('A specialist failed', error instanceof Error ? error.name : 'unknown error');
+
+            if (error instanceof AgentError) reason = ' ' + error.message;
         } finally {
 
             clearTimeout(timer);
@@ -565,7 +570,7 @@ export function createTeam({ agent, request, tools, emit, show, review, signal, 
         if (closed || signal.aborted) return;
 
         if (finished) return hand(member);
-        say(member, 'stage', late ? 'Ran out of time. Its changes that build are kept.' : 'Could not finish. Its changes that build are kept.');
+        say(member, 'stage', late ? 'Ran out of time. Its changes that build are kept.' : 'Could not finish. Its changes that build are kept.' + reason);
         deliver(lead, member.name + (late ? ' ran out of time' : ' failed') + '. Its changes that build are in the files. Finish its task yourself or give it to someone else.');
     }
 

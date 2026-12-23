@@ -44,8 +44,10 @@ import {
 import { isFinished, spokenTurns } from './chat-run.ts';
 import { frameOf, readStress } from './design-tools.ts';
 import { $$designs, requireDb } from './designs.ts';
+import { jsonIn } from './json-answer.ts';
 import { locate } from './locate.ts';
 import { $$messages, type MessageDocument } from './messages.ts';
+import { providerFailure, requireProvider, toSource, type ProviderSource } from './provider-source.ts';
 
 import type { Db } from 'mongodb';
 import type { ServerContext } from './router.ts';
@@ -531,11 +533,6 @@ function block(tag: 'prototype' | 'draft' | 'message' | 'team' | 'spoken', text:
     return `<${tag}>${text.replace(/<(?=\s*\/?\s*(?:prototype|draft|message|team|spoken|event)\b)/gi, '‹').toWellFormed()}</${tag}>`;
 }
 
-function parseJson(answer: string): unknown {
-
-    return JSON.parse(answer.trim().replace(/^```(?:json)?\s*|\s*```$/gi, ''));
-}
-
 /** A name from the prompt's own first words, for when the model cannot give one: the thing itself, without "please design a" and what it must do. */
 export function nameFromPrompt(prompt: string) {
 
@@ -565,7 +562,7 @@ function readTalk(answer: string, spoken: boolean): TalkReply {
 
     const RawZod = TalkReplyZod.extend({ say: z.string(), request: z.string(), mentions: z.array(z.unknown()) });
 
-    const { say, action, request, mentions } = RawZod.parse(parseJson(answer));
+    const { say, action, request, mentions } = RawZod.parse(jsonIn(answer));
 
     const text = clip(say, 1200);
 
@@ -591,7 +588,7 @@ function readTalk(answer: string, spoken: boolean): TalkReply {
 
 function readSuggestions(answer: string): Suggestion[] {
 
-    const { suggestions } = z.object({ suggestions: z.array(z.unknown()) }).parse(parseJson(answer));
+    const { suggestions } = z.object({ suggestions: z.array(z.unknown()) }).parse(jsonIn(answer));
 
     const titles = new Set<string>();
 
@@ -738,9 +735,9 @@ function report(task: string, error: unknown) {
 
 const latestReply = (messages: MessageDocument[]) => messages.findLast((message) => message.role === 'assistant' && isFinished(message.status));
 
-export function createAssistant(provider: AgentProvider, timeouts = TIMEOUTS) {
+export function createAssistant(providers: AgentProvider | ProviderSource, timeouts = TIMEOUTS) {
 
-    const agent = $$agent.create(provider);
+    const providerOf = toSource(providers);
 
     const models = createCache<Promise<Section[]>>(50);
 
@@ -758,7 +755,7 @@ export function createAssistant(provider: AgentProvider, timeouts = TIMEOUTS) {
 
     let enhancing = 0;
 
-    const ask = async (input: Omit<AskInput, 'model'>) => $$agent.ask(agent, { ...input, model: provider.quickModel });
+    const ask = async (provider: AgentProvider, input: Omit<AskInput, 'model'>) => $$agent.ask($$agent.create(provider), { ...input, model: provider.quickModel });
 
     async function describe({ ctx, db, design, messages }: { ctx: Host; db: Db; design: DesignRecord; messages?: MessageDocument[] }) {
 
@@ -829,9 +826,23 @@ export function createAssistant(provider: AgentProvider, timeouts = TIMEOUTS) {
         }
     }
 
-    async function generate({ ctx, db, design, messages, reply }: { ctx: Host; db: Db; design: DesignRecord; messages: MessageDocument[]; reply: MessageDocument }) {
+    async function generate({
+        ctx,
+        db,
+        design,
+        messages,
+        reply,
+        provider,
+    }: {
+        ctx: Host;
+        db: Db;
+        design: DesignRecord;
+        messages: MessageDocument[];
+        reply: MessageDocument;
+        provider: AgentProvider;
+    }) {
 
-        const answer = await ask({
+        const answer = await ask(provider, {
             system: suggestInstructions,
             message: block('prototype', await describe({ ctx, db, design, messages })),
             effort: 'low',
@@ -865,7 +876,9 @@ export function createAssistant(provider: AgentProvider, timeouts = TIMEOUTS) {
             if (!reply) return { suggestions: [] };
             stored = reply.suggestions ?? [];
 
-            if (busy || !provider.ask) return { suggestions: stored };
+            const provider = busy ? undefined : await providerOf(ctx.user);
+
+            if (!provider?.ask) return { suggestions: stored };
 
             if (stored.length) {
 
@@ -879,7 +892,7 @@ export function createAssistant(provider: AgentProvider, timeouts = TIMEOUTS) {
 
             if (!pending) {
 
-                pending = generate({ ctx, db, design, messages, reply }).finally(() => suggesting.delete(reply.id));
+                pending = generate({ ctx, db, design, messages, reply, provider }).finally(() => suggesting.delete(reply.id));
                 suggesting.set(reply.id, pending);
             }
 
@@ -906,7 +919,7 @@ export function createAssistant(provider: AgentProvider, timeouts = TIMEOUTS) {
 
         const empty = !draft.trim();
 
-        if (!empty && (!provider.ask || isComplete(draft) || completing.size >= MAX_COMPLETIONS)) return { completion: '' };
+        if (!empty && (isComplete(draft) || completing.size >= MAX_COMPLETIONS)) return { completion: '' };
 
         const controller = new AbortController();
 
@@ -920,6 +933,10 @@ export function createAssistant(provider: AgentProvider, timeouts = TIMEOUTS) {
 
             if (empty) return { completion: latestReply(await $$messages.list({ db, designId }))?.suggestions?.[0]?.prompt ?? '' };
 
+            const provider = await providerOf(ctx.user);
+
+            if (!provider?.ask) return { completion: '' };
+
             const prototype = await describe({ ctx, db, design });
 
             limit.throwIfAborted();
@@ -930,7 +947,7 @@ export function createAssistant(provider: AgentProvider, timeouts = TIMEOUTS) {
 
             if (known !== undefined) return { completion: known };
 
-            const answer = await ask({
+            const answer = await ask(provider, {
                 system: completeInstructions,
                 message: block('prototype', prototype) + '\n' + block('draft', draft),
                 effort: 'low',
@@ -939,7 +956,7 @@ export function createAssistant(provider: AgentProvider, timeouts = TIMEOUTS) {
                 signal: limit,
             });
 
-            const completion = continueDraft({ draft, ...CompletionZod.parse(parseJson(answer)) });
+            const completion = continueDraft({ draft, ...CompletionZod.parse(jsonIn(answer)) });
 
             completions.set(question, completion);
 
@@ -961,11 +978,13 @@ export function createAssistant(provider: AgentProvider, timeouts = TIMEOUTS) {
     /** Rewrites a draft into a clearer prompt; with a design, one that fits the whole prototype. */
     async function enhance({ ctx, text, designId }: { ctx: Host; text: string; designId?: string }) {
 
+        const provider = await requireProvider(providerOf, ctx.user);
+
         if (!provider.ask) {
 
             if (!ctx.sessions) throw new NotImplementedError('Prompt enhancement');
 
-            return ctx.sessions.enhance(text);
+            return ctx.sessions.enhance(text, ctx.user);
         }
 
         if (enhancing >= MAX_ENHANCING) throw new TRPCError({ code: 'TOO_MANY_REQUESTS', message: 'Enhancing another prompt. Try again in a moment.' });
@@ -978,7 +997,7 @@ export function createAssistant(provider: AgentProvider, timeouts = TIMEOUTS) {
 
             const prototype = designId && (await describePrototype({ ctx, designId }));
 
-            const answer = await ask({
+            const answer = await ask(provider, {
                 system: prototype ? enhanceInstructions + '\n\n' + enhanceContextInstructions : enhanceInstructions,
                 message: (prototype ? block('prototype', prototype) + '\n' : '') + block('message', text),
                 effort: 'low',
@@ -993,7 +1012,7 @@ export function createAssistant(provider: AgentProvider, timeouts = TIMEOUTS) {
 
             if (limit.aborted) throw new TRPCError({ code: 'TIMEOUT', message: 'Enhancing took too long. Try again.' });
             report('enhance a prompt', error);
-            throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Could not enhance this prompt. Try again.' });
+            throw providerFailure(error) ?? new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Could not enhance this prompt. Try again.' });
         } finally {
 
             enhancing--;
@@ -1010,6 +1029,8 @@ export function createAssistant(provider: AgentProvider, timeouts = TIMEOUTS) {
         input: Omit<TalkInput, 'turns'> & { turns: SpokenTurn[] };
         signal?: AbortSignal;
     }) {
+
+        const provider = await requireProvider(providerOf, ctx.user);
 
         if (!provider.ask) throw new NotImplementedError('Voice conversation');
 
@@ -1052,7 +1073,7 @@ export function createAssistant(provider: AgentProvider, timeouts = TIMEOUTS) {
 
             limit.throwIfAborted();
 
-            const answer = await ask({
+            const answer = await ask(provider, {
                 system: talkInstructions,
                 message: [
                     block('prototype', prototype),
@@ -1078,9 +1099,9 @@ export function createAssistant(provider: AgentProvider, timeouts = TIMEOUTS) {
 
             report('answer aloud', error);
 
-            throw new TRPCError(
-                timeout.aborted ? { code: 'TIMEOUT', message: 'The answer took too long. Try again.' } : { code: 'INTERNAL_SERVER_ERROR', message: 'Could not answer. Try again.' },
-            );
+            if (timeout.aborted) throw new TRPCError({ code: 'TIMEOUT', message: 'The answer took too long. Try again.' });
+
+            throw providerFailure(error) ?? new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Could not answer. Try again.' });
         } finally {
 
             if (talking.get(key) === controller) talking.delete(key);
@@ -1094,9 +1115,11 @@ export function createAssistant(provider: AgentProvider, timeouts = TIMEOUTS) {
 
         try {
 
-            if (provider.ask) {
+            const provider = await providerOf(ctx.user);
 
-                const answer = await ask({
+            if (provider?.ask) {
+
+                const answer = await ask(provider, {
                     system: nameInstructions,
                     message: block('message', clip(prompt, 2000)),
                     effort: 'low',
@@ -1106,7 +1129,7 @@ export function createAssistant(provider: AgentProvider, timeouts = TIMEOUTS) {
                 });
 
                 // An empty name means the prompt says nothing about what to build; the next one may.
-                chosen = line(z.object({ name: z.string().max(400) }).parse(parseJson(answer)).name).replace(/^["'„“”«»]+|["'“”«».]+$/gu, '');
+                chosen = line(z.object({ name: z.string().max(400) }).parse(jsonIn(answer)).name).replace(/^["'„“”«»]+|["'“”«».]+$/gu, '');
             }
         } catch (error) {
 

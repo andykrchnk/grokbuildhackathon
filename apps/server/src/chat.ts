@@ -243,7 +243,10 @@ async function send({ ctx, input, intervalMs = CHAT_WRITE_INTERVAL_MS }: { ctx: 
 
     if (!sessions) throw new NotImplementedError('Agent session creation');
 
-    if (input.model && !sessions.models.some((model) => model.id === input.model)) throw new TRPCError({ code: 'BAD_REQUEST', message: 'This AI model is not available.' });
+    // The run gets this very provider, so the model below cannot meet another one.
+    const provider = await sessions.provider(ctx.user);
+
+    if (input.model && !provider.models?.some((model) => model.id === input.model)) throw new TRPCError({ code: 'BAD_REQUEST', message: 'This AI model is not available.' });
 
     // A run that ended with an earlier server would otherwise answer a retry as if it still went on.
     await settle({ ctx, db, design });
@@ -328,6 +331,8 @@ async function send({ ctx, input, intervalMs = CHAT_WRITE_INTERVAL_MS }: { ctx: 
             // Live part sketches make the agent start writing at once; without the build-and-evaluate
             // loop it never builds a model. Only a first design is sketched ahead of the designer.
             ({ sessionId } = await sessions.sendMessage(experimentId, composePrompt({ history, text: user.content, modelName, restarted }), {
+                provider,
+                user: ctx.user,
                 visualReview: true,
                 autoEvaluate: true,
                 live: true,
@@ -377,12 +382,12 @@ async function send({ ctx, input, intervalMs = CHAT_WRITE_INTERVAL_MS }: { ctx: 
     }
 }
 
-/** Gives the live run what the user just wrote. The run's own events store it with the reply. */
+/** Gives the live run what its user just wrote. The run's own events store it with the reply. For anybody else it is a request of its own. */
 async function add({ ctx, input }: { ctx: ServerContext; input: AddToRunInput }): Promise<AddToRunResult> {
 
     const { experimentId } = await $$designs.get({ db: requireDb(ctx), designId: input.designId });
 
-    return { accepted: Boolean(experimentId && ctx.sessions?.add(experimentId, { id: input.additionId, text: input.message })) };
+    return { accepted: Boolean(experimentId && ctx.sessions?.add(experimentId, { id: input.additionId, text: input.message }, ctx.user)) };
 }
 
 /** Ordered messages of a design; interrupted runs are marked failed first so the UI never stays busy. */

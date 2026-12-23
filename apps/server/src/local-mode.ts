@@ -29,6 +29,32 @@ const AGENT_VARIABLES = [
     'XAI_API_KEY',
 ];
 
+/** What the demo takes from there: only where the CLI and its sign-in are. */
+const CLI_VARIABLES = ['GROK_BIN', 'GROK_LOGIN_HOME'];
+
+/** Settings from the shell, or from .env.local where the shell has none. */
+function pickEnv(names: readonly string[], shell: Env, envFile: string | undefined): Env {
+
+    const file: Env = envFile === undefined ? {} : parseEnv(envFile);
+
+    const env: Env = {};
+
+    for (const name of names) {
+
+        const value = shell[name]?.trim() || file[name]?.trim();
+
+        if (value) env[name] = value;
+    }
+
+    return env;
+}
+
+/** Where to look for a command line tool that the user has installed. */
+export function readCliEnv(shell: Env, envFile: string | undefined): Env {
+
+    return { ...pickEnv(CLI_VARIABLES, shell, envFile), PATH: shell.PATH };
+}
+
 function hasCredentials(env: Env) {
 
     if (env.AGENT_PROVIDER === 'claude') return Boolean(env.ANTHROPIC_API_KEY);
@@ -44,16 +70,7 @@ function hasCredentials(env: Env) {
  */
 export function readAgentEnv(shell: Env, envFile: string | undefined): Env {
 
-    const file: Env = envFile === undefined ? {} : parseEnv(envFile);
-
-    const env: Env = {};
-
-    for (const name of AGENT_VARIABLES) {
-
-        const value = shell[name]?.trim() || file[name]?.trim();
-
-        if (value) env[name] = value;
-    }
+    const env = pickEnv(AGENT_VARIABLES, shell, envFile);
 
     if (!env.AGENT_PROVIDER && env.ANTHROPIC_API_KEY) env.AGENT_PROVIDER = 'claude';
 

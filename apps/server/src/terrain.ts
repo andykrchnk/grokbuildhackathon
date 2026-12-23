@@ -5,6 +5,8 @@ import { z } from 'zod';
 import { DesignFormatError } from '@repo/types';
 import { $$harness } from '@repo/harness';
 
+import { jsonIn } from './json-answer.ts';
+
 const CourseZod = z.strictObject({
     width: z.number().min(2).max(8),
     sections: z
@@ -22,7 +24,7 @@ const CourseZod = z.strictObject({
 
 export function terrainPlan(input: Parameters<typeof $$harness.plan>[0], response: string) {
 
-    const spec = CourseZod.parse(JSON.parse(response.replace(/^```(?:json)?\s*|\s*```$/gi, '')));
+    const spec = CourseZod.parse(jsonIn(response));
 
     const plan = $$harness.plan(input, spec);
 

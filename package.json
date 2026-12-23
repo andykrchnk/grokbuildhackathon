@@ -6,6 +6,7 @@
         "build": "turbo run build",
         "dev": "turbo run dev --continue=always",
         "dev:local": "node scripts/dev-local.mjs",
+        "demo": "node scripts/dev-local.mjs --demo",
         "lint": "turbo run lint",
         "format": "prettier --write . && eslint --fix \"**/*.{ts,tsx}\" --no-error-on-unmatched-pattern",
         "check-types": "turbo run check-types",

@@ -11,6 +11,10 @@ import {
     DesignCreateInputZod,
     DesignIdInputZod,
     DesignRenameInputZod,
+    CliIdZod,
+    ConnectionInputZod,
+    type ConnectionCheck,
+    type ConnectionStatus,
     SendMessageInputZod,
     AddToRunInputZod,
     type AddToRunResult,
@@ -31,14 +35,15 @@ import { locate } from './locate.ts';
 
 import type { Db } from 'mongodb';
 import type { Snapshots } from './snapshots.ts';
-import type { AgentAuth } from './agent-auth.ts';
 import type { createAssistant } from './assistant.ts';
+import type { Connections } from './connections.ts';
 import type { createSessions } from './sessions.ts';
 
 export interface ServerContext {
     store: ExperimentStore;
     snapshots?: Snapshots;
-    auth?: AgentAuth;
+    /** Which AI provider each user works with; absent when one provider serves everybody. */
+    connections?: Connections;
     sessions?: ReturnType<typeof createSessions>;
     /** Suggestions, completions and Enhance; absent without a provider. */
     assistant?: ReturnType<typeof createAssistant>;
@@ -82,6 +87,13 @@ const stored = procedure.input(experiment).use(async ({ ctx, input, next }) => {
     const { root } = await locate(ctx, input.experimentId);
 
     return next({ ctx: { store: { ...ctx.store, root } } });
+});
+
+const connected = procedure.use(({ ctx, next }) => {
+
+    if (!ctx.connections) throw new NotImplementedError('Choosing an AI provider');
+
+    return next({ ctx: { connections: ctx.connections } });
 });
 
 const artifact = experiment.extend({ artifactId: IdentifierZod });
@@ -201,52 +213,30 @@ export const appRouter = t.router({
             return { id: input.id };
         }),
     },
+    /** Which AI provider the design agent of this user works with. No answer ever carries a key. */
+    connection: {
+        get: connected.query(({ ctx }): Promise<ConnectionStatus> => ctx.connections.status(ctx.user)),
+        /** Lists the models an entry can use. Free of charge, stores nothing. */
+        check: connected.input(ConnectionInputZod).mutation(({ ctx, input, signal }): Promise<ConnectionCheck> => ctx.connections.check(ctx.user, input, signal)),
+        /** Proves an entry with one tiny request and uses it from the next run on. Changes nothing when that fails. */
+        save: connected.input(ConnectionInputZod).mutation(({ ctx, input, signal }): Promise<ConnectionCheck> => ctx.connections.save(ctx.user, input, signal)),
+        remove: connected.mutation(({ ctx }): Promise<ConnectionStatus> => ctx.connections.remove(ctx.user)),
+        /** Starts the sign-in of a command line tool. The status carries its page until it ends. */
+        signIn: connected.input(z.object({ provider: CliIdZod })).mutation(({ ctx, input }): Promise<{ url: string }> => ctx.connections.signIn(ctx.user, input.provider)),
+        cancelSignIn: connected.mutation(({ ctx }): Promise<ConnectionStatus> => ctx.connections.cancelSignIn(ctx.user)),
+    },
     agent: {
         preview: procedure
             .input(session.extend({ revision: z.int().positive() }))
             .query(({ ctx, input }) => ctx.sessions?.preview(input.experimentId, input.sessionId, input.revision) ?? null),
-        authStatus: procedure.query(async ({ ctx }) => {
-
-            if (!ctx.auth) {
-
-                return {
-                    mode: 'disabled' as const,
-                    signedIn: false,
-                    providerEnabled: false,
-                    cliInstalled: false,
-                    ready: false,
-                    blocker: {
-                        code: 'provider_disabled' as const,
-                        title: 'Design agent is disabled',
-                        detail: 'The server started without a Grok provider, so chat cannot run.',
-                        steps: [
-                            'Install the Grok Build CLI if needed: https://docs.grok.com/build/cli/headless-scripting',
-                            'export GROK_LOGIN_HOME="$HOME/.local/share/grokbuildhackathon"',
-                            'export GROK_BIN="$GROK_LOGIN_HOME/.local/bin/grok"',
-                            'export AGENT_PROVIDER=grok EXPERIMENTS_ROOT="$PWD/experiments"',
-                            'Restart with: TURBO_UI=stream pnpm dev',
-                        ],
-                        docsUrl: 'https://docs.grok.com/build/cli/headless-scripting',
-                    },
-                };
-            }
-
-            return ctx.auth.status();
-        }),
-        login: procedure.mutation(async ({ ctx }) => {
-
-            if (!ctx.auth?.login) throw new NotImplementedError('Grok OAuth login');
-
-            return ctx.auth.login();
-        }),
-        /** Models the design agent can run, default first; empty when the provider offers no choice. `teams` tells whether it can bring in specialists, `additions` whether a run reads messages while it works. */
-        models: procedure.query(({ ctx }) => ({ models: ctx.sessions?.models ?? [], teams: ctx.sessions?.teams ?? false, additions: ctx.sessions?.additions ?? false })),
+        /** Models the provider of this user can run, default first; empty when it offers no choice. `teams` tells whether it can bring in specialists, `additions` whether a run reads messages while it works. */
+        models: procedure.query(async ({ ctx }) => (await ctx.sessions?.offers(ctx.user)) ?? { models: [], teams: false, additions: false }),
         /** Rewrites a draft into a clearer design prompt, one that fits the whole prototype when a design is given. Nothing is stored and no run starts. */
         enhancePrompt: procedure.input(z.object({ text: z.string().trim().min(1).max(4000), designId: IdentifierZod.optional() })).mutation(async ({ ctx, input }) => {
 
             if (!ctx.sessions) throw new NotImplementedError('Prompt enhancement');
 
-            return { text: ctx.assistant ? await ctx.assistant.enhance({ ctx, ...input }) : await ctx.sessions.enhance(input.text) };
+            return { text: ctx.assistant ? await ctx.assistant.enhance({ ctx, ...input }) : await ctx.sessions.enhance(input.text, ctx.user) };
         }),
         /** Next steps for the whole prototype, stored with its latest finished reply; empty when there is nothing to offer. */
         suggest: procedure
@@ -265,7 +255,7 @@ export const appRouter = t.router({
         }),
         /** Stores the user message, dispatches one run and returns the stored pair; retries with the same clientMessageId are idempotent. */
         sendMessage: procedure.input(SendMessageInputZod).mutation(({ ctx, input }): Promise<SendMessageResult> => $$chat.send({ ctx, input })),
-        /** Gives the live run a message it reads with its next step. Refused when the run is about to end or there is none: it is then a request of its own. */
+        /** Gives the live run a message it reads with its next step. Refused when the run is about to end, belongs to somebody else or there is none: it is then a request of its own. */
         addToRun: procedure.input(AddToRunInputZod).mutation(({ ctx, input }): Promise<AddToRunResult> => $$chat.add({ ctx, input })),
         cancel: procedure.input(session).mutation(({ ctx, input }) => {
 

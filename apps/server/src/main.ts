@@ -1,10 +1,12 @@
-import { resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 
 import { createSnapshots } from './snapshots.ts';
-import { createAgentAuth } from './agent-auth.ts';
-import { createAgentProvider } from './agent-provider.ts';
+import { readHostedProvider } from './agent-provider.ts';
 import { ConfigError, parseServerConfig } from './config.ts';
+import { sentence } from './connection-problems.ts';
+import { createServerStore } from './connection-store.ts';
 import { connectDatabase } from './db.ts';
+import { createServerGrok } from './grok-host.ts';
 import { exitWith, startServer } from './http.ts';
 
 // The production entry point. For development without the shared database see local.ts.
@@ -27,6 +29,21 @@ const database = await connectDatabase({ uri: config.MONGODB_URI, dbName: config
 
 const root = resolve(config.EXPERIMENTS_ROOT);
 
+const grok = createServerGrok({
+    executable: process.env.GROK_BIN?.trim() || undefined,
+    homes: resolve(process.env.GROK_HOMES?.trim() || join(dirname(root), 'grok-homes')),
+    firstUid: config.GROK_UID_BASE,
+    production: process.env.NODE_ENV === 'production',
+});
+
+const server = await readHostedProvider(process.env, grok).catch((error: unknown) => exitWith((error instanceof Error ? error.message : 'Invalid AGENT_PROVIDER') + '.'));
+
+// The page tells users only that something is wrong here; how to fix it is for the operator.
+void server?.problem?.().then((reason) => {
+
+    if (reason) console.warn([sentence(reason), ...reason.steps].join('\n  '));
+});
+
 await startServer({
     env: process.env,
     db: database.db,
@@ -35,6 +52,10 @@ await startServer({
     snapshots: createSnapshots(database.db, root),
     hostname: process.env.HOST ?? '127.0.0.1',
     port: config.PORT,
-    provider: createAgentProvider(process.env),
-    agentAuth: createAgentAuth(process.env),
+    connections: {
+        place: 'server',
+        store: createServerStore(database.db, process.env.SESSION_SECRET?.trim() || undefined),
+        server,
+        grok,
+    },
 });
