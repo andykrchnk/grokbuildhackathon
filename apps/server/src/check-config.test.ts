@@ -60,4 +60,32 @@ describe('the check before a deploy', () => {
             expect(output).not.toMatch(/argon2|ana|example/);
         }
     });
+
+    test('says why the tools of the operator are off, which stops no deploy', () => {
+
+        const tools = { ...valid, OWNER_TOOLS: 'claude-code' };
+
+        const { code, output } = check(tools);
+
+        expect(code).toBe(0);
+        expect(output).toContain('OWNER_TOOLS is off: OWNER_TOOLS_USER is missing');
+        expect(output).toContain('The server settings are valid.');
+        expect(output).not.toMatch(/argon2|\bana\b|example/);
+
+        const named = { ...tools, OWNER_TOOLS_USER: 'ana', OWNER_TOOLS_HOME: '/data/not-here-yet' };
+
+        // The volume with the home folder is not there yet.
+        expect(check(named)).toEqual({
+            code: 0,
+            output:
+                'OWNER_TOOLS names tools for one account: Claude Code. Their home folder is not here yet, so the server checks it when it starts.\n' +
+                'The server settings are valid.\n',
+        });
+
+        // The tests do not run as root, and neither may such a server offer them.
+        const { code: stillValid, output: refused } = check({ ...named, NODE_ENV: 'production' });
+
+        expect(stillValid).toBe(0);
+        expect(refused).toContain('OWNER_TOOLS is off: the server does not run as root');
+    });
 });

@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 
-import { jsonIn } from './json-answer.ts';
+import { jsonIn, reviewIn } from './json-answer.ts';
 
 const review = { part: 'base', driver: null, covered: ['test-0', 'test-1'] };
 
@@ -30,4 +30,25 @@ test('is not misled by braces and quotes in the values', () => {
 test('refuses an answer without JSON or with only a part of it', () => {
 
     for (const answer of ['', 'No change needed.', 'Take {this}.', 'So: {"parts": [{"id":"a"}, {"id":', '{"before": "{"']) expect(() => jsonIn(answer)).toThrow(SyntaxError);
+});
+
+test('tells a binding, a refusal and an unusable review apart', () => {
+
+    expect(reviewIn('All fit.' + json)).toEqual({ binding: review });
+    // A model that explains itself did nothing wrong.
+    expect(reviewIn(JSON.stringify({ ...review, reason: 'Every check fits.', notes: [] }))).toEqual({ binding: review });
+    expect(reviewIn('{"part":null,"covered":[],"reason":" The back rest is fused to the base. "}')).toEqual({
+        refusal: 'The reviewer could not match the frozen checks to this assembly: The back rest is fused to the base.',
+    });
+    expect(reviewIn('{"part":"base","driver":null,"covered":[]}')).toEqual({ refusal: 'The reviewer could not match the frozen checks to this assembly.' });
+
+    for (const answer of [
+        '',
+        'All checks are covered.',
+        '{"part":"base"}',
+        '{"covered":["test-0"]}',
+        '{"part":"base","covered":"all"}',
+        '{"part":"no such id!","covered":["test-0"]}',
+    ])
+        expect(reviewIn(answer)).toBeUndefined();
 });

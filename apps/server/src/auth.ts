@@ -85,6 +85,12 @@ function parseUsers(raw: string) {
     return users;
 }
 
+/** The usernames in ALLOWED_USERS, which is empty where nobody signs in. */
+export function usernamesIn(raw: string) {
+
+    return [...parseUsers(raw).keys()];
+}
+
 export function createAuth(env: Readonly<Record<string, string | undefined>>, revocations?: SessionRevocations) {
 
     const raw = env.ALLOWED_USERS?.trim();

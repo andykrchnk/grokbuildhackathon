@@ -1,8 +1,10 @@
-import { $$grok, AgentError } from '@repo/agent';
+import { AgentError } from '@repo/agent';
 import type { AgentProblem, AgentProblemCode, ProviderOption } from '@repo/types';
 
+import { isCli, TOOLS, type OwnToolId } from './cli-tools.ts';
+
 // The words for everything that can be wrong with a provider that has an API. What can be
-// wrong with the Grok Build CLI is described in @repo/agent.
+// wrong with a command line tool is described in @repo/agent.
 
 const TITLES: Record<AgentProblemCode, string> = {
     not_connected: 'No AI provider is connected',
@@ -40,6 +42,32 @@ export function problem(code: AgentProblemCode, detail: string, extra: Partial<P
 
 export const NOT_CONNECTED = problem('not_connected', 'Choose the AI provider the design agent should use.');
 
+/** The same words for a provider that nobody gets here and for one that belongs to somebody else. */
+export const NOT_OFFERED = problem('not_allowed', 'This provider is not offered here. Choose another one.');
+
+/** For a user whose tool the operator switched off or gave to another account. Their choice counts as none. `fallback`: the server brings a provider for everybody. */
+export function notOfferedAnyMore({ name }: Pick<ProviderOption, 'name'>, fallback: boolean) {
+
+    const next = fallback ? 'Your runs use the AI provider of this server until you choose another one.' : 'Choose another AI provider.';
+
+    return problem('not_connected', 'This server does not offer ' + name + ' to your account any more. ' + next, { title: name + ' is switched off here' });
+}
+
+/**
+ * A problem with a tool of the operator, for that person. The commands are typed on the server, where it matters
+ * who does: the tool is looked for in one home only, and root would leave files there that belong to root. They
+ * name no path for the same reason.
+ */
+export function onServer(id: OwnToolId, reason: AgentProblem): AgentProblem {
+
+    // A server has no browser that the sign-in could open.
+    const steps = id === 'codex' && reason.code === 'not_signed_in' ? reason.steps.map((step) => step + ' --device-auth') : reason.steps;
+
+    const byOwner = steps.some((step) => !step.startsWith('sudo '));
+
+    return { ...reason, steps, ...(byOwner && { hint: 'Run the command as the system user who owns the home folder of the tool.' }) };
+}
+
 /** The problem as one sentence for the chat. */
 export function sentence({ title, detail }: AgentProblem) {
 
@@ -58,7 +86,7 @@ export function explain(
 
         const code = error.code ?? 'provider_failed';
 
-        if (option.id === 'grok-build') return $$grok.problem(code, { ...setup, message });
+        if (isCli(option.id)) return TOOLS[option.id].problem(code, { executable: setup?.executable, loginHome: setup?.loginHome, message });
 
         const aboutKey = code === 'key_missing' || code === 'key_refused' || code === 'no_credit';
 

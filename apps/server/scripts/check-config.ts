@@ -9,10 +9,13 @@ import { createAgentProvider } from '../src/agent-provider.ts';
 import { createAuth } from '../src/auth.ts';
 import { parseServerConfig } from '../src/config.ts';
 import { createServerGrok } from '../src/grok-host.ts';
+import { openOperatorTools } from '../src/operator-tools.ts';
 
 try {
 
     const { GROK_UID_BASE: firstUid } = parseServerConfig(process.env);
+
+    const production = process.env.NODE_ENV === 'production';
 
     // The Docker image requires sign-in, so a check outside of it does too.
     createAuth({ ...process.env, REQUIRE_AUTH: '1' });
@@ -25,12 +28,15 @@ try {
 
         try {
 
-            await createServerGrok({ executable: process.env.GROK_BIN?.trim(), homes, firstUid, production: process.env.NODE_ENV === 'production' }).operatorUser();
+            await createServerGrok({ executable: process.env.GROK_BIN?.trim(), homes, firstUid, production }).operatorUser();
         } finally {
 
             await rm(homes, { recursive: true, force: true });
         }
     }
+
+    // Unclear settings only switch these tools off, so they stop no deploy. The line that says why is the one of the server.
+    await openOperatorTools(process.env, { firstUid, production, homeMayBeMissing: true });
 
     console.log('The server settings are valid.');
 } catch (error) {

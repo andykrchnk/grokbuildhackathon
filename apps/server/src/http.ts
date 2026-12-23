@@ -298,7 +298,7 @@ export interface StartOptions {
     extraSignIn?: (auth: Auth) => ExtraSignIn;
 }
 
-/** Prepares sign-in, designs and the CAD sandbox, then listens until SIGINT or SIGTERM. */
+/** Prepares sign-in, designs and the CAD sandbox, then listens until it is told to stop. */
 export async function startServer({ env, db, closeDb, root, hostname, port, connections: choices, open = false, snapshots, extraSignIn }: StartOptions) {
 
     if (open && (env.NODE_ENV === 'production' || process.env.NODE_ENV === 'production' || !isLoopbackAddress(hostname)))
@@ -374,7 +374,8 @@ export async function startServer({ env, db, closeDb, root, hostname, port, conn
 
     console.log('Engineering server listening on', server.url.href);
 
-    for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+    // SIGHUP comes when somebody closes the terminal the server runs in.
+    for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) {
 
         process.once(signal, async () => {
 

@@ -1,3 +1,7 @@
+import { z } from 'zod';
+
+import { TestBindingZod, type TestBinding } from '@repo/types';
+
 /** Where the object that starts here ends, or -1 when it does not. */
 function endOf(text: string, start: number) {
 
@@ -58,4 +62,35 @@ export function jsonIn(answer: string): unknown {
 
         return found.value;
     }
+}
+
+const ReviewZod = z.object({ part: z.string().nullish(), driver: z.string().nullish(), covered: z.array(z.string()), reason: z.string().nullish() });
+
+/**
+ * What a reviewer answered: which parts the frozen checks measure, or why they do not fit this design. Undefined when the
+ * answer is unusable. That is the reviewer's mistake, so the designer should not have to repair anything for it.
+ */
+export function reviewIn(answer: string): { binding: TestBinding } | { refusal: string } | undefined {
+
+    let input: unknown;
+
+    try {
+
+        input = jsonIn(answer);
+    } catch {
+
+        return undefined;
+    }
+
+    const review = ReviewZod.safeParse(input).data;
+
+    if (!review) return undefined;
+
+    const { part, driver = null, covered, reason } = review;
+
+    if (!covered.length) return { refusal: 'The reviewer could not match the frozen checks to this assembly' + (reason?.trim() ? ': ' + reason.trim().slice(0, 400) : '.') };
+
+    const binding = TestBindingZod.safeParse({ part, driver, covered }).data;
+
+    return binding && { binding };
 }

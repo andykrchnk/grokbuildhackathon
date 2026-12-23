@@ -26,11 +26,11 @@ export interface GrokHost {
     forget(owner: string): Promise<void>;
 }
 
-/** Changes when the CLI is replaced or somebody signs in again. What a run met before then says nothing any more. */
-export async function traceGrok({ executable, loginHome }: GrokSetup) {
+/** Changes when one of the files is replaced. */
+export async function traceFiles(paths: readonly string[]) {
 
     const files = await Promise.all(
-        [executable, join(loginHome, '.grok/auth.json')].map((path) =>
+        paths.map((path) =>
             stat(path).then(
                 ({ ino, ctimeMs }) => [path, ino, ctimeMs],
                 () => [path],
@@ -39,6 +39,12 @@ export async function traceGrok({ executable, loginHome }: GrokSetup) {
     );
 
     return JSON.stringify(files);
+}
+
+/** Changes when the CLI is replaced or somebody signs in again. What a run met before then says nothing any more. */
+export function traceGrok({ executable, loginHome }: GrokSetup) {
+
+    return traceFiles([executable, join(loginHome, '.grok/auth.json')]);
 }
 
 /** Long enough for one page load, short enough that a CLI installed a moment ago shows up. */
@@ -102,6 +108,33 @@ const REASONS: Record<number, string> = {
     12: 'the environment of the server would be readable',
     13: 'the home folder cannot be opened by its system user; it and every folder above it need the x permission',
 };
+
+/** Starts a program once, as the user and in the home it will run with. Throws with the reason for the log. */
+export async function startAs(command: string, home: string, user: GrokSetup['runAs'], run = SYSTEM.run) {
+
+    const options = { env: { HOME: home, PATH: '/usr/bin:/bin', GROK_DISABLE_AUTOUPDATER: '1' }, timeout: 20_000 };
+
+    try {
+
+        const { stdout } = user
+            ? await run(
+                  'setpriv',
+                  ['--reuid=' + user.uid, '--regid=' + user.gid, '--clear-groups', '--no-new-privs', 'sh', '-c', CHECK_USER, 'sh', String(user.uid), String(process.pid), command],
+                  options,
+              )
+            : await run(command, ['--version'], options);
+
+        return stdout.trim().split('\n')[0]?.slice(0, 100);
+    } catch (error) {
+
+        const code = error instanceof Error && 'code' in error ? error.code : undefined;
+
+        throw new Error(
+            typeof code === 'number' ? (REASONS[code] ?? 'the CLI ended with code ' + code) : code === 'ENOENT' ? 'setpriv or the CLI is missing' : 'the CLI did not start',
+            { cause: error },
+        );
+    }
+}
 
 /** How long a server without a working CLI waits before it looks again. */
 const RETRY_MS = 5 * 60_000;
@@ -202,45 +235,6 @@ export function createServerGrok({ executable, homes, firstUid, production, uid 
         if (!root && production) throw new Error('the server does not run as root, so it cannot give Grok Build a system user of its own');
     }
 
-    /** Starts the CLI once, as the user and in the home it will run with. Throws with the reason for the log. */
-    async function start(command: string, home: string, user: GrokSetup['runAs']) {
-
-        const options = { env: { HOME: home, PATH: '/usr/bin:/bin', GROK_DISABLE_AUTOUPDATER: '1' }, timeout: 20_000 };
-
-        try {
-
-            const { stdout } = user
-                ? await system.run(
-                      'setpriv',
-                      [
-                          '--reuid=' + user.uid,
-                          '--regid=' + user.gid,
-                          '--clear-groups',
-                          '--no-new-privs',
-                          'sh',
-                          '-c',
-                          CHECK_USER,
-                          'sh',
-                          String(user.uid),
-                          String(process.pid),
-                          command,
-                      ],
-                      options,
-                  )
-                : await system.run(command, ['--version'], options);
-
-            return stdout.trim().split('\n')[0]?.slice(0, 100);
-        } catch (error) {
-
-            const code = error instanceof Error && 'code' in error ? error.code : undefined;
-
-            throw new Error(
-                typeof code === 'number' ? (REASONS[code] ?? 'the CLI ended with code ' + code) : code === 'ENOENT' ? 'setpriv or the CLI is missing' : 'the CLI did not start',
-                { cause: error },
-            );
-        }
-    }
-
     /** Proves that the CLI starts, and as whom. Throws with the reason for the log. */
     async function prove(command: string) {
 
@@ -256,7 +250,7 @@ export function createServerGrok({ executable, homes, firstUid, production, uid 
 
             try {
 
-                console.log('Users can sign in with their own Grok Build: ' + (await start(command, trial, user)) + '.');
+                console.log('Users can sign in with their own Grok Build: ' + (await startAs(command, trial, user, system.run)) + '.');
             } finally {
 
                 await rm(trial, { recursive: true, force: true });
@@ -329,7 +323,7 @@ export function createServerGrok({ executable, homes, firstUid, production, uid 
 
             const user = await inTurn(() => makeFolder(folder));
 
-            await start(executable, loginHome ?? folder, user);
+            await startAs(executable, loginHome ?? folder, user, system.run);
 
             return user;
         },

@@ -1,17 +1,20 @@
-import { $$claude, $$grok, $$openai, AgentError, type AgentProvider } from '@repo/agent';
-import type { AgentModel, AgentProblem, ConnectionInput, ProviderId } from '@repo/types';
+import { $$claude, $$grok, $$openai, AgentError, type AgentProvider, type CliSetup } from '@repo/agent';
+import type { AgentModel, AgentProblem, CliId, ConnectionInput, ProviderId } from '@repo/types';
 
 import { listClaudeModels } from './claude-models.ts';
-import { explain, problem } from './connection-problems.ts';
+import { isCli, isOwnTool, TOOLS, type OwnToolId } from './cli-tools.ts';
+import { explain, NOT_OFFERED, onServer, problem } from './connection-problems.ts';
+import { hideAccount } from './private-account.ts';
 import { APIS, isApi, offerModels, optionOf, type Option } from './provider-options.ts';
 
 import type { ConnectionRecord } from './connection-store.ts';
-import type { GrokHost, GrokSetup } from './grok-host.ts';
+import type { GrokHost } from './grok-host.ts';
+import type { OwnTools } from './own-tools.ts';
 
 // Turns what a user entered into a provider: finds out what it can use, makes it and proves it.
 
-/** What messages call a server whose address the user typed. */
-const CUSTOM = 'Your model server';
+/** A server whose address the user typed. */
+const CUSTOM = { name: 'Your model server', isOwnServer: true } as const;
 
 /** More models than this do not fit the switch next to the message. */
 const MAX_SWITCH = 20;
@@ -31,7 +34,7 @@ export interface Examined {
     record: ConnectionRecord;
     /** Everything the user can choose from. */
     models: AgentModel[];
-    setup?: GrokSetup;
+    setup?: CliSetup;
 }
 
 /** An address reduced to what an API needs, or undefined when it cannot be one. */
@@ -74,14 +77,20 @@ function switchModels(models: readonly AgentModel[], chosen: string | undefined,
 
 export interface CheckOptions {
     place: 'computer' | 'server';
-    offered: readonly Option[];
+    /** What a user can choose from. */
+    offeredTo(owner: string): readonly Option[];
     grok: GrokHost;
+    /** Claude Code, Codex and Antigravity of the person who runs TendonAI; absent where there are none. */
+    tools?: OwnTools;
     demo?: () => AgentProvider;
     grokEffort?: 'low' | 'medium' | 'high' | 'xhigh';
     fetch?: typeof globalThis.fetch;
 }
 
-export function createChecker({ place, offered, grok, demo, grokEffort = 'low', fetch }: CheckOptions) {
+/** How long an answer of a tool counts for a run. A tool that was replaced has to prove itself again at once, and one that was signed out since then says so itself. */
+const TRUSTED_MS = 60_000;
+
+export function createChecker({ place, offeredTo, grok, tools, demo, grokEffort = 'low', fetch }: CheckOptions) {
 
     /** Terminal commands and paths are of use only to the person at this computer. */
     function here(reason: AgentProblem): AgentProblem {
@@ -89,22 +98,37 @@ export function createChecker({ place, offered, grok, demo, grokEffort = 'low', 
         return place === 'computer' ? reason : { ...reason, steps: [] };
     }
 
-    function describe(error: unknown, { id, key, setup }: { id: ProviderId; key?: string; setup?: GrokSetup }) {
+    function describe(error: unknown, { id, key, setup }: { id: ProviderId; key?: string; setup?: CliSetup }) {
 
         if (error instanceof Refusal) return error.problem;
 
-        return here(explain(error, { option: optionOf(id), key, setup: place === 'computer' ? setup : undefined }));
+        const reason = explain(error, { option: optionOf(id), key, setup: place === 'computer' ? setup : undefined });
+
+        // The tools of the operator are offered to the operator alone, who can use a terminal of the server.
+        return isOwnTool(id) && place === 'server' ? onServer(id, reason) : here(reason);
     }
 
-    function notSignedIn(setup: GrokSetup): AgentProblem {
+    function notSignedIn(setup: CliSetup): AgentProblem {
 
         return place === 'computer'
             ? $$grok.problem('not_signed_in', setup)
             : problem('not_signed_in', 'Sign in once with your own account. The page opens in a new tab.', { title: 'Sign in to Grok Build' });
     }
 
-    /** The CLI of a user, ready for a run or a sign-in. */
-    async function findGrok(owner: string) {
+    /** One of the person's own tools, which works at this moment. */
+    async function ownTool(owner: string, id: OwnToolId, maxAgeMs: number) {
+
+        const { setup, models, problem: reason } = (await tools?.look(owner, id, { maxAgeMs })) ?? { models: [] };
+
+        if (!setup || reason) throw new Refusal(reason ?? NOT_OFFERED);
+
+        return { setup, models };
+    }
+
+    /** The tool of a user, ready for a run or a sign-in. */
+    async function findTool(owner: string, id: CliId): Promise<CliSetup> {
+
+        if (isOwnTool(id)) return (await ownTool(owner, id, TRUSTED_MS)).setup;
 
         const found = await grok.find(owner, { prepare: true });
 
@@ -113,15 +137,17 @@ export function createChecker({ place, offered, grok, demo, grokEffort = 'low', 
         return found;
     }
 
-    function create({ provider, apiKey, baseUrl, model, models, quickModel }: ConnectionRecord, setup?: GrokSetup): AgentProvider {
+    function create({ provider, apiKey, baseUrl, model, models, quickModel }: ConnectionRecord, setup?: CliSetup): AgentProvider {
 
         if (provider === 'grok-build' && setup) return $$grok.create({ ...setup, model, models, effort: grokEffort });
+
+        if (isCli(provider) && setup) return hideAccount(TOOLS[provider].create({ ...setup, model, models }));
 
         if (provider === 'demo' && demo) return demo();
 
         if (provider === 'anthropic' && apiKey) return $$claude.create({ apiKey, model, fetch });
 
-        if (provider === 'custom' && baseUrl && model) return $$openai.create({ name: CUSTOM, baseUrl, apiKey, wire: 'chat', model, models, fetch });
+        if (provider === 'custom' && baseUrl && model) return $$openai.create({ ...CUSTOM, baseUrl, apiKey, wire: 'chat', model, models, fetch });
 
         if (isApi(provider) && model) {
 
@@ -133,9 +159,12 @@ export function createChecker({ place, offered, grok, demo, grokEffort = 'low', 
         throw new AgentError('The stored connection is not complete. Connect your provider again.', 'not_connected');
     }
 
-    async function examineGrok(owner: string, input: ConnectionInput, before: ConnectionRecord | undefined, signal: AbortSignal): Promise<Examined> {
+    /** Asks a tool what it can do right now. Free of charge. */
+    async function askTool(owner: string, id: CliId, signal: AbortSignal) {
 
-        const setup = await findGrok(owner);
+        if (isOwnTool(id)) return ownTool(owner, id, 0);
+
+        const setup = await findTool(owner, id);
 
         // The first real start of the CLI unpacks hundreds of megabytes, which a server spares for users who signed in.
         if (place === 'server' && !(await $$grok.status(setup)).signedIn) throw new Refusal(notSignedIn(setup));
@@ -144,10 +173,17 @@ export function createChecker({ place, offered, grok, demo, grokEffort = 'low', 
 
         if (!signedIn) throw new Refusal(notSignedIn(setup));
 
-        // Without a list the CLI still has a default of its own.
+        return { setup, models };
+    }
+
+    async function examineTool(owner: string, id: CliId, input: ConnectionInput, before: ConnectionRecord | undefined, signal: AbortSignal): Promise<Examined> {
+
+        const { setup, models } = await askTool(owner, id, signal);
+
+        // Without a list the tool still has a default of its own.
         const chosen = models.length || input.model ? pick(models, input.model, before?.model) : undefined;
 
-        return { record: { provider: 'grok-build', model: chosen, models: switchModels(models, chosen) }, models, setup };
+        return { record: { provider: id, model: chosen, models: switchModels(models, chosen) }, models, setup };
     }
 
     async function examineCustom(input: ConnectionInput, before: ConnectionRecord | undefined, signal: AbortSignal): Promise<Examined> {
@@ -161,9 +197,10 @@ export function createChecker({ place, offered, grok, demo, grokEffort = 'low', 
         // A stored key goes only where it was meant to go, never to a new address.
         const apiKey = input.apiKey ?? (before?.baseUrl === baseUrl ? before.apiKey : undefined);
 
-        const ids = await $$openai.listModels({ name: CUSTOM, baseUrl, apiKey, fetch, signal }).catch((error: unknown) => {
+        // Some servers answer requests but have no list. The name of the model then has to be typed.
+        const ids = await $$openai.listModels({ ...CUSTOM, baseUrl, apiKey, fetch, signal }).catch((error: unknown) => {
 
-            // Some servers answer requests but have no list. The name of the model then has to be typed.
+            // Others have one that is broken.
             if (error instanceof AgentError && (error.code === 'model_unavailable' || error.code === 'provider_failed')) return [];
             throw error;
         });
@@ -181,15 +218,15 @@ export function createChecker({ place, offered, grok, demo, grokEffort = 'low', 
 
         const id = input.provider;
 
-        const option = offered.find((entry) => entry.id === id);
+        const option = offeredTo(owner).find((entry) => entry.id === id);
 
-        if (!option) throw new Refusal(problem('not_allowed', 'This provider is not offered here. Choose another one.'));
+        if (!option) throw new Refusal(NOT_OFFERED);
 
         const before = stored?.provider === id ? stored : undefined;
 
         if (id === 'demo') return { record: { provider: id }, models: [] };
 
-        if (id === 'grok-build') return examineGrok(owner, input, before, signal);
+        if (isCli(id)) return examineTool(owner, id, input, before, signal);
 
         if (id === 'custom') return examineCustom(input, before, signal);
 
@@ -204,7 +241,7 @@ export function createChecker({ place, offered, grok, demo, grokEffort = 'low', 
             return { record: { provider: id, apiKey, model: pick(models, input.model, before?.model) }, models };
         }
 
-        if (!isApi(id)) throw new Refusal(problem('not_allowed', 'This provider is not offered here. Choose another one.'));
+        if (!isApi(id)) throw new Refusal(NOT_OFFERED);
 
         const api = APIS[id];
 
@@ -219,5 +256,5 @@ export function createChecker({ place, offered, grok, demo, grokEffort = 'low', 
         return { record: { provider: id, apiKey, model: chosen, models: switchModels(models, chosen, api.models), quickModel }, models };
     }
 
-    return { here, describe, notSignedIn, findGrok, create, examine };
+    return { here, describe, notSignedIn, findTool, create, examine };
 }

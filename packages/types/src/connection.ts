@@ -39,6 +39,8 @@ export const AgentProblemZod = z.object({
     /** Terminal commands that fix it, in order; empty when none do. */
     steps: z.array(z.string().max(300)).max(8).default([]),
     docsUrl: z.url({ protocol: /^https$/ }).optional(),
+    /** What else helps, said after the detail. Apart from it, because a run that failed ends with the detail alone. */
+    hint: z.string().max(200).optional(),
 });
 export type AgentProblem = z.infer<typeof AgentProblemZod>;
 
@@ -60,6 +62,8 @@ export const ProviderOptionZod = z.object({
     /** False when it cannot work here until `problem` is solved. */
     available: z.boolean(),
     problem: AgentProblemZod.optional(),
+    /** The tool has not said yet how it stands, so ask again soon. */
+    pending: z.boolean().optional(),
 });
 export type ProviderOption = z.infer<typeof ProviderOptionZod>;
 

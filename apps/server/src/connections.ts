@@ -1,6 +1,6 @@
 import { TRPCError } from '@trpc/server';
 
-import { $$grok, type AgentError, type AgentProvider } from '@repo/agent';
+import { $$grok, type AgentError, type AgentProvider, type CliSetup } from '@repo/agent';
 import {
     ModelIdZod,
     type AgentProblem,
@@ -13,13 +13,15 @@ import {
     type ProviderOption,
 } from '@repo/types';
 
+import { isCli, isOwnTool, type OwnToolId } from './cli-tools.ts';
 import { createChecker, Refusal, type CheckOptions } from './connection-check.ts';
-import { NOT_CONNECTED, problem, sentence } from './connection-problems.ts';
+import { NOT_CONNECTED, notOfferedAnyMore, problem, sentence } from './connection-problems.ts';
 import { brokenProvider, watchProvider } from './connection-watch.ts';
-import { traceGrok, type GrokSetup } from './grok-host.ts';
-import { optionsFor } from './provider-options.ts';
+import { traceFiles, traceGrok, type GrokSetup } from './grok-host.ts';
+import { optionOf, optionsFor } from './provider-options.ts';
 
 import type { ConnectionRecord, ConnectionStore } from './connection-store.ts';
+import type { ToolState } from './own-tools.ts';
 
 // The one owner of what the design agent of a user runs on: their own provider, the one the
 // server brings for everybody, or none yet. Keys come in here and leave only towards their
@@ -36,7 +38,7 @@ export interface ServerProvider {
     problem?(): Promise<AgentProblem | undefined>;
 }
 
-export interface ConnectionsOptions extends Omit<CheckOptions, 'offered'> {
+export interface ConnectionsOptions extends Omit<CheckOptions, 'offeredTo'> {
     store: ConnectionStore;
     server?: ServerProvider;
     /** Nobody signs in to this server, so nothing on it can belong to one user. */
@@ -55,7 +57,12 @@ const LIMITS = {
     /** How long the status waits for a provider that could not be reached, and how often it asks. */
     lookMs: 5000,
     lookAgainMs: 5000,
+    /** How long the status waits for a tool that has not said yet how it stands. */
+    toolMs: 4000,
 };
+
+/** The page asks every other second whether a sign-in is done, and the tools beside it did not change. */
+const SIGN_IN_MS = 30_000;
 
 /** What a user is filed under while nobody signs in. No user name can look like it. */
 const EVERYBODY = '*';
@@ -83,10 +90,19 @@ const PASSING: ReadonlySet<AgentProblemCode> = new Set(['rate_limited', 'unreach
 /** What a free check rules out when it passes. Credit and limits only show in a request that costs something. */
 const CHECKED: ReadonlySet<AgentProblemCode> = new Set(['cli_missing', 'cli_broken', 'not_signed_in', 'key_refused', 'model_unavailable', 'unreachable']);
 
+/** What the last request met. */
+interface Failure {
+    problem: AgentProblem;
+    at: number;
+    from: 'run' | 'ask';
+    /** The tool it was met with, as soon as that has said how it stands. */
+    trace?: string;
+}
+
 interface UserState {
     /** The provider handed out last, until the connection behind it changes. */
     current?: { identity: string; provider: AgentProvider };
-    failure?: { problem: AgentProblem; at: number; from: 'run' | 'ask'; /** The Grok Build it was met with. */ trace?: Promise<string> };
+    failure?: Failure;
     /** When the status last asked a provider that could not be reached. */
     looked?: number;
     /** Runs of the user's own Grok Build that still work. */
@@ -130,13 +146,13 @@ export type Connections = ReturnType<typeof createConnections>;
 
 export function createConnections({ store, server, locked = false, limits, ...options }: ConnectionsOptions) {
 
-    const { place, grok, demo } = options;
+    const { place, grok, tools, demo } = options;
 
-    const { checkMs, probeMs, checksAtOnce, checksPerMinute, passingMs, lookMs, lookAgainMs } = { ...LIMITS, ...limits };
+    const { checkMs, probeMs, checksAtOnce, checksPerMinute, passingMs, lookMs, lookAgainMs, toolMs } = { ...LIMITS, ...limits };
 
-    const offered = optionsFor({ place, demo: demo !== undefined });
+    const offeredTo = (owner: string) => optionsFor({ place, demo: demo !== undefined, tools: tools?.offeredTo(owner) ?? [] });
 
-    const checker = createChecker({ ...options, offered });
+    const checker = createChecker({ ...options, offeredTo });
 
     const states = new Map<string, UserState>();
 
@@ -162,7 +178,15 @@ export function createConnections({ store, server, locked = false, limits, ...op
 
         const record = await store.load(owner);
 
-        return record && offered.some((option) => option.id === record.provider) ? record : undefined;
+        return record && offeredTo(owner).some((option) => option.id === record.provider) ? record : undefined;
+    }
+
+    /** Why the choice of a user counts as none, when it was a tool that is switched off now or belongs to somebody else. */
+    async function lostTool(owner: string) {
+
+        const id = locked ? undefined : (await store.load(owner))?.provider;
+
+        return id && isOwnTool(id) && !tools?.offeredTo(owner).includes(id) ? notOfferedAnyMore(optionOf(id), server !== undefined) : undefined;
     }
 
     function allow() {
@@ -187,9 +211,10 @@ export function createConnections({ store, server, locked = false, limits, ...op
 
     interface Source {
         identity: string;
+        owner: string;
         id: ProviderId;
         key?: string;
-        setup?: GrokSetup;
+        setup?: CliSetup;
         hold?: () => () => Promise<void>;
         make: () => AgentProvider;
     }
@@ -199,26 +224,47 @@ export function createConnections({ store, server, locked = false, limits, ...op
 
         const reason = checker.describe(error, { id, key, setup });
 
-        // No free check can see new credit, so the user has to know what does.
-        return reason.code === 'no_credit' ? { ...reason, detail: reason.detail + ' Your next request shows whether it worked.' } : reason;
+        // No free check can see new credit, so the user has to know what does. The limit of a tool only has to be waited for.
+        return reason.code === 'no_credit' && !isCli(id) ? { ...reason, hint: 'Your next request shows whether it worked.' } : reason;
+    }
+
+    /** Changes when a tool is replaced or somebody signs in again. The files of a sign-in are looked at for Grok Build only; the others are asked, and `answer` is what they said. */
+    async function traceTool(setup: CliSetup, answer?: ToolState) {
+
+        return answer ? (await traceFiles([setup.executable])) + (answer.problem?.code ?? '') : traceGrok(setup);
     }
 
     /** The provider in use, made anew only when what is behind it changed. */
     function use(state: UserState, source: Source) {
 
-        const { identity, key, setup, hold, make } = source;
+        const { identity, owner, id, key, setup, hold, make } = source;
 
         if (state.current?.identity === identity) return state.current.provider;
 
         const isCurrent = () => state.current?.provider === watched;
+
+        // A tool can take its time to say how it stands, and nobody waits for that.
+        const trace = async (failure: Failure, tool: CliSetup) => {
+
+            failure.trace = await traceTool(tool, isOwnTool(id) ? await tools?.look(owner, id) : undefined);
+        };
 
         const watched = watchProvider(make(), {
             key,
             hold,
             failed(error, from) {
 
-                if (error.code && REMEMBERED.has(error.code) && isCurrent())
-                    state.failure = { problem: remember(error, source), at: Date.now(), from, trace: setup && traceGrok(setup) };
+                if (!error.code || !REMEMBERED.has(error.code)) return;
+
+                if (isOwnTool(id)) tools?.doubt(id);
+
+                if (!isCurrent()) return;
+
+                const failure: Failure = { problem: remember(error, source), at: Date.now(), from };
+
+                state.failure = failure;
+
+                if (setup) void trace(failure, setup);
             },
             worked(from) {
 
@@ -247,18 +293,20 @@ export function createConnections({ store, server, locked = false, limits, ...op
 
         const record = await load(owner);
 
-        if (!record) return server && use(state, { identity: 'server', id: server.id, setup: server.setup, make: () => server.provider });
+        if (!record) return server && use(state, { identity: 'server', owner, id: server.id, setup: server.setup, make: () => server.provider });
 
         try {
 
-            const setup = record.provider === 'grok-build' ? await checker.findGrok(owner) : undefined;
+            const setup = isCli(record.provider) ? await checker.findTool(owner, record.provider) : undefined;
 
             return use(state, {
-                identity: JSON.stringify([record, setup]),
+                // The environment stays the same as long as the server runs, and is nothing to keep in a text.
+                identity: JSON.stringify([record, { ...setup, env: undefined }]),
+                owner,
                 id: record.provider,
                 key: record.apiKey,
                 setup,
-                hold: setup && (() => holdGrok(owner, state)),
+                hold: record.provider === 'grok-build' ? () => holdGrok(owner, state) : undefined,
                 make: () => checker.create(record, setup),
             });
         } catch (error) {
@@ -404,7 +452,8 @@ export function createConnections({ store, server, locked = false, limits, ...op
 
         allow();
 
-        if (!offered.some((option) => option.id === tool && option.canSignIn)) throw new TRPCError({ code: 'PRECONDITION_FAILED', message: 'TendonAI cannot start this sign-in.' });
+        if (!offeredTo(owner).some((option) => option.id === tool && option.canSignIn))
+            throw new TRPCError({ code: 'PRECONDITION_FAILED', message: 'TendonAI cannot start this sign-in.' });
 
         if (state.signIn) return { url: state.signIn.url };
 
@@ -434,11 +483,11 @@ export function createConnections({ store, server, locked = false, limits, ...op
         // The new sign-in must outlive a run that still works with the old one.
         state.leftover = false;
 
-        let setup: GrokSetup | undefined;
+        let setup: CliSetup | undefined;
 
         try {
 
-            setup = await checker.findGrok(owner);
+            setup = await checker.findTool(owner, 'grok-build');
 
             const session = await $$grok.login(setup);
 
@@ -480,7 +529,7 @@ export function createConnections({ store, server, locked = false, limits, ...op
         }
     }
 
-    function signInFailed(error: unknown, setup: GrokSetup | undefined): AgentProblem {
+    function signInFailed(error: unknown, setup: CliSetup | undefined): AgentProblem {
 
         const reason = checker.describe(error, { id: 'grok-build', setup });
 
@@ -515,6 +564,16 @@ export function createConnections({ store, server, locked = false, limits, ...op
         return signedIn ? { available: true } : { available: true, problem: checker.notSignedIn(found) };
     }
 
+    /** The person's own tools that this user may use, as they stand. */
+    async function lookAtTools(owner: string, state: UserState) {
+
+        const ids = tools?.offeredTo(owner) ?? [];
+
+        const answers = await Promise.all(ids.map((id) => tools!.look(owner, id, { maxAgeMs: state.signIn && SIGN_IN_MS, waitMs: toolMs })));
+
+        return new Map(ids.map((id, index) => [id, answers[index]!] as const));
+    }
+
     async function serverProblem(): Promise<AgentProblem | undefined> {
 
         const reason = await server?.problem?.();
@@ -527,11 +586,12 @@ export function createConnections({ store, server, locked = false, limits, ...op
         });
     }
 
-    /** What the last request met, unless it is over by now. `setup`: the Grok Build of the connection as it is now. */
-    async function lastFailure(owner: string, state: UserState, record: ConnectionRecord | undefined, setup: GrokSetup | undefined) {
+    /** What the last request met, unless it is over by now. `tool`: the one of the connection as it is now, and what it says about itself. */
+    async function lastFailure(owner: string, state: UserState, record: ConnectionRecord | undefined, tool: { setup: CliSetup; answer?: ToolState } | undefined) {
 
         // The user may have started their own server or be online again, and the list of models is free.
-        if (record && state.failure?.problem.code === 'unreachable' && Date.now() - (state.looked ?? 0) > lookAgainMs) {
+        // The other tools answer without a connection, so asking them would prove nothing.
+        if (record && !isOwnTool(record.provider) && state.failure?.problem.code === 'unreachable' && Date.now() - (state.looked ?? 0) > lookAgainMs) {
 
             state.looked = Date.now();
             await examine(owner, { provider: record.provider, model: record.model }, record, limit(lookMs)).catch(() => {});
@@ -541,7 +601,10 @@ export function createConnections({ store, server, locked = false, limits, ...op
 
         if (!failure) return undefined;
 
-        const isOver = (PASSING.has(failure.problem.code) && Date.now() - failure.at > passingMs) || (failure.trace && setup && (await failure.trace) !== (await traceGrok(setup)));
+        const isOver =
+            (PASSING.has(failure.problem.code) && Date.now() - failure.at > passingMs) ||
+            // A tool that has not answered says nothing about it.
+            (failure.trace !== undefined && tool && !tool.answer?.pending && failure.trace !== (await traceTool(tool.setup, tool.answer)));
 
         if (isOver && state.failure === failure) state.failure = undefined;
 
@@ -559,31 +622,46 @@ export function createConnections({ store, server, locked = false, limits, ...op
 
         const closed = locked ? { available: false, problem: problem('not_allowed', LOCKED) } : undefined;
 
-        const found = closed ? { problem: closed.problem } : await grok.find(owner);
+        const [found, own] = await Promise.all([closed ? { problem: closed.problem } : grok.find(owner), closed ? new Map<OwnToolId, ToolState>() : lookAtTools(owner, state)]);
 
         const forGrok = closed ?? (await grokOption(found));
+
+        function howIs(id: ProviderId): Pick<ProviderOption, 'available' | 'problem' | 'pending'> {
+
+            if (closed) return closed;
+
+            if (id === 'grok-build') return forGrok;
+
+            const tool = isOwnTool(id) ? own.get(id) : undefined;
+
+            return { available: !tool?.problem?.code.startsWith('cli_'), problem: tool?.problem, pending: tool?.pending };
+        }
 
         const common = {
             place,
             fallback: server?.id,
             signIn: state.signIn && { provider: 'grok-build' as const, url: state.signIn.url },
-            options: offered.map((option) => ({ ...option, ...(option.id === 'grok-build' ? forGrok : (closed ?? { available: true })) })),
+            options: offeredTo(owner).map((option) => ({ ...option, ...howIs(option.id) })),
         };
 
-        if (!record && !server) return { ...common, chosen: false, ready: false, problem: state.signInProblem ?? NOT_CONNECTED };
+        const lost = record ? undefined : await lostTool(owner);
 
-        // True right now, unlike a failure, which is what the last request met.
-        const now = record ? (record.provider === 'grok-build' ? forGrok.problem : undefined) : await serverProblem();
+        if (!record && !server) return { ...common, chosen: false, ready: false, problem: state.signInProblem ?? lost ?? NOT_CONNECTED };
 
-        const setup = !record ? server?.setup : record.provider === 'grok-build' && !('problem' in found) ? found : undefined;
+        const inUse = record && isOwnTool(record.provider) ? own.get(record.provider) : undefined;
 
-        const last = await lastFailure(owner, state, record, setup);
+        // True right now, unlike a failure, which is what the last request met. A tool that takes its time is no problem yet.
+        const now = record ? (inUse?.pending ? undefined : howIs(record.provider).problem) : await serverProblem();
+
+        const setup = !record ? server?.setup : record.provider === 'grok-build' && !('problem' in found) ? found : inUse?.setup;
+
+        const last = await lastFailure(owner, state, record, setup && { setup, answer: inUse });
 
         const how = {
             chosen: true,
             // After a refusal only a new key helps. The key of the server is not the user's to change.
             ready: !now && !(record && last?.code === 'key_refused'),
-            problem: state.signInProblem ?? now ?? last,
+            problem: state.signInProblem ?? now ?? last ?? lost,
         };
 
         if (!record) return { ...common, ...how, provider: server?.id, source: 'server', model: ModelIdZod.safeParse(server?.model).data };

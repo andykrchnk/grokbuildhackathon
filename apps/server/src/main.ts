@@ -8,6 +8,7 @@ import { createServerStore } from './connection-store.ts';
 import { connectDatabase } from './db.ts';
 import { createServerGrok } from './grok-host.ts';
 import { exitWith, startServer } from './http.ts';
+import { openOperatorTools } from './operator-tools.ts';
 
 // The production entry point. For development without the shared database see local.ts.
 
@@ -29,11 +30,13 @@ const database = await connectDatabase({ uri: config.MONGODB_URI, dbName: config
 
 const root = resolve(config.EXPERIMENTS_ROOT);
 
+const production = process.env.NODE_ENV === 'production';
+
 const grok = createServerGrok({
     executable: process.env.GROK_BIN?.trim() || undefined,
     homes: resolve(process.env.GROK_HOMES?.trim() || join(dirname(root), 'grok-homes')),
     firstUid: config.GROK_UID_BASE,
-    production: process.env.NODE_ENV === 'production',
+    production,
 });
 
 const server = await readHostedProvider(process.env, grok).catch((error: unknown) => exitWith((error instanceof Error ? error.message : 'Invalid AGENT_PROVIDER') + '.'));
@@ -57,5 +60,6 @@ await startServer({
         store: createServerStore(database.db, process.env.SESSION_SECRET?.trim() || undefined),
         server,
         grok,
+        tools: await openOperatorTools(process.env, { firstUid: config.GROK_UID_BASE, production }),
     },
 });

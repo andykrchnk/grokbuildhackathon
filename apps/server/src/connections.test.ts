@@ -351,25 +351,42 @@ describe('an own server of models', () => {
         expect(calls.at(-1)?.key).toBe('key-for-ollama');
     });
 
-    test('may have no list, and refuses an address with a password', async () => {
+    test('may have no list and then works with a model the user names', async () => {
 
-        const { check, save, calls } = setup({}, { 'nolist.test': ({ path }) => (path.endsWith('/models') ? new Response('Not found', { status: 404 }) : undefined) });
+        const confirm = { index: 0, id: 'call', type: 'function', function: { name: 'confirm', arguments: '{"ok":true}' } };
+
+        const answer = [{ choices: [{ index: 0, delta: { tool_calls: [confirm] } }] }, { choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] }, '[DONE]']
+            .map((event) => 'data: ' + (typeof event === 'string' ? event : JSON.stringify(event)) + '\n\n')
+            .join('');
+
+        const { check, save, status, calls } = setup(
+            {},
+            {
+                'nolist.test': ({ path }) =>
+                    path === '/v1/chat/completions' ? new Response(answer, { headers: { 'content-type': 'text/event-stream' } }) : new Response('Not found', { status: 404 }),
+            },
+        );
 
         const nolist: ConnectionInput = { provider: 'custom', baseUrl: 'http://nolist.test/v1' };
 
-        const listed = await check(undefined, nolist);
+        expect(await check(undefined, nolist)).toMatchObject({ ok: true, models: [] });
+        expect(await save(undefined, nolist)).toMatchObject({ ok: false, problem: { code: 'model_unavailable' } });
 
-        // The address may also be wrong, which the page has to say.
-        if (listed.ok) expect(listed.models).toEqual([]);
-        else expect(listed.problem.code).toBe('unreachable');
+        expect(await save(undefined, { ...nolist, model: 'qwen3:8b' })).toMatchObject({ ok: true, model: 'qwen3:8b' });
+        expect(calls.at(-1)).toMatchObject({ path: '/v1/chat/completions', body: { model: 'qwen3:8b' } });
+        expect(await status()).toMatchObject({ provider: 'custom', model: 'qwen3:8b', ready: true });
 
-        expect((await save(undefined, nolist)).ok).toBe(false);
+        // Nothing answers at the wrong address, so the test request is what tells.
+        expect(await save(undefined, { ...nolist, baseUrl: 'http://nolist.test/api', model: 'qwen3:8b' })).toMatchObject({ ok: false, problem: { code: 'unreachable' } });
+    });
 
-        const before = calls.length;
+    test('is not called when its address has a password', async () => {
+
+        const { check, calls } = setup();
 
         for (const baseUrl of ['http://user:password@localhost:11434/v1', 'http://localhost:11434/v1?key=1'])
             expect(await check(undefined, { provider: 'custom', baseUrl })).toMatchObject({ ok: false });
-        expect(calls).toHaveLength(before);
+        expect(calls).toEqual([]);
     });
 });
 
@@ -534,7 +551,12 @@ describe('failures', () => {
         refuse = Response.json({ error: { message: 'None left', code: 'credit_balance_exhausted', type: 'insufficient_quota' } }, { status: 429 });
         await expect(runOf(agent)).rejects.toMatchObject({ code: 'no_credit' });
         await check(undefined, { provider: 'openai' });
-        expect((await status()).problem).toMatchObject({ code: 'no_credit', detail: expect.stringContaining('Your next request shows whether it worked.') });
+
+        const { problem } = await status();
+
+        // Apart from the detail, which is what the run ended with.
+        expect(problem).toMatchObject({ code: 'no_credit', hint: 'Your next request shows whether it worked.' });
+        expect(problem!.detail).not.toContain('next request');
     });
 
     test('that pass by themselves are not shown for ever', async () => {

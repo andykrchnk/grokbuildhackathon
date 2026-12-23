@@ -1,4 +1,4 @@
-import { chmod, mkdir, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 // Test-only. Stands in for the APIs of the AI providers and for the Grok Build CLI, so no
@@ -121,4 +121,69 @@ export async function signInFakeGrok(home: string) {
 
     await mkdir(join(home, '.grok'), { recursive: true });
     await writeFile(join(home, '.grok/auth.json'), JSON.stringify({ 'cursor::session': { key: 'fixture-session' } }), { mode: 0o600 });
+}
+
+/** What the tools answer about their account, which belongs in no answer, store or log of TendonAI. */
+export const ACCOUNT = { email: 'operator@private.invalid', organisation: 'Private Workshop', plan: 'max-plan-20x' };
+
+const FAKE_TOOLS = {
+    claude: {
+        version: '2.1.337 (Claude Code)',
+        signIn: `if [ -f "$HOME/claude-signed-out" ]; then echo '{"loggedIn": false}'; exit 1; fi
+        echo '{"loggedIn": true, "email": "${ACCOUNT.email}", "orgName": "${ACCOUNT.organisation}", "subscriptionType": "${ACCOUNT.plan}"}'`,
+    },
+    codex: {
+        version: 'codex-cli 0.151.0',
+        signIn: `if [ -f "$HOME/codex-signed-out" ]; then echo 'Not logged in' >&2; exit 1; fi
+        echo 'Logged in using ChatGPT as ${ACCOUNT.email}' >&2`,
+    },
+    agy: {
+        version: '1.5.30',
+        signIn: `if [ -f "$HOME/agy-signed-out" ]; then echo 'Not signed in'; exit 1; fi
+        echo 'Signed in as ${ACCOUNT.email}, ${ACCOUNT.plan}'`,
+    },
+};
+
+type FakeTool = keyof typeof FAKE_TOOLS;
+
+/**
+ * Programs that answer like Claude Code, Codex and Antigravity, installed in a home and signed in there. A file
+ * named `<command>-signed-out` in the home changes that, and one named `slow` holds back the answer about it for
+ * so many seconds. Each start leaves its arguments in `calls` and its environment in `environment`. A run does what the file `run` there says, and otherwise answers with one sentence.
+ */
+export async function writeFakeTool(home: string, command: FakeTool, version = FAKE_TOOLS[command].version) {
+
+    const executable = join(home, '.local/bin', command);
+
+    await mkdir(join(home, '.local/bin'), { recursive: true });
+    // A new file each time, as an update of a tool leaves one.
+    await rm(executable, { force: true });
+    await writeFile(
+        executable,
+        `#!/bin/sh
+echo "${command} $*" >> "$HOME/calls"
+env >> "$HOME/environment"
+case "$1 $2" in
+    "--version "*) echo '${version}' ;;
+    "auth status" | "login status" | "login --status")
+        if [ -f "$HOME/slow" ]; then sleep "$(cat "$HOME/slow")"; fi
+        ${FAKE_TOOLS[command].signIn} ;;
+    *)
+        cat > /dev/null
+        if [ -f "$HOME/run" ]; then . "$HOME/run"; exit; fi
+        echo '{"type":"system","subtype":"init","tools":["Read","Write","Edit","Glob","Grep"]}'
+        echo '{"type":"assistant","message":{"model":"claude-opus-5-6","content":[{"type":"text","text":"From the tool of the operator"}]}}'
+        echo '{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","result":"From the tool of the operator"}' ;;
+esac
+`,
+        { mode: 0o755 },
+    );
+    await chmod(executable, 0o755);
+
+    return executable;
+}
+
+export async function writeFakeTools(home: string) {
+
+    for (const command of ['claude', 'codex', 'agy'] as const) await writeFakeTool(home, command);
 }

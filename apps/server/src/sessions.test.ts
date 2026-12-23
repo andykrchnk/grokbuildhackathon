@@ -1076,6 +1076,15 @@ test('independent planning freezes dimensions, feeds a failed replay to the desi
                 if (input.role === 'reviewer') {
 
                     expect(input.instructions).toContain('"target":100');
+
+                    // An answer nobody can read is asked for again and costs the designer nothing.
+                    if (roles.filter((role) => role === 'reviewer').length === 1) {
+
+                        yield { ...base, type: 'agent.message', message: 'Everything looks covered to me.' };
+
+                        return;
+                    }
+
                     yield {
                         ...base,
                         type: 'agent.message',
@@ -1202,7 +1211,7 @@ test('independent planning freezes dimensions, feeds a failed replay to the desi
         await $$designs.reserveExperiment({ db, designId, experimentId });
         await caller.agent.sendMessage({ designId, clientMessageId: crypto.randomUUID(), message: 'An axle at least 100 mm wide and at most 30 mm high' });
         expect((await done.promise).type).toBe('agent.completed');
-        expect(roles).toEqual(['planner', 'design', 'reviewer', 'design', 'reviewer', 'design', 'reviewer', 'observer']);
+        expect(roles).toEqual(['planner', 'design', 'reviewer', 'reviewer', 'design', 'reviewer', 'design', 'reviewer', 'observer']);
         expect(streams.size).toBe(3);
 
         for (const times of streams.values()) {

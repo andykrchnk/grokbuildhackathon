@@ -1,6 +1,8 @@
 import type { OpenAiOptions } from '@repo/agent';
 import { ModelIdZod, type AgentModel, type ProviderId, type ProviderOption } from '@repo/types';
 
+import { isOwnTool, type OwnToolId } from './cli-tools.ts';
+
 // The ways to connect the design agent, in the order they are offered, and what the server
 // knows about each: where its API is, and which of its models fit this work.
 
@@ -15,6 +17,10 @@ const OPTIONS: readonly Option[] = [
         recommended: true,
         canSignIn: true,
     },
+    { id: 'claude-code', name: 'Claude Code', detail: 'Works with your own Claude Code sign-in on this computer.', needs: 'sign-in', canSignIn: false },
+    // Nobody has tried these two with a live account here.
+    { id: 'codex', name: 'Codex', detail: 'Experimental. Works with your own Codex sign-in on this computer.', needs: 'sign-in', canSignIn: false },
+    { id: 'antigravity', name: 'Antigravity', detail: 'Experimental. Works with your own Antigravity sign-in on this computer.', needs: 'sign-in', canSignIn: false },
     {
         id: 'xai',
         name: 'Grok API',
@@ -110,10 +116,15 @@ export function isApi(id: ProviderId): id is ApiId {
     return Object.hasOwn(APIS, id);
 }
 
-/** The options a place offers. Addresses users type and the script are for people on their own computer only. */
-export function optionsFor({ place, demo }: { place: 'computer' | 'server'; demo: boolean }): readonly Option[] {
+/** The options a user gets. Addresses users type and the script are for people on their own computer only. `tools`: the ones of that person that this user may use. */
+export function optionsFor({ place, demo, tools }: { place: 'computer' | 'server'; demo: boolean; tools: readonly OwnToolId[] }): readonly Option[] {
 
-    return OPTIONS.filter(({ id }) => (id === 'custom' ? place === 'computer' : id === 'demo' ? place === 'computer' && demo : true));
+    return OPTIONS.filter(({ id }) => {
+
+        if (isOwnTool(id)) return tools.includes(id);
+
+        return id === 'custom' ? place === 'computer' : id === 'demo' ? place === 'computer' && demo : true;
+    }).map((option) => (place === 'server' ? { ...option, detail: option.detail.replace('on this computer', 'on this server') } : option));
 }
 
 export function optionOf(id: ProviderId): Pick<Option, 'id' | 'name' | 'keyUrl'> {

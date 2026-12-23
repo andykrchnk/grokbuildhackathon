@@ -10,6 +10,7 @@ import { exitWith, startServer, type StartOptions } from './http.ts';
 import { openConnectionFile } from './local-connections.ts';
 import { openLocalDb } from './local-db.ts';
 import { createLocalSignIn, openLocalAccount, readAgentEnv, readCliEnv } from './local-mode.ts';
+import { createOwnTools } from './own-tools.ts';
 import { isLoopbackAddress } from './request.ts';
 
 // The entry point on the user's own computer, in two modes. `pnpm dev:local` is for
@@ -90,5 +91,6 @@ await startServer({
         server: settingsProvider(),
         demo: () => createDemoProvider(),
         grok: createComputerGrok({ env: readCliEnv(process.env, settings), home: homedir() }),
+        tools: createOwnTools({ env: process.env, home: homedir() }),
     },
 });
