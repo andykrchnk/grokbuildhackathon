@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Link } from '@tanstack/react-router';
 import { KeyRound } from 'lucide-react';
 
-import type { SignInProvider } from '@repo/types';
+import { DEMO_LIMITS, type SignInProvider } from '@repo/types';
 import { BrandMark } from '@/shared/components/brand-mark';
 import { env } from '@/shared/config/env';
 import { sharePicture } from '@/shared/config/share';
@@ -14,7 +14,7 @@ import { FieldError } from '@/shared/ui/field';
 
 import { passkeysSupported, usePasskeySignIn } from '../api/passkeys';
 import { useLocalSignIn, useLocalSignInOffer, useServiceSignIn, useSignIn, type SignInWays } from '../api/session';
-import { endArrival, useArrival } from '../model/arrival';
+import { endArrival, useArrival, type Deleted } from '../model/arrival';
 import { backTo, describeFailure } from '../model/callback';
 
 import { PasswordForm } from './PasswordForm';
@@ -22,6 +22,11 @@ import { ServiceButton, tall } from './ServiceButton';
 
 // Stands in for the picture on narrow screens, so nobody downloads what they do not see.
 const EMPTY = 'data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==';
+
+const outcomes: Record<Deleted, string> = {
+    deleted: 'Your account and everything in it was deleted.',
+    closed: 'Your account is closed. The server deletes the rest by itself.',
+};
 
 /** The picture that link previews show, cut to its machine: the words in it start left of what any window shape leaves visible. */
 function Machine() {
@@ -41,7 +46,7 @@ function Machine() {
 }
 
 interface SignInScreenProps extends SignInWays {
-    /** They were signed in on this page until now. */
+    /** Somebody was signed in here and did not sign out. */
     ended: boolean;
 }
 
@@ -112,7 +117,7 @@ export function SignInScreen({ providers, passwords, ended }: SignInScreenProps)
     const passkeyButton = passwords && passkeysSupported() && (
         <Button
             type="button"
-            variant="secondary"
+            variant={form ? 'secondary' : 'tertiary'}
             leadingIcon={KeyRound}
             className={form ? undefined : tall}
             loading={passkey.isPending}
@@ -131,11 +136,13 @@ export function SignInScreen({ providers, passwords, ended }: SignInScreenProps)
                     <header className="flex flex-col gap-3">
                         <BrandMark size={24} className="text-foreground" label={env.VITE_APP_NAME} />
                         <h1 className={typeClass('display')}>Sign in to {env.VITE_APP_NAME}</h1>
-                        <p className={cn('text-pretty text-muted-foreground', typeClass('subtitle'))}>Describe a machine. AI agents model it, simulate it and refine it in 3D.</p>
+                        <p className={cn('text-pretty text-muted-foreground', typeClass('subtitle'))}>
+                            Give your AI agents a 3D workshop with real physics. They build, test and fix your machine until it does what you asked.
+                        </p>
                     </header>
                     {(deleted || ended) && (
-                        <Banner status={deleted ? 'success' : 'info'} size="compact">
-                            <BannerTitle>{deleted ? 'Your account and everything in it was deleted.' : 'Your session ended. Sign in again.'}</BannerTitle>
+                        <Banner status={deleted === 'deleted' ? 'success' : 'info'} size="compact">
+                            <BannerTitle>{deleted ? outcomes[deleted] : 'Your session ended. Sign in again.'}</BannerTitle>
                         </Banner>
                     )}
                     <div className="flex flex-col gap-3">
@@ -189,6 +196,11 @@ export function SignInScreen({ providers, passwords, ended }: SignInScreenProps)
                     </div>
                     <footer className={cn('flex flex-col items-start gap-2 text-muted-foreground', typeClass('caption'))}>
                         <p>{providers.length ? 'New here? Your account is created when you first sign in.' : 'Access is limited to invited accounts.'}</p>
+                        {providers.length > 0 && (
+                            <p className="text-pretty">
+                                {env.VITE_APP_NAME} is a demo, not a finished product. You get one project of up to {DEMO_LIMITS.megabytes}&nbsp;MB.
+                            </p>
+                        )}
                         <Link to="/privacy" className="py-1 underline underline-offset-4 transition-colors duration-80 hover:text-foreground">
                             Privacy
                         </Link>

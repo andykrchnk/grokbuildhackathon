@@ -1,13 +1,10 @@
-import { z } from 'zod';
-
 import { apiFetch } from '@/shared/api/http';
+import { sentenceOf } from '@/shared/api/refusal';
 
 export type ExportFormat = 'stl' | 'step';
 
 // STEP rebuilds the design in the CAD sandbox, which allows itself 35 seconds.
 const TIMEOUT_MS = 60000;
-
-const ErrorZod = z.object({ error: z.string().min(1).max(300) });
 
 class ExportError extends Error {}
 
@@ -17,9 +14,9 @@ async function failure(response: Response) {
 
     if (response.status === 404) return 'Build the design before exporting.';
 
-    const body = ErrorZod.safeParse(await response.json().catch(() => null));
+    const told = response.status === 400 || response.status === 429 ? await sentenceOf(response) : undefined;
 
-    return response.status === 400 && body.success ? body.data.error : 'Could not export the model.';
+    return told ?? 'Could not export the model.';
 }
 
 function filename(response: Response, format: ExportFormat) {

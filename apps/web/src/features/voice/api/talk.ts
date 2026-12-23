@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 import { TalkReplyZod, type TalkInput } from '@repo/types';
 import { apiFetch } from '@/shared/api/http';
+import { sentenceOf } from '@/shared/api/refusal';
 
 /** A problem worded for the user. */
 export class VoiceError extends Error {
@@ -29,7 +30,8 @@ export async function talk(input: TalkInput, signal: AbortSignal) {
         throw new VoiceError('Could not reach the team. Check your connection and try again.');
     });
 
-    if (!response.ok) throw new VoiceError(messages[response.status] ?? 'The team could not answer. Try again.');
+    if (!response.ok)
+        throw new VoiceError((response.status === 429 ? await sentenceOf(response) : undefined) ?? messages[response.status] ?? 'The team could not answer. Try again.');
 
     return z.object({ result: z.object({ data: TalkReplyZod }) }).parse(await response.json()).result.data;
 }

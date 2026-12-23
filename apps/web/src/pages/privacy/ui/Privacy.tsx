@@ -1,6 +1,7 @@
 import { Link } from '@tanstack/react-router';
 import { ArrowLeft } from 'lucide-react';
 
+import { DEMO_LIMITS } from '@repo/types';
 import { env } from '@/shared/config/env';
 import { typeClass } from '@/shared/lib/size-context';
 import { cn } from '@/shared/lib/utils';
@@ -37,11 +38,21 @@ export function Privacy() {
                 <div className={cn('flex flex-col gap-8 text-pretty text-muted-foreground [&_h2]:text-foreground', typeClass('body'))}>
                     <Section title={`What ${app} keeps`}>
                         <p>
+                            {app} is a demo, not a finished product. An account from Google or GitHub holds one project of up to {DEMO_LIMITS.megabytes}&nbsp;MB.
+                        </p>
+                        <p>
                             When you sign in with Google or GitHub, {app} keeps an ID that tells your account apart from others, and when you first and last signed in. It does not
                             ask for your email address and never sees your password.
                         </p>
-                        <p>It also keeps your projects, conversations and models, and the AI connection you choose. API keys are stored encrypted.</p>
-                        <p>To stop attacks, the server remembers the internet address of sign-ins for up to an hour.</p>
+                        <p>
+                            It also keeps your projects, conversations and models, and the AI connection you choose. API keys are stored encrypted. If you use Grok Build, its
+                            sign-in is kept in a private folder on the server, which is not encrypted. It is deleted when you remove the connection or delete your account, but not
+                            when you only switch to another AI. Grok Build also keeps a copy of each conversation there, which is deleted as soon as it has finished its work.
+                        </p>
+                        <p>
+                            To stop attacks, the server remembers the internet address of sign-ins for up to an hour. Railway, which runs the server, also logs the internet
+                            address, the browser and the page of each request, and keeps these logs for days or weeks.
+                        </p>
                     </Section>
                     <Section title="Your name">
                         <p>Your name is kept only in the sign-in cookie of your browser, so the page can show who is signed in.</p>
@@ -54,15 +65,21 @@ export function Privacy() {
                     </Section>
                     <Section title="Who else gets your data">
                         <p>The AI provider you choose gets your messages and designs, under its own terms. The server and the database run at Railway.</p>
-                        <p>If you dictate, your browser turns speech into text, and some browsers send the audio to their maker for that.</p>
+                        <p>
+                            If you dictate or talk with the agents, your browser turns speech into text and reads the answers aloud. Some browsers send the audio and the text to
+                            their maker for that.
+                        </p>
                     </Section>
                     <Section title="Deleting your data">
-                        <p>A project you delete disappears from your list at once. It is erased for good some days later, or together with your account.</p>
+                        <p>
+                            A project you delete disappears from your list at once. It is erased for good about a day later, and sooner when you start a new project or delete your
+                            account.
+                        </p>
                         <p>
                             To delete everything, open the account menu and choose Delete account. Your account, projects, conversations, models and AI connection are then erased
                             for good. Backups of the database can hold a copy for some time after that.
                         </p>
-                        <p>Projects of a team account belong to the team, so they stay when a person leaves.</p>
+                        <p>Projects of a team account belong to the team. They stay when a person leaves, and the person who runs the server can bring back a deleted one.</p>
                     </Section>
                     <Section title="Contact">
                         <p>

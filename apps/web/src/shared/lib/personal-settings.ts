@@ -16,12 +16,37 @@ export function openedKey(username: string | undefined) {
     return 'axial.connection.chosen' + (username ? '.' + username : '');
 }
 
+/** Whose settings these are: the username of the account that was signed in last. Other tabs are told when it changes. */
+export const ownerKey = 'axial.account';
+
+export function readOwner() {
+
+    try {
+
+        return localStorage.getItem(ownerKey) ?? undefined;
+    } catch {
+
+        return undefined;
+    }
+}
+
+export function noteOwner(username: string) {
+
+    try {
+
+        localStorage.setItem(ownerKey, username);
+    } catch {
+
+        // Without storage no settings are kept either.
+    }
+}
+
 /** `deleted`: an account that is gone for good, so nothing about it stays. */
 export function forgetPersonalSettings({ deleted }: { deleted?: string } = {}) {
 
     try {
 
-        for (const key of Object.values(personalSettings)) localStorage.removeItem(key);
+        for (const key of [...Object.values(personalSettings), ownerKey]) localStorage.removeItem(key);
 
         if (deleted) localStorage.removeItem(openedKey(deleted));
     } catch {

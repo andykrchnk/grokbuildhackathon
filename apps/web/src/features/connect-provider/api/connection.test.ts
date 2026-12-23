@@ -54,6 +54,18 @@ test('a refusal meant for people keeps its words', async (t) => {
     await assert.rejects(startSignIn('grok-build'), /Grok Build is not installed/);
 });
 
+test('somebody who has to wait for others is not told that they tried too often', async (t) => {
+
+    const words = 'Several people are signing in to Grok Build right now. Try again in a few minutes.';
+
+    answer(t, () => trpcError('TOO_MANY_REQUESTS', words, 429));
+    await assert.rejects(startSignIn('grok-build'), { message: words });
+
+    t.mock.restoreAll();
+    answer(t, () => trpcError('TOO_MANY_REQUESTS', '', 429));
+    await assert.rejects(startSignIn('grok-build'), { message: 'Too many attempts. Wait a minute, then try again.' });
+});
+
 test('a sign-in link must be https', async (t) => {
 
     answer(t, () => Response.json({ result: { data: { url: 'javascript:alert(1)' } } }));

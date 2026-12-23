@@ -3,7 +3,7 @@ import { test } from 'node:test';
 
 test('what happened on the way is told once and not again after a reload or in a copied link', async (t) => {
 
-    const kept = new Map([['axial.account.deleted', '1']]);
+    const kept = new Map([['axial.account.deleted', 'deleted']]);
 
     const replaceState = t.mock.fn();
 
@@ -33,7 +33,7 @@ test('what happened on the way is told once and not again after a reload or in a
     // The page looks at its address when this module loads.
     const { endArrival, noteDeleted, useArrival } = await import('./arrival.ts');
 
-    assert.deepEqual(useArrival.getState(), { failure: { error: 'canceled', provider: 'github' }, deleting: false, confirmed: false, deleted: true });
+    assert.deepEqual(useArrival.getState(), { failure: { error: 'canceled', provider: 'github' }, deleting: false, confirmed: false, deleted: 'deleted' });
     assert.deepEqual(
         replaceState.mock.calls.map((call) => call.arguments),
         [[state, '', '/?design=crane']],
@@ -41,8 +41,8 @@ test('what happened on the way is told once and not again after a reload or in a
     assert.equal(kept.size, 0);
 
     endArrival();
-    assert.deepEqual(useArrival.getState(), { failure: undefined, deleting: false, confirmed: false, deleted: false });
+    assert.deepEqual(useArrival.getState(), { failure: undefined, deleting: false, confirmed: false, deleted: undefined });
 
-    noteDeleted();
-    assert.equal(kept.size, 1);
+    noteDeleted('closed');
+    assert.deepEqual([...kept.values()], ['closed']);
 });

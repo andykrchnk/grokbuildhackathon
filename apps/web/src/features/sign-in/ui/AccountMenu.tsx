@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useNavigate } from '@tanstack/react-router';
 import { CircleUser, KeyRound, LogOut, ShieldCheck, Trash2 } from 'lucide-react';
 
-import type { Account } from '@repo/types';
+import { DEMO_LIMITS, type Account } from '@repo/types';
 import { typeClass } from '@/shared/lib/size-context';
 import { cn } from '@/shared/lib/utils';
 import { Button } from '@/shared/ui/button';
@@ -68,6 +68,7 @@ function Menu({ account }: { account: Account }) {
                             <DropdownLabel className="flex flex-col">
                                 <span className={cn('truncate text-foreground', typeClass('body'))}>{name}</span>
                                 <span>{provider ? 'Signed in with ' + serviceNames[provider] : 'Team account'}</span>
+                                {role === 'member' && <span>Demo account: one project, up&nbsp;to&nbsp;{DEMO_LIMITS.megabytes}&nbsp;MB</span>}
                             </DropdownLabel>
                             <DropdownSeparator />
                             {passkeys && <MenuItem index={0} icon={KeyRound} label="Passkeys…" onSelect={() => show('passkeys')} />}
@@ -88,7 +89,7 @@ function Menu({ account }: { account: Account }) {
                 </span>
             </Tooltip>
             {passkeys && <PasskeysDialog username={account.username} open={dialog === 'passkeys'} onOpenChange={(next) => !next && show()} />}
-            {removable && provider && <DeleteAccountDialog username={account.username} provider={provider} open={dialog === 'delete'} onClose={() => show()} />}
+            {removable && provider && <DeleteAccountDialog username={account.username} name={name} provider={provider} open={dialog === 'delete'} onClose={() => show()} />}
         </>
     );
 }

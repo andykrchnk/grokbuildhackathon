@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { StressReportZod, type StressReport, type StressRun, StressRunZod, type StressSetup, StressSetupZod, type StressTest } from '@repo/types';
 
 import { apiFetch } from '../../../shared/api/http.ts';
+import { sentenceOf } from '../../../shared/api/refusal.ts';
 
 /** Longer than the server allows itself for one test. */
 const PATIENCE = 130_000;
@@ -12,15 +13,11 @@ export class StressInputError extends Error {}
 
 async function readError(response: Response) {
 
+    if (response.status === 429) return new Error((await sentenceOf(response)) ?? 'Other stress tests are still running. Try again in a moment.');
+
     if (response.status !== 400) return new Error('Could not reach the stress test. Try again.');
 
-    const { error } = z
-        .object({ error: z.object({ message: z.string() }) })
-        .catch({ error: { message: '' } })
-        .parse(await response.json().catch(() => undefined));
-
-    // A rejected shape comes as a list of schema issues, which says nothing to a person.
-    return new StressInputError(error.message && !error.message.startsWith('[') ? error.message : 'Some values of this test cannot be used. Check the loads and holds.');
+    return new StressInputError((await sentenceOf(response)) ?? 'Some values of this test cannot be used. Check the loads and holds.');
 }
 
 const within = (time: number, signal?: AbortSignal) => (signal ? AbortSignal.any([signal, AbortSignal.timeout(time)]) : AbortSignal.timeout(time));

@@ -68,6 +68,8 @@ export function describeFailure({ error, provider }: FailedSignIn, app: string) 
             return 'Too many attempts. Try again in 15 minutes.';
         case 'other':
             return 'That is a different account. Choose the one you want to delete.';
+        case 'deleting':
+            return 'Your old account is still being deleted. Try again later.';
         case 'unknown':
             return 'The sign-in did not work. Try again.';
     }

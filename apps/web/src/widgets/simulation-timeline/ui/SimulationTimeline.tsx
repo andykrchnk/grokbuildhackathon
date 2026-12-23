@@ -5,7 +5,7 @@ import { Check, ChevronDown, Pause, Play, RotateCcw, X } from 'lucide-react';
 import { useConversation, type Review } from '@/features/send-prompt';
 import type { Iteration, Objective } from '@repo/types';
 import { savedId, useAssembly } from '@/entities/assembly';
-import { useSimulation, playback, history, replay, revisionPreview, simulate, StalePreviewError, speeds } from '@/entities/simulation';
+import { useSimulation, playback, history, replay, revisionPreview, simulate, SimulationBusyError, StalePreviewError, speeds } from '@/entities/simulation';
 import { Tool } from '@/shared/components/tool';
 import { Elevated } from '@/shared/lib/elevated';
 import { typeClass } from '@/shared/lib/size-context';
@@ -152,7 +152,7 @@ export function SimulationTimeline({ experimentId, stacked = false, className }:
                             </span>
                         ) : query.isError ? (
                             <span className="flex shrink-0 items-center gap-1.5">
-                                <span className="text-muted-foreground">Simulation unavailable</span>
+                                <span className="text-muted-foreground">{query.error instanceof SimulationBusyError ? 'Simulation busy' : 'Simulation unavailable'}</span>
                                 <Button size="compact" variant="secondary" className={item} onClick={() => void query.refetch()}>
                                     Retry
                                 </Button>

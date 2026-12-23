@@ -19,6 +19,11 @@ interface StepProps {
     onClose: () => void;
 }
 
+interface FormProps extends Pick<Account, 'username'> {
+    remove: ReturnType<typeof useDeleteAccount>;
+    onClose: () => void;
+}
+
 /** The way through the service, which shows that the person at the keyboard owns the account. */
 function SignInAgain({ provider, onClose }: StepProps) {
 
@@ -42,13 +47,15 @@ function SignInAgain({ provider, onClose }: StepProps) {
     );
 }
 
-function DeleteForm({ remove, username, onClose }: { remove: ReturnType<typeof useDeleteAccount>; onClose: () => void } & Pick<Account, 'username'>) {
+function DeleteForm({ remove, username, onClose }: FormProps) {
 
     const [word, setWord] = useState('');
 
     const { confirmed } = useArrival();
 
-    const ready = DeleteAccountInputZod.safeParse({ word }).success;
+    const input = { username, word };
+
+    const ready = DeleteAccountInputZod.safeParse(input).success && !remove.isUnsure;
 
     // The page leaves right after, and nothing may be pressed until then.
     const working = remove.isPending || remove.isSuccess;
@@ -57,15 +64,17 @@ function DeleteForm({ remove, username, onClose }: { remove: ReturnType<typeof u
 
         event.preventDefault();
 
-        if (ready && !working) remove.mutate({ username, word });
+        if (ready && !working) remove.mutate(input);
     }
 
     return (
         <form onSubmit={submit} noValidate>
             {remove.isError && (
-                <Banner status="error" size="compact" role="alert" className="mb-4">
-                    <BannerTitle>Account not deleted</BannerTitle>
-                    <BannerDescription>{remove.error.message}</BannerDescription>
+                <Banner status={remove.isUnsure ? 'warning' : 'error'} size="compact" role="alert" className="mb-4">
+                    <BannerTitle>{remove.isUnsure ? 'No answer from the server' : 'Account not deleted'}</BannerTitle>
+                    <BannerDescription>
+                        {remove.isUnsure ? 'Your account may be deleted already. This page tells you as soon as the server answers.' : remove.error.message}
+                    </BannerDescription>
                 </Banner>
             )}
             <Field>
@@ -96,7 +105,7 @@ function DeleteForm({ remove, username, onClose }: { remove: ReturnType<typeof u
 }
 
 /** Deletes the account of a member after they typed a word, and after a fresh sign-in when the last one is some time ago. */
-export function DeleteAccountDialog({ username, provider, open, onClose }: StepProps & Pick<Account, 'username'> & { open: boolean }) {
+export function DeleteAccountDialog({ username, name, provider, open, onClose }: StepProps & Pick<Account, 'username' | 'name'> & { open: boolean }) {
 
     const remove = useDeleteAccount();
 
@@ -114,10 +123,11 @@ export function DeleteAccountDialog({ username, provider, open, onClose }: StepP
         <Dialog open={open} onOpenChange={(next) => !next && !remove.isPending && !remove.isSuccess && close()}>
             <DialogContent size="sm">
                 <DialogHeader>
-                    <DialogTitle className="pr-8">Delete your account?</DialogTitle>
+                    {/* Somebody can have one account with Google and another one with GitHub. */}
+                    <DialogTitle className="pr-8 wrap-anywhere">Delete the account “{name}”?</DialogTitle>
                     <DialogDescription>
-                        This deletes your projects, conversations, models and AI connection for good. Nobody can bring them back. Your {serviceNames[provider]} account itself does
-                        not change.
+                        You sign in to it with {serviceNames[provider]}. This deletes its projects, conversations, models and AI connection for good. Nobody can bring them back.
+                        Your {serviceNames[provider]} account itself does not change.
                     </DialogDescription>
                 </DialogHeader>
                 {again ? <SignInAgain provider={provider} onClose={close} /> : <DeleteForm remove={remove} username={username} onClose={close} />}

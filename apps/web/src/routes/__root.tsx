@@ -1,4 +1,4 @@
-import { createRootRouteWithContext, HeadContent, Outlet, Scripts } from '@tanstack/react-router';
+import { ClientOnly, createRootRouteWithContext, HeadContent, Outlet, Scripts } from '@tanstack/react-router';
 
 import { Providers } from '@/app/providers';
 import { NotFound } from '@/pages/not-found';
@@ -30,7 +30,10 @@ function Root() {
             </head>
             <body>
                 <Providers client={queryClient}>
-                    <Outlet />
+                    {/* The built page is one empty shell for every address, so what React finds there has to be empty as well. */}
+                    <ClientOnly>
+                        <Outlet />
+                    </ClientOnly>
                 </Providers>
                 <Scripts />
             </body>

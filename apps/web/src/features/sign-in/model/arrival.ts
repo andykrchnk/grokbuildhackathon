@@ -6,35 +6,37 @@ import { readReturn, type Returned } from './callback.ts';
 interface Arrival extends Returned {
     /** They came back to finish deleting their account and nothing went wrong on the way. */
     confirmed: boolean;
-    /** Their account was just deleted. */
-    deleted: boolean;
+    /** What became of the account they just deleted. `closed`: nobody can use it any more, but not everything is gone yet. */
+    deleted?: Deleted;
 }
 
-const none: Arrival = { deleting: false, confirmed: false, deleted: false };
+export type Deleted = 'deleted' | 'closed';
+
+const none: Arrival = { deleting: false, confirmed: false };
 
 // Goes along to the next page of this tab only. In the address, any link could claim it.
 const DELETED = 'axial.account.deleted';
 
-function takeDeleted() {
+function takeDeleted(): Deleted | undefined {
 
     try {
 
-        const deleted = sessionStorage.getItem(DELETED) !== null;
+        const deleted = sessionStorage.getItem(DELETED);
 
         sessionStorage.removeItem(DELETED);
 
-        return deleted;
+        return deleted === 'deleted' || deleted === 'closed' ? deleted : undefined;
     } catch {
 
-        return false;
+        return undefined;
     }
 }
 
-export function noteDeleted() {
+export function noteDeleted(deleted: Deleted) {
 
     try {
 
-        sessionStorage.setItem(DELETED, '1');
+        sessionStorage.setItem(DELETED, deleted);
     } catch {
 
         // Without storage the sign-in screen opens without the sentence.
@@ -60,5 +62,5 @@ export const useArrival = create<Arrival>(arrive);
 /** Everything was told, or the person went on. */
 export function endArrival() {
 
-    useArrival.setState({ ...none, failure: undefined });
+    useArrival.setState({ ...none, failure: undefined, deleted: undefined });
 }

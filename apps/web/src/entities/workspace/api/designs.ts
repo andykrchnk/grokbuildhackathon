@@ -4,6 +4,7 @@ import { DesignIdInputZod, DesignRecordZod, type DesignCreateInput, type DesignR
 
 // Relative so node:test can load this module without the @/ alias.
 import { apiFetch } from '../../../shared/api/http.ts';
+import { sentenceOf } from '../../../shared/api/refusal.ts';
 
 export type DesignErrorKind = 'invalid' | 'not-found' | 'busy' | 'unavailable';
 
@@ -17,11 +18,16 @@ export class DesignError extends Error {
     }
 }
 
-function fail(status: number): never {
+async function fail(response: Response): Promise<never> {
+
+    const { status } = response;
 
     if (status === 404) throw new DesignError('not-found', 'This project does not exist or was removed.');
 
     if (status === 409) throw new DesignError('busy', 'The agent is working on this project. Wait until it finishes, then try again.');
+
+    // Only the server knows which limit it was and what helps.
+    if (status === 429) throw new DesignError('busy', (await sentenceOf(response)) ?? 'Too many requests. Wait a minute, then try again.');
 
     throw new DesignError('unavailable', 'Could not reach the server. Check your connection and try again.');
 }
@@ -38,7 +44,7 @@ async function request<T>(path: string, schema: z.ZodType<T>, init?: RequestInit
         throw new DesignError('unavailable', 'Could not reach the server. Check your connection and try again.');
     }
 
-    if (!response.ok) fail(response.status);
+    if (!response.ok) await fail(response);
 
     return z.object({ result: z.object({ data: schema }) }).parse(await response.json()).result.data;
 }

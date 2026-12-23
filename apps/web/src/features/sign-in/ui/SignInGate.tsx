@@ -1,8 +1,6 @@
 import { useEffect, type ReactNode } from 'react';
 
-import { onUnauthorized } from '@/shared/api/http';
-
-import { isSomebodyElse, startOver, useSession, useSessionExpiry } from '../api/session';
+import { isSomebodyElse, startOver, useSession, useSessionChecks } from '../api/session';
 
 import { SignInScreen } from './SignInScreen';
 import { Unreachable } from './Unreachable';
@@ -12,16 +10,16 @@ export function SignInGate({ children }: { children: ReactNode }) {
 
     const { data: session, failureCount } = useSession();
 
-    const expire = useSessionExpiry();
+    useSessionChecks();
 
     const other = session !== undefined && isSomebodyElse(session);
 
-    useEffect(() => onUnauthorized(expire), [expire]);
+    const username = session?.state === 'in' ? session.account?.username : undefined;
 
     useEffect(() => {
 
-        if (other) startOver();
-    }, [other]);
+        if (other) startOver(username);
+    }, [other, username]);
 
     // No answer yet. One failed try may be a hiccup, so the page stays empty that long.
     if (!session) return failureCount > 1 ? <Unreachable /> : null;

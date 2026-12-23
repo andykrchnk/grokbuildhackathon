@@ -23,7 +23,7 @@ export const UNREACHABLE = 'The server did not answer. Check that it is running,
 const RefusalZod = z.object({ error: z.object({ message: z.string(), data: z.object({ code: z.string() }) }) });
 
 /** Codes whose message the server writes for people. The others may repeat what was sent, so their text is not shown. */
-const spoken = new Set(['CONFLICT', 'FORBIDDEN', 'PRECONDITION_FAILED']);
+const spoken = new Set(['CONFLICT', 'FORBIDDEN', 'PRECONDITION_FAILED', 'TOO_MANY_REQUESTS']);
 
 function refusal(body: unknown) {
 

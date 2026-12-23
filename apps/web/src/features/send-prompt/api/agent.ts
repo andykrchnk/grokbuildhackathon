@@ -16,6 +16,7 @@ import type { AppRouter } from '@/shared/api/router';
 
 // Relative so node:test can load this module without the @/ alias.
 import { apiFetch } from '../../../shared/api/http.ts';
+import { sentenceOf } from '../../../shared/api/refusal.ts';
 
 export class ChatError extends Error {}
 
@@ -76,7 +77,9 @@ export async function cancel(session: Session) {
 
 // Design-scoped chat: one stored conversation per design.
 
-function failure(status: number): never {
+async function failure(response: Response): Promise<never> {
+
+    const { status } = response;
 
     if (status === 404) throw new ChatError('This design is no longer available.');
 
@@ -84,7 +87,7 @@ function failure(status: number): never {
 
     if (status === 409) throw new ChatError('A request is already running. Please wait and try again.');
 
-    if (status === 429) throw new ChatError('The assistant is busy with other designs. Try again in a few minutes.');
+    if (status === 429) throw new ChatError((await sentenceOf(response)) ?? 'The assistant is busy with other designs. Try again in a few minutes.');
 
     if (status === 408) throw new ChatError('That took too long. Try again.');
 
@@ -103,7 +106,7 @@ async function call<T>(path: string, schema: z.ZodType<T>, init: RequestInit) {
         throw new ChatError('Could not reach the design agent. Check the server and try again.');
     }
 
-    if (!response.ok) failure(response.status);
+    if (!response.ok) await failure(response);
 
     return z.object({ result: z.object({ data: schema }) }).parse(await response.json()).result.data;
 }

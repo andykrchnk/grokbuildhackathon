@@ -8,11 +8,16 @@ type Api = ReturnType<AppRouter['createCaller']>;
 
 export class StalePreviewError extends Error {}
 
+/** Others are simulating, or this person did too often; waiting helps. */
+export class SimulationBusyError extends Error {}
+
 export async function simulate(input: Parameters<Api['experiment']['simulate']>[0], signal: AbortSignal) {
 
     const response = await apiFetch('/trpc/experiment.simulate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input), signal });
 
     if (response.status === 409) throw new StalePreviewError();
+
+    if (response.status === 429) throw new SimulationBusyError();
 
     if (!response.ok) throw new Error('Simulation unavailable');
 

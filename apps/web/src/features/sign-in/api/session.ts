@@ -1,13 +1,13 @@
 import { useEffect } from 'react';
-import { queryOptions, useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
+import { mutationOptions, queryOptions, useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { z } from 'zod';
 
-import { AccountZod, SignInProviderZod, type Account, type OAuthStartInput, type SignInProvider } from '@repo/types';
+import { AccountZod, SignInProviderZod, type Account, type DeleteAccountInput, type OAuthStartInput, type SignInProvider } from '@repo/types';
 
 // Relative so node:test can load this module without the @/ alias.
-import { apiFetch } from '../../../shared/api/http.ts';
-import { forgetPersonalSettings } from '../../../shared/lib/personal-settings.ts';
-import { noteDeleted } from '../model/arrival.ts';
+import { apiFetch, onUnauthorized } from '../../../shared/api/http.ts';
+import { forgetPersonalSettings, noteOwner, ownerKey, readOwner } from '../../../shared/lib/personal-settings.ts';
+import { noteDeleted, type Deleted } from '../model/arrival.ts';
 
 /** What a signed-out person can use here. */
 export interface SignInWays {
@@ -16,10 +16,18 @@ export interface SignInWays {
     passwords: boolean;
 }
 
-/** `last` is who was signed in on this page before, until it is loaded again. */
+interface SignedIn {
+    state: 'in';
+    /** Without one the server runs without a sign-in, as on somebody's own computer. */
+    account?: Account;
+    last?: string;
+    /** The account is being deleted. The server ends its session first, so being refused says nothing yet. */
+    deleting?: boolean;
+}
+
+/** `last` is who was signed in on this page before. On a fresh page it is whoever left their settings in this browser. */
 export type Session =
-    /** Without an account the server runs without a sign-in, as on somebody's own computer. */
-    | { state: 'in'; account?: Account; last?: string }
+    | SignedIn
     | ({ state: 'out'; last?: string } & SignInWays)
     /** Just signed out; a fresh page is on its way. */
     | { state: 'leaving' };
@@ -31,12 +39,12 @@ export async function postAuth<T>(path: string, input: unknown = {}): Promise<T>
 
     const response = await apiFetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input) }).catch(() => {
 
-        throw new AuthError('Could not reach the server. Try again in a moment.');
+        throw new AuthError('Could not reach the server. Try again in a moment.', { unanswered: true });
     });
 
     const body = (await response.json().catch(() => ({}))) as { error?: string; code?: string };
 
-    if (!response.ok) throw new AuthError(body.error ?? 'Something went wrong. Try again.', body.code);
+    if (!response.ok) throw new AuthError(body.error ?? 'Something went wrong. Try again.', { code: body.code, unanswered: body.error === undefined });
 
     return body as T;
 }
@@ -44,12 +52,15 @@ export async function postAuth<T>(path: string, input: unknown = {}): Promise<T>
 export class AuthError extends Error {
     /** What the server needs next, when a retry alone will not help. */
     readonly code?: string;
+    /** Nobody knows whether the server did what it was asked. A proxy in front of it answers without a sentence. */
+    readonly unanswered: boolean;
 
-    constructor(message: string, code?: string) {
+    constructor(message: string, { code, unanswered = false }: { code?: string; unanswered?: boolean } = {}) {
 
         super(message);
         this.name = 'AuthError';
         this.code = code;
+        this.unanswered = unanswered;
     }
 }
 
@@ -62,15 +73,25 @@ function lastOf(client: QueryClient) {
 
     const session = client.getQueryData<Session>(SESSION_KEY);
 
-    if (!session || session.state === 'leaving') return undefined;
+    if (!session) return readOwner();
+
+    if (session.state === 'leaving') return undefined;
 
     return (session.state === 'in' ? session.account?.username : undefined) ?? session.last;
 }
 
-/** Whether the page still holds the projects of somebody else, who was signed in before. */
+/** Whether the page still holds projects or settings of somebody else, who was signed in before. */
 export function isSomebodyElse(session: Session) {
 
     return session.state === 'in' && session.last !== undefined && session.last !== session.account?.username;
+}
+
+/** The session of an account. Its owner is noted for other tabs and the next visit, but not before the things of somebody else are gone. */
+function sessionOf(account: Account, last: string | undefined): Session {
+
+    if (last === undefined || last === account.username) noteOwner(account.username);
+
+    return { state: 'in', account, last };
 }
 
 async function readSession(client: QueryClient): Promise<Session> {
@@ -91,16 +112,31 @@ async function readSession(client: QueryClient): Promise<Session> {
 
     const body: unknown = await response.json();
 
-    return OpenZod.safeParse(body).success ? { state: 'in' } : { state: 'in', account: AccountZod.parse(body), last };
+    return OpenZod.safeParse(body).success ? { state: 'in' } : sessionOf(AccountZod.parse(body), last);
+}
+
+// Other tabs note who signed in, and this is only for what they could not note.
+const RECHECK_MS = 60_000;
+
+/** Whether somebody else may be signed in by now. Then every request of this page counts as theirs. */
+function isDoubtful(session: Session | undefined, checkedAt = Date.now()) {
+
+    if (session?.state === 'out') return true;
+
+    // A page that is leaving must not come back, a deletion tells by itself how it ended, and without accounts nothing changes.
+    if (session?.state !== 'in' || session.deleting || !session.account) return false;
+
+    return readOwner() !== session.account.username || Date.now() - checkedAt > RECHECK_MS;
 }
 
 /** As long as there is no answer at all, `data` stays undefined. */
 export const sessionQuery = queryOptions({
     queryKey: SESSION_KEY,
     queryFn: ({ client }) => readSession(client),
-    // A session holds until the server refuses a request. Being signed out is checked again
-    // when the user comes back to the tab, because they may have signed in in another one.
+    // A session holds until the server refuses a request. Whoever comes back to the tab may
+    // have signed in or out in another one meanwhile.
     staleTime: (query) => (query.state.data?.state === 'out' ? 0 : Infinity),
+    refetchOnWindowFocus: ({ state }) => isDoubtful(state.data, state.dataUpdatedAt) && 'always',
     // Only a check without an answer fails, and that says nothing about the session.
     retry: true,
     retryDelay: (failures) => Math.min(1000 * 2 ** failures, 5000),
@@ -111,7 +147,7 @@ export const sessionQuery = queryOptions({
 export async function openSession(client: QueryClient, account: Account) {
 
     await client.cancelQueries({ queryKey: SESSION_KEY });
-    client.setQueryData<Session>(SESSION_KEY, { state: 'in', account, last: lastOf(client) });
+    client.setQueryData<Session>(SESSION_KEY, sessionOf(account, lastOf(client)));
 }
 
 export function useSession() {
@@ -195,6 +231,29 @@ export function useServiceSignIn() {
     };
 }
 
+/** Asks anew who is signed in, unless the page is leaving or waits for a deletion. */
+export function recheck(client: QueryClient) {
+
+    const session = client.getQueryData<Session>(SESSION_KEY);
+
+    if (session?.state === 'leaving' || (session?.state === 'in' && session.deleting)) return;
+
+    void client.invalidateQueries({ queryKey: SESSION_KEY });
+}
+
+/** Asks anew when another tab signs somebody in or out, because two windows side by side are never hidden. Returns a function that ends it. */
+export function watchOtherTabs(client: QueryClient) {
+
+    const check = ({ key }: StorageEvent) => {
+
+        if (key === ownerKey && isDoubtful(client.getQueryData(SESSION_KEY))) recheck(client);
+    };
+
+    window.addEventListener('storage', check);
+
+    return () => window.removeEventListener('storage', check);
+}
+
 /** Leaves nothing of this person on the page. */
 function leave(client: QueryClient, deleted?: string) {
 
@@ -207,9 +266,11 @@ function leave(client: QueryClient, deleted?: string) {
 }
 
 /** Gives a page that holds the work of somebody else to the person who is signed in now. */
-export function startOver() {
+export function startOver(username: string | undefined) {
 
-    forgetPersonalSettings();
+    // In another tab they may have started over already, and then the settings are their own.
+    if (readOwner() !== username) forgetPersonalSettings();
+
     window.location.replace('/');
 }
 
@@ -226,25 +287,69 @@ export function useSignOut() {
     });
 }
 
-/** Deletes the account and everything in it. Fails with the code `sign_in_again` when the sign-in is not recent. */
-export function useDeleteAccount() {
+/** Deletes the account and everything in it. Fails with the code `sign_in_again` when the sign-in is not recent. `check` asks who is signed in. */
+export function deletion(client: QueryClient, check = sessionQuery) {
 
-    const client = useQueryClient();
+    function note(deleting: boolean) {
 
-    return useMutation({
-        mutationFn: ({ word }: Pick<Account, 'username'> & { /** What the person typed to confirm. */ word: string }) => postAuth('/auth/account/delete', { word }),
-        onSuccess: (_, { username }) => {
+        client.setQueryData<Session>(SESSION_KEY, (session) => (session?.state === 'in' ? { ...session, deleting } : session));
+    }
 
-            noteDeleted();
-            leave(client, username);
+    function end(deleted: Deleted, username: string) {
+
+        noteDeleted(deleted);
+        leave(client, username);
+    }
+
+    return mutationOptions({
+        mutationFn: (input: DeleteAccountInput) => postAuth('/auth/account/delete', input),
+        onMutate: async () => {
+
+            await client.cancelQueries({ queryKey: SESSION_KEY });
+            note(true);
+        },
+        onSuccess: (_, { username }) => end('deleted', username),
+        onError: (error, { username }) => {
+
+            const { code, unanswered } = error instanceof AuthError ? error : {};
+
+            if (code === 'closed') return end('closed', username);
+
+            note(false);
+
+            // The person is still signed in and goes on in the dialog.
+            if (code === 'sign_in_again') return;
+
+            // Another account may be signed in, or none. This waits for no answer, so the person can read what went wrong.
+            void client.fetchQuery({ ...check, staleTime: 0 }).then(({ state }) => {
+
+                // A deletion ends the session first, also when its own answer gets lost.
+                if (unanswered && state === 'out') end('closed', username);
+            });
         },
     });
 }
 
-/** Re-checks the session after any API call is refused, so an expired login shows the sign-in screen. */
-export function useSessionExpiry() {
+export function useDeleteAccount() {
 
     const client = useQueryClient();
 
-    return () => void client.invalidateQueries({ queryKey: SESSION_KEY });
+    const { fetchStatus } = useSession();
+
+    const remove = useMutation(deletion(client));
+
+    return {
+        ...remove,
+        /** The answer got lost, and the page is finding out whether the account is still there. */
+        isUnsure: remove.error instanceof AuthError && remove.error.unanswered && fetchStatus !== 'idle',
+    };
+}
+
+/** Keeps the session of the page true: after any API call is refused, and after a sign-in or a sign-out in another tab. */
+export function useSessionChecks() {
+
+    const client = useQueryClient();
+
+    useEffect(() => onUnauthorized(() => recheck(client)), [client]);
+    useEffect(() => watchOtherTabs(client), [client]);
 }

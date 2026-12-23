@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import { useNavigate } from '@tanstack/react-router';
 
-import { useCreateDesign, useDesigns } from '@/entities/workspace';
+import { useCreateDesign, useDesigns, whyNoNewProject } from '@/entities/workspace';
 import { useAccount } from '@/features/sign-in';
 import { ManageProjectDialogs, type ProjectAction } from '@/widgets/toolbar';
 
@@ -26,9 +26,11 @@ export function HomePage() {
 
     const status = designs.data ? 'ready' : designs.isError ? 'error' : 'loading';
 
+    const full = whyNoNewProject(account?.role, designs.data?.length ?? 0);
+
     function start() {
 
-        if (!create.isPending) create.mutate(undefined, { onSuccess: (design) => open(design.id) });
+        if (!create.isPending && !full) create.mutate(undefined, { onSuccess: (design) => open(design.id) });
     }
 
     return (
@@ -41,6 +43,7 @@ export function HomePage() {
                 onOpen={open}
                 onCreate={start}
                 creating={create.isPending}
+                full={full}
                 createError={create.error?.message}
                 onRename={(design) => setAction({ kind: 'rename', design })}
                 onDelete={(design) => setAction({ kind: 'delete', design })}

@@ -1,9 +1,10 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { useNavigate, useSearch } from '@tanstack/react-router';
 import { ChevronsUpDown, LayoutGrid, Pencil, Plus, Trash2 } from 'lucide-react';
 
-import { useCreateDesign, useDesign, useDesigns } from '@/entities/workspace';
+import { useCreateDesign, useDesign, useDesigns, whyNoNewProject } from '@/entities/workspace';
 import { useConversation } from '@/features/send-prompt';
+import { useAccount } from '@/features/sign-in';
 import { useShape } from '@/shared/lib/shape-context';
 import { typeClass } from '@/shared/lib/size-context';
 import { cn } from '@/shared/lib/utils';
@@ -28,9 +29,15 @@ export function WorkspaceSwitcher() {
 
     const create = useCreateDesign();
 
+    const account = useAccount();
+
     const [action, setAction] = useState<ProjectAction | null>(null);
 
     const list = designs.data ?? [];
+
+    const full = whyNoNewProject(account?.role, list.length);
+
+    const reason = useId();
 
     const checked = list.findIndex((design) => design.id === designId);
 
@@ -100,9 +107,16 @@ export function WorkspaceSwitcher() {
                         index={rest}
                         icon={Plus}
                         label="Create project"
-                        disabled={create.isPending}
+                        disabled={create.isPending || Boolean(full)}
+                        aria-describedby={full && reason}
                         onSelect={() => create.mutate(undefined, { onSuccess: (design) => open(design.id) })}
                     />
+                    {/* Under the label it explains. */}
+                    {full && (
+                        <DropdownLabel id={reason} className="pt-0 pl-8">
+                            {full}
+                        </DropdownLabel>
+                    )}
                     <MenuItem index={rest + 1} icon={LayoutGrid} label="All projects" onSelect={() => void navigate({ search: {} })} />
                 </DropdownContent>
             </DropdownMenu>

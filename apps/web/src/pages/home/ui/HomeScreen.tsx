@@ -1,4 +1,4 @@
-import { useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from 'react';
+import { useEffect, useId, useImperativeHandle, useMemo, useRef, useState, type Ref } from 'react';
 import { Plus, Search } from 'lucide-react';
 import { motion, useReducedMotion } from 'motion/react';
 
@@ -35,6 +35,8 @@ export interface HomeScreenProps {
     personal?: boolean;
     onOpen: (designId: string) => void;
     creating?: boolean;
+    /** Why no project can be created right now. It stands next to the button. */
+    full?: string;
     createError?: string;
     onCreate: () => void;
     /** Ask for a new name, or for a yes to deleting; the caller owns both dialogs. */
@@ -73,7 +75,7 @@ function byLastEdit(a: DesignRecord, b: DesignRecord) {
  * Presentational: the caller supplies the designs and their load status, and
  * owns opening, creating, renaming and deleting.
  */
-export function HomeScreen({ ref, designs, status, personal, onOpen, onCreate, onRename, onDelete, onRetry, creating, createError }: HomeScreenProps) {
+export function HomeScreen({ ref, designs, status, personal, onOpen, onCreate, onRename, onDelete, onRetry, creating, full, createError }: HomeScreenProps) {
 
     const { dark, toggle } = useTheme();
 
@@ -124,6 +126,8 @@ export function HomeScreen({ ref, designs, status, personal, onOpen, onCreate, o
         return () => window.removeEventListener('keydown', shortcut);
     }, [onCreate]);
 
+    const reason = useId();
+
     const count = sorted.length === 1 ? '1 project' : `${sorted.length} projects`;
 
     return (
@@ -161,14 +165,29 @@ export function HomeScreen({ ref, designs, status, personal, onOpen, onCreate, o
 
             <main ref={mainRef} tabIndex={-1} className="px-3 outline-none sm:px-6">
                 <div className="mx-auto flex w-full max-w-6xl flex-col gap-5 pt-20 pb-16 sm:pt-28">
-                    <div className="flex items-end justify-between gap-4">
-                        <div className="flex min-w-0 flex-col gap-1">
+                    <div className={cn('flex items-end justify-between gap-4', full && 'max-sm:flex-wrap max-sm:gap-y-3')}>
+                        <div className={cn('flex min-w-0 flex-col gap-1', full && 'flex-1')}>
                             <h1 className={typeClass('display')}>Projects</h1>
                             <p className={cn('text-muted-foreground tabular-nums', typeClass('caption'))} aria-live="polite">
                                 {status === 'loading' ? 'Loading…' : status === 'ready' && sorted.length > 0 ? `${count}, last edited first` : '\u00a0'}
                             </p>
                         </div>
-                        <Button loading={creating} leadingIcon={Plus} shortcut="N" className="shrink-0 pointer-coarse:[&_kbd]:hidden" aria-keyshortcuts="N" onClick={onCreate}>
+                        {/* Left of the button. A phone has no room there, so it goes below. */}
+                        {full && (
+                            <p id={reason} className={cn('text-muted-foreground max-sm:order-last max-sm:w-full sm:py-2.5', typeClass('caption'))}>
+                                {full}
+                            </p>
+                        )}
+                        <Button
+                            loading={creating}
+                            disabled={Boolean(full)}
+                            leadingIcon={Plus}
+                            shortcut="N"
+                            className="shrink-0 pointer-coarse:[&_kbd]:hidden"
+                            aria-keyshortcuts="N"
+                            aria-describedby={full && reason}
+                            onClick={onCreate}
+                        >
                             Create project
                         </Button>
                     </div>

@@ -38,6 +38,8 @@ test('every reason has a sentence, with and without the name of the service', ()
 
     assert.equal(describeFailure({ error: 'refused', provider: 'github' }, 'TendonAI'), 'GitHub did not confirm the sign-in. Try again.');
     assert.equal(describeFailure({ error: 'unreachable' }, 'TendonAI'), 'Could not reach the service. Try again in a moment.');
+    // Not the same as no room: this person can come back.
+    assert.equal(describeFailure({ error: 'deleting' }, 'TendonAI'), 'Your old account is still being deleted. Try again later.');
 });
 
 test('coming back to delete an account opens that step again, also after the wrong account', () => {
