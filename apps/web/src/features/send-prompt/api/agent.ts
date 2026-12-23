@@ -22,6 +22,8 @@ import { apiFetch } from '../../../shared/api/http.ts';
 
 export class ChatError extends Error {}
 
+const NOT_CONNECTED = 'No AI provider is ready. Choose one or fix it under AI provider, then send this again.';
+
 type Api = ReturnType<AppRouter['createCaller']>;
 
 async function post(path: string, input: unknown) {
@@ -33,10 +35,7 @@ async function post(path: string, input: unknown) {
         signal: AbortSignal.timeout(15000),
     });
 
-    if (response.status === 501)
-        throw new ChatError(
-            'The design agent is disabled. Install Grok Build CLI, set AGENT_PROVIDER=grok with GROK_BIN/GROK_LOGIN_HOME, restart the server, then authorize in the agent panel.',
-        );
+    if (response.status === 501 || response.status === 412) throw new ChatError(NOT_CONNECTED);
 
     if (response.status === 409) throw new ChatError('A request is already running. Please wait and try again.');
 
@@ -197,10 +196,7 @@ function failure(status: number): never {
 
     if (status === 404) throw new ChatError('This design is no longer available.');
 
-    if (status === 501)
-        throw new ChatError(
-            'The design agent is disabled. Install Grok Build CLI, set AGENT_PROVIDER=grok with GROK_BIN/GROK_LOGIN_HOME, restart the server, then authorize in the agent panel.',
-        );
+    if (status === 501 || status === 412) throw new ChatError(NOT_CONNECTED);
 
     if (status === 409) throw new ChatError('A request is already running. Please wait and try again.');
 

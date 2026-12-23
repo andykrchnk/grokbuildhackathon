@@ -3,6 +3,7 @@ import { Plus, Search } from 'lucide-react';
 import { motion, useReducedMotion } from 'motion/react';
 
 import type { DesignRecord } from '@repo/types';
+import { ProviderTool } from '@/features/connect-provider';
 import { AccountTools } from '@/features/sign-in';
 import { BrandMark } from '@/shared/components/brand-mark';
 import { useTheme } from '@/shared/components/theme';
@@ -151,6 +152,7 @@ export function HomeScreen({ ref, designs, status, onOpen, onCreate, onRename, o
                             </motion.span>
                         </span>
                     </Tool>
+                    <ProviderTool className="h-8 min-w-8 rounded-lg" />
                     <AccountTools />
                 </Elevated>
             </header>

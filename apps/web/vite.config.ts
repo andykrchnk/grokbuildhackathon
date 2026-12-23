@@ -12,7 +12,13 @@ const api = { target: process.env.API_PROXY_TARGET ?? 'http://127.0.0.1:3001', c
 export default defineConfig({
     // `pnpm dev` and `pnpm dev:local` can run together: neither replaces the other's prepared modules.
     cacheDir: process.env.API_PROXY_TARGET ? 'node_modules/.vite-local' : undefined,
-    server: { proxy: { '/trpc': api, '/auth': api, '/export': api } },
+    server: {
+        // By default Vite hands out every file of the repository, also `.local` with the keys, designs and chats of this computer.
+        fs: { allow: ['.', '../../node_modules', '../../packages'] },
+        // By default a page of any other project on localhost may read what this server answers.
+        cors: false,
+        proxy: { '/trpc': api, '/auth': api, '/export': api },
+    },
     resolve: { alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) } },
     plugins: [tailwind(), tanstackStart({ spa: { enabled: true, prerender: { outputPath: '/index.html' } } }), react()],
 });

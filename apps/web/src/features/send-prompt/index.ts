@@ -1,6 +1,5 @@
 export * from './model/activity';
 export * from './model/additions';
-export * from './model/auth';
 export * from './model/complete';
 export * from './model/composer';
 export * from './model/conversation';

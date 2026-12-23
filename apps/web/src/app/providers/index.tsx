@@ -1,5 +1,6 @@
 import { QueryClientProvider, type QueryClient } from '@tanstack/react-query';
 
+import { ConnectionGate } from '@/features/connect-provider';
 import { SignInGate } from '@/features/sign-in';
 import { ThemeProvider } from '@/shared/components/theme';
 import { FluidRoot } from '@/shared/components/fluid-root';
@@ -14,7 +15,9 @@ export function Providers({ children, client }: { children: ReactNode; client: Q
             <ThemeProvider>
                 <FluidRoot>
                     <TooltipProvider>
-                        <SignInGate>{children}</SignInGate>
+                        <SignInGate>
+                            <ConnectionGate>{children}</ConnectionGate>
+                        </SignInGate>
                     </TooltipProvider>
                 </FluidRoot>
             </ThemeProvider>

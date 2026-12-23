@@ -1,0 +1,163 @@
+import { CliIdZod, type AgentProblem, type AgentProblemCode, type CliId, type ConnectionStatus, type ProviderId, type ProviderOption } from '@repo/types';
+
+/** What a button next to a problem does. `edit` opens the settings of the provider in use, `choose` all providers. */
+export type ProblemActionKind = 'sign-in' | 'check' | 'edit' | 'choose';
+
+export interface ProblemAction {
+    kind: ProblemActionKind;
+    label: string;
+}
+
+const signIn: ProblemAction = { kind: 'sign-in', label: 'Sign in' };
+
+const check: ProblemAction = { kind: 'check', label: 'Check again' };
+
+const choose: ProblemAction = { kind: 'choose', label: 'Choose another provider' };
+
+/** Codes that a different key can solve. */
+const aboutKey: ReadonlySet<AgentProblemCode> = new Set(['key_missing', 'key_refused', 'not_allowed']);
+
+/** Codes that a different model of the same provider can solve. */
+const aboutModel: ReadonlySet<AgentProblemCode> = new Set(['model_unavailable', 'tools_unsupported', 'context_too_long']);
+
+/** What the page behind `docsUrl` is: for a key or credit it is the provider's own page, else instructions. */
+export function docsLabel(code: AgentProblemCode) {
+
+    return aboutKey.has(code) || code === 'no_credit' ? 'Open API keys' : 'Guide';
+}
+
+type Current = Pick<ConnectionStatus, 'provider' | 'source' | 'options'>;
+
+export function optionOf(options: readonly ProviderOption[], id: ProviderId | undefined) {
+
+    return options.find((option) => option.id === id);
+}
+
+/** Whether the user sets it up in a form here, with a key or an address. */
+export function hasForm(option: ProviderOption | undefined) {
+
+    return option?.needs === 'key' || option?.needs === 'address';
+}
+
+/** The tool a sign-in from here belongs to: the one in use, else the one the app can sign in to. */
+export function signInTool({ provider, options }: Pick<Current, 'provider' | 'options'>): CliId | undefined {
+
+    const able = options.filter((option) => option.canSignIn);
+
+    return CliIdZod.safeParse((optionOf(able, provider) ?? able[0])?.id).data;
+}
+
+/** What helps with a problem of the connection, the most useful first. */
+export function actionsFor({ code }: AgentProblem, current: Current): ProblemAction[] {
+
+    const option = optionOf(current.options, current.provider);
+
+    // Whoever runs the server set up its provider, so a user can only bring their own.
+    const editable = current.source === 'own' && hasForm(option);
+
+    if (code === 'not_connected') return [{ kind: 'choose', label: 'Choose a provider' }];
+
+    // A tool the app cannot sign in to says how in its steps; the user comes back when it is done.
+    if (code === 'not_signed_in') return option?.canSignIn ? [signIn, choose] : [check, choose];
+
+    if (code === 'sign_in_failed') return signInTool(current) ? [{ kind: 'sign-in', label: 'Try again' }, choose] : [check, choose];
+
+    if (aboutKey.has(code)) return editable ? [{ kind: 'edit', label: 'Change the key' }, choose] : [choose, check];
+
+    if (aboutModel.has(code)) return editable ? [{ kind: 'edit', label: 'Choose another model' }, choose] : [choose];
+
+    if (code === 'unreachable' && option?.needs === 'address' && editable) return [check, { kind: 'edit', label: 'Change the address' }, choose];
+
+    return [check, choose];
+}
+
+/** What the empty composer says while no run can start. */
+export function placeholderFor({ code }: AgentProblem, { provider, options }: Pick<Current, 'provider' | 'options'>) {
+
+    const name = optionOf(options, provider)?.name ?? 'the AI provider';
+
+    if (code === 'not_connected') return 'Choose an AI provider to start…';
+
+    if (code === 'cli_missing') return 'Install ' + name + ' to start…';
+
+    if (code === 'cli_outdated') return 'Update ' + name + ' to start…';
+
+    if (code === 'not_signed_in' || code === 'sign_in_failed') return 'Sign in to ' + name + ' to start…';
+
+    if (aboutKey.has(code)) return 'Fix the API key to start…';
+
+    return 'Fix the AI provider to start…';
+}
+
+/** What is in the way of a run, also when the server names no reason. */
+export function problemOf({ ready, problem }: Pick<ConnectionStatus, 'ready' | 'problem'>): AgentProblem | undefined {
+
+    if (problem || ready) return problem;
+
+    return { code: 'not_connected', title: 'No AI provider yet', detail: 'Choose which AI works on your designs.', steps: [] };
+}
+
+/** Whether a run failed because of this problem. The server ends such a reason with what it saved. */
+export function causedRun({ detail }: AgentProblem, reason: string | undefined) {
+
+    return detail !== '' && reason !== undefined && reason.includes(detail);
+}
+
+/** Whether someone can talk to the team. A command line tool and the demo only work on designs; they answer no questions. */
+export function canTalk(provider: ProviderId | undefined) {
+
+    return provider !== undefined && provider !== 'demo' && !CliIdZod.safeParse(provider).success;
+}
+
+/** The recommended tool, which stands above all others with its state and its button. */
+export function leadTool(options: readonly ProviderOption[]) {
+
+    return options.find((option) => option.needs === 'sign-in' && option.recommended);
+}
+
+/** Whether the overview has to tell a problem: not when the recommended tool shows it already, and an empty choice is no problem there. */
+export function tellsProblem(status: ConnectionStatus) {
+
+    const problem = problemOf(status);
+
+    if (!problem || problem.code === 'not_connected') return false;
+
+    const lead = leadTool(status.options);
+
+    return !lead || status.provider !== lead.id || toolState(status, lead).state === 'ready';
+}
+
+export type ToolState = 'ready' | 'waiting' | 'sign-in' | 'failed' | 'set-up';
+
+/** Where a command line tool stands, and what is in its way. */
+export function toolState({ signIn: open, problem: current }: Pick<ConnectionStatus, 'signIn' | 'problem'>, option: ProviderOption): { state: ToolState; problem?: AgentProblem } {
+
+    if (open?.provider === option.id) return { state: 'waiting' };
+
+    // The status may tell of a failed sign-in while another provider, or none, is in use.
+    const failed = [option.problem, option.canSignIn ? current : undefined].find((problem) => problem?.code === 'sign_in_failed');
+
+    if (failed) return { state: 'failed', problem: failed };
+
+    const { problem } = option;
+
+    if (problem?.code === 'not_signed_in') return { state: 'sign-in', problem };
+
+    return { state: option.available ? 'ready' : 'set-up', problem };
+}
+
+/** The state of a tool in a word or two, and its color. */
+export function toolBadge({ state, problem }: ReturnType<typeof toolState>): { label: string; color: 'green' | 'amber' | 'red' | 'gray' | 'accent' } {
+
+    if (state === 'ready') return { label: 'Ready', color: 'green' };
+
+    if (state === 'waiting') return { label: 'Signing in', color: 'accent' };
+
+    if (state === 'sign-in') return { label: 'Signed out', color: 'amber' };
+
+    if (state === 'failed') return { label: 'Sign-in failed', color: 'red' };
+
+    if (problem?.code === 'cli_missing') return { label: 'Not installed', color: 'gray' };
+
+    return problem?.code === 'cli_outdated' ? { label: 'Update needed', color: 'amber' } : { label: 'Not working', color: 'red' };
+}

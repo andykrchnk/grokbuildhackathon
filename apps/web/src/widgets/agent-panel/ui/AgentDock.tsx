@@ -22,6 +22,18 @@ import {
 
 import { useAssembly } from '@/entities/assembly';
 import {
+    canTalk,
+    causedRun,
+    ConnectionNotice,
+    ModelSearch,
+    openProviderDialog,
+    placeholderFor,
+    ProviderTool,
+    SEARCH_FROM,
+    useConnection,
+    wholeName,
+} from '@/features/connect-provider';
+import {
     addToRun,
     chooseModel,
     chooseTeam,
@@ -32,7 +44,6 @@ import {
     showSuggestions,
     stopPrompt,
     summarizeActivity,
-    useAgentAuth,
     useAgentModels,
     useAsked,
     useCompletion,
@@ -66,11 +77,10 @@ import { starters } from '../lib/next-prompt';
 import { StarBorder } from './StarBorder';
 import { LanguagePicker, useSpokenColor, VoiceBars, VoiceStage } from './VoiceStage';
 import { WhereNext } from './WhereNext';
-import { AgentSetup, AssistantTurn, EmptyState, HistoryLoading } from './turns';
+import { AssistantTurn, EmptyState, HistoryLoading } from './turns';
 
 import type { Activity } from './ActivityLog';
 
-/** Picks the design agent's model for the next run; hidden when the provider offers no choice. */
 // What each model is for, at a glance: a broad new design, the hardest
 // problems, a quick edit. Unknown models (a configured default) get the first.
 const modelIcons: [prefix: string, icon: LucideIcon][] = [
@@ -80,16 +90,33 @@ const modelIcons: [prefix: string, icon: LucideIcon][] = [
 
 const modelIcon = (id: string) => modelIcons.find(([prefix]) => id.startsWith(prefix))?.[1] ?? Sparkles;
 
+/** Picks the design agent's model for the next run; hidden when the provider offers no choice. */
 function ModelPicker({ disabled }: { disabled: boolean }) {
 
     const { models, selected } = useAgentModels();
 
     if (models.length < 2 || !selected) return null;
 
+    const choose = (id: string) => chooseModel(id === models[0]?.id ? undefined : id);
+
+    // Both controls bring a box of their own, which has to shrink too, or a long name covers the buttons next to it.
+    if (models.length > SEARCH_FROM * 2)
+        return (
+            <div className="min-w-0">
+                <ModelSearch compact models={models} value={selected.id} disabled={disabled} onChange={choose} />
+            </div>
+        );
+
     return (
-        <div className="flex min-w-0 items-center gap-1">
-            <Select size="compact" value={selected.id} disabled={disabled} onValueChange={(id) => chooseModel(id === models[0]?.id ? undefined : id)}>
-                <SelectTrigger variant="borderless" icon={modelIcon(selected.id)} aria-label="AI model" title={selected.detail} className="w-fit min-w-0" />
+        <div className="flex min-w-0 items-center gap-1 [&>div]:min-w-0">
+            <Select size="compact" value={selected.id} disabled={disabled} onValueChange={choose}>
+                <SelectTrigger
+                    variant="borderless"
+                    icon={modelIcon(selected.id)}
+                    aria-label="AI model"
+                    title={[selected.label, selected.detail].filter(Boolean).join(': ')}
+                    className="w-fit max-w-full min-w-0"
+                />
                 <SelectContent className="w-80">
                     {models.map((model, index) => (
                         <SelectGroup key={model.id} aria-label={model.label + ': ' + model.detail}>
@@ -105,7 +132,7 @@ function ModelPicker({ disabled }: { disabled: boolean }) {
                                     </Badge>
                                 ) : null}
                             </SelectLabel>
-                            <SelectItem index={index} value={model.id} icon={modelIcon(model.id)}>
+                            <SelectItem index={index} value={model.id} icon={modelIcon(model.id)} className={wholeName}>
                                 {model.label}
                             </SelectItem>
                         </SelectGroup>
@@ -115,7 +142,7 @@ function ModelPicker({ disabled }: { disabled: boolean }) {
             {selected.highUsage && (
                 <span
                     role="note"
-                    title={selected.label + ' costs about twice as much as Opus per token and thinks longer, so each run uses a lot more of your usage.'}
+                    title={selected.label + ' costs more per token and thinks longer, so each run uses a lot more of your usage.'}
                     className={cn('flex min-w-0 items-center gap-1 text-amber-600 dark:text-amber-400', typeClass('caption', 'compact'))}
                 >
                     <TriangleAlert size={14} strokeWidth={1.75} aria-hidden className="shrink-0" />
@@ -158,7 +185,7 @@ function TeamSwitch({ disabled }: { disabled: boolean }) {
 // is the control that opens the conversation upward over the canvas. Sending
 // a prompt opens it too.
 
-type Auth = ReturnType<typeof useAgentAuth>;
+type Connection = ReturnType<typeof useConnection>;
 
 type ConversationState = ReturnType<typeof useConversation.getState>;
 
@@ -218,7 +245,7 @@ function stepWord(step: ToolStep | undefined) {
 
 // Blue while working, green when done, amber when it needs you, red when it
 // failed, gray while idle or stopped.
-function statusOf(state: ConversationState, auth: Auth): RunStatus {
+function statusOf(state: ConversationState, { offline, blocked }: Connection): RunStatus {
 
     const runs = state.turns.filter((turn) => turn.role === 'user').length;
 
@@ -250,7 +277,10 @@ function statusOf(state: ConversationState, auth: Auth): RunStatus {
 
     if (state.phase === 'error') return { word: state.failed ? 'Not sent' : 'Failed', color: 'red', meta };
 
-    if (auth.blocker || auth.error) return { word: 'Setup needed', color: 'amber', meta };
+    // Not the provider's fault, so it is not called a setup.
+    if (offline) return { word: 'Offline', color: 'red', meta };
+
+    if (blocked) return { word: 'Setup needed', color: 'amber', meta };
 
     if (reply?.status === 'cancelled') return { word: 'Stopped', color: 'gray', meta };
 
@@ -384,7 +414,7 @@ function RunStrip({ status, activity, open, controls, toggle, onToggle, action }
     );
 }
 
-function ConversationLog({ auth }: { auth: Auth }) {
+function ConversationLog({ connection: { blocked, offline, problem } }: { connection: Connection }) {
 
     const client = useQueryClient();
 
@@ -394,9 +424,14 @@ function ConversationLog({ auth }: { auth: Auth }) {
 
     const activity = activityOf(conversation);
 
-    const blocked = auth.blocked;
-
     const reply = latest(turns, 'assistant');
+
+    const last = turns.at(-1);
+
+    const onContinue = !activity && !blocked ? () => void sendPrompt(continueText) : undefined;
+
+    // What the provider refused is told once, by the notice at the end, which also has the way out.
+    const failedRun = !activity && last?.status === 'failed' && last.reason && problem && causedRun(problem, last.reason) ? { reason: last.reason, onContinue } : undefined;
 
     // A live run shows its notice as the reply's current step, and a run that failed says why itself.
     const notices = notice && !activity && notice !== reply?.reason && (
@@ -410,6 +445,12 @@ function ConversationLog({ auth }: { auth: Auth }) {
                             <BannerAction variant="secondary" leadingIcon={RotateCw} onClick={retryPrompt}>
                                 Retry
                             </BannerAction>
+                            {/* A server that is away is no matter of the provider. */}
+                            {!offline && (
+                                <BannerAction variant="ghost" onClick={() => openProviderDialog()}>
+                                    AI provider
+                                </BannerAction>
+                            )}
                         </BannerActions>
                     )}
                 </Banner>
@@ -443,7 +484,7 @@ function ConversationLog({ auth }: { auth: Auth }) {
                         </BannerActions>
                     </Banner>
                 )}
-                {ready && <EmptyState auth={auth} />}
+                {ready && <EmptyState blocked={blocked} />}
                 {notices}
             </div>
         );
@@ -451,7 +492,6 @@ function ConversationLog({ auth }: { auth: Auth }) {
     return (
         <MessageScroller className="h-(--log)" viewportClassName="px-4 pb-4" label="Agent runs">
             <MessageScrollerContent aria-busy={activity !== undefined} className="gap-8 pt-3 pb-5">
-                {blocked && <AgentSetup auth={auth} />}
                 <AnimatePresence initial={false}>
                     {turns.map((turn) => (
                         <MessageScrollerItem key={turn.id} anchor={turn.role === 'user'}>
@@ -463,14 +503,18 @@ function ConversationLog({ auth }: { auth: Auth }) {
                             ) : (
                                 <AssistantTurn
                                     turn={turn}
-                                    activity={turn.id === turns.at(-1)?.id ? activity : undefined}
-                                    onContinue={turn.id === turns.at(-1)?.id && !activity && !blocked ? () => void sendPrompt(continueText) : undefined}
+                                    activity={turn.id === last?.id ? activity : undefined}
+                                    onContinue={turn.id === last?.id ? onContinue : undefined}
+                                    latest={turn.id === last?.id}
+                                    explained={turn.id === last?.id && failedRun !== undefined}
                                 />
                             )}
                         </MessageScrollerItem>
                     ))}
                 </AnimatePresence>
                 {notices}
+                {/* At the end, next to the composer it holds back. A live run has its provider already. */}
+                {!activity && <ConnectionNotice run={failedRun} />}
             </MessageScrollerContent>
             <MessageScrollerButton />
         </MessageScroller>
@@ -580,7 +624,7 @@ export function AgentDock({ designId, open, onOpenChange, compact = false, brief
         return () => observer.disconnect();
     }, [onHeight, open]);
 
-    const auth = useAgentAuth();
+    const connection = useConnection();
 
     const conversation = useConversation();
 
@@ -593,7 +637,7 @@ export function AgentDock({ designId, open, onOpenChange, compact = false, brief
 
     const live = phase === 'submitted' || phase === 'streaming';
 
-    const { additions } = useAgentModels();
+    const { additions, models } = useAgentModels();
 
     // Why a message that should have gone out at once still waits.
     const [held, setHeld] = useState('');
@@ -617,9 +661,25 @@ export function AgentDock({ designId, open, onOpenChange, compact = false, brief
 
     const history = turns.filter((turn) => turn.role === 'user').map((turn) => turn.text);
 
-    const blocked = auth.blocked;
+    const { blocked, problem, refresh: checkConnection } = connection;
 
-    const status = statusOf(conversation, auth);
+    const status = statusOf(conversation, connection);
+
+    // A run that failed may have hit a limit or a key that no longer works; the server knows by now.
+    const failing = phase === 'error' || latest(turns, 'assistant')?.status === 'failed';
+
+    const ran = useRef(false);
+
+    useEffect(() => {
+
+        if (live) ran.current = true;
+        else if (ran.current) {
+
+            ran.current = false;
+
+            if (failing) void checkConnection();
+        }
+    }, [checkConnection, failing, live]);
 
     const activity = activityOf(conversation);
 
@@ -766,13 +826,11 @@ export function AgentDock({ designId, open, onOpenChange, compact = false, brief
 
     const placeholder = !ready
         ? 'Loading conversation…'
-        : auth.blocker?.code === 'cli_missing'
-          ? 'Install Grok CLI to start…'
-          : auth.blocker?.code === 'provider_disabled'
-            ? 'Enable the Grok provider to start…'
-            : auth.needsLogin
-              ? 'Authorize Grok CLI to start…'
-              : 'Describe a design change…';
+        : connection.offline
+          ? 'Waiting for the server…'
+          : blocked && problem && connection.status
+            ? placeholderFor(problem, connection.status)
+            : 'Describe a design change…';
 
     // The latest iteration stays one click away while the conversation is closed.
     const action =
@@ -850,7 +908,7 @@ export function AgentDock({ designId, open, onOpenChange, compact = false, brief
                                     <ChevronDown />
                                 </Tool>
                             </header>
-                            <ConversationLog auth={auth} />
+                            <ConversationLog connection={connection} />
                         </Elevated>
                     </motion.section>
                 )}
@@ -918,7 +976,8 @@ export function AgentDock({ designId, open, onOpenChange, compact = false, brief
                                 sendNowHint="The agent reads it after its current step, then finishes what it started"
                                 disabled={!ready}
                                 // None while the project loads, so nothing that waits is sent too early.
-                                status={!ready ? undefined : live ? phase : phase === 'error' ? 'error' : 'idle'}
+                                // `error` holds what waits until runs are possible again.
+                                status={!ready ? undefined : live ? phase : phase === 'error' || blocked ? 'error' : 'idle'}
                                 placeholder={placeholder}
                                 placeholderSuggestion={ready && !live && !blocked ? nextPrompt : undefined}
                                 completion={completion}
@@ -935,6 +994,7 @@ export function AgentDock({ designId, open, onOpenChange, compact = false, brief
                                     ) : (
                                         <div className="flex min-w-0 items-center gap-1">
                                             <ModelPicker disabled={!ready || blocked || live} />
+                                            <ProviderTool named={models.length < 2} size="icon-compact" className="shrink-0" />
                                             <TeamSwitch disabled={!ready || blocked || live} />
                                         </div>
                                     )
@@ -969,23 +1029,25 @@ export function AgentDock({ designId, open, onOpenChange, compact = false, brief
                                         >
                                             {dictation.on ? <VoiceBars /> : <Mic />}
                                         </Tool>
-                                        <Tool label="Talk to the team" size="icon-compact" disabled={!ready || blocked} onClick={talk}>
-                                            <AudioLines />
-                                        </Tool>
+                                        {canTalk(connection.status?.provider) && (
+                                            <Tool label="Talk to the team" size="icon-compact" disabled={!ready || blocked} onClick={talk}>
+                                                <AudioLines />
+                                            </Tool>
+                                        )}
                                     </>
                                 }
                                 onStop={() => void stopPrompt()}
                                 onSend={(text, files, queued) => {
 
-                                    if (auth.needsLogin) {
+                                    if (!ready) return;
 
-                                        auth.connect();
-                                        onOpenChange(true);
+                                    // The conversation says what is missing and offers the way there.
+                                    if (blocked) {
 
-                                        return;
+                                        if (queued?.queuedId) setQueue((waiting) => [{ id: queued.queuedId ?? '', text, files }, ...waiting]);
+
+                                        return onOpenChange(true);
                                     }
-
-                                    if (blocked || !ready) return;
 
                                     // A message from the queue leaves the draft alone.
                                     if (queued?.queuedId) {

@@ -1,0 +1,148 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import type { AgentModel, ConnectionStatus, ProviderOption } from '@repo/types';
+
+import { doubtKey, formReducer, hasStoredKey, pickModel, readForm, startForm, type FormEvent, type FormState } from './form.ts';
+
+const key = 'sk-secret-1234567890';
+
+const status: ConnectionStatus = { place: 'computer', chosen: true, ready: true, options: [] };
+
+const openai: ProviderOption = { id: 'openai', name: 'OpenAI', detail: '', needs: 'key', keyHint: 'sk-', available: true };
+
+const anthropic: ProviderOption = { id: 'anthropic', name: 'Anthropic', detail: '', needs: 'key', keyHint: 'sk-ant-', available: true };
+
+const xai: ProviderOption = { id: 'xai', name: 'xAI', detail: '', needs: 'key', keyHint: 'xai-', available: true };
+
+const custom: ProviderOption = { id: 'custom', name: 'Own server', detail: '', needs: 'address', available: true };
+
+const models: AgentModel[] = [
+    { id: 'gpt-6.2-mini', label: 'GPT-6.2 mini', detail: '' },
+    { id: 'gpt-6.2-sol', label: 'GPT-6.2 Sol', detail: '', recommended: true },
+];
+
+const run = (state: FormState, ...events: FormEvent[]) => events.reduce(formReducer, state);
+
+const checked = () => run(startForm('openai', status), { type: 'edit', field: 'apiKey', value: key }, { type: 'check' }, { type: 'answer', turn: 2, check: { ok: true, models } });
+
+test('a check loads the models and picks the recommended one', () => {
+
+    const state = checked();
+
+    assert.equal(state.stage, 'checked');
+    assert.equal(state.model, 'gpt-6.2-sol');
+    assert.deepEqual(readForm(state, { option: openai, stored: false }), { input: { provider: 'openai', apiKey: key, model: 'gpt-6.2-sol' } });
+});
+
+test('a model is kept while it is offered, then the suggested one is picked', () => {
+
+    assert.equal(pickModel(models, undefined, 'gpt-6.2-mini'), 'gpt-6.2-mini');
+    assert.equal(pickModel(models, 'gpt-6.2-mini', 'gone'), 'gpt-6.2-mini');
+    assert.equal(pickModel(models, 'gone', 'gone'), 'gpt-6.2-sol');
+    assert.equal(pickModel([models[0]]), 'gpt-6.2-mini');
+    // A provider that lists nothing leaves the name to the user.
+    assert.equal(pickModel([], 'llama'), 'llama');
+    assert.equal(pickModel([]), '');
+});
+
+test('the key is dropped once it is connected, and only then', () => {
+
+    const saving = run(checked(), { type: 'save' });
+
+    const problem = { code: 'no_credit' as const, title: 'No credit', detail: '', steps: [] };
+
+    const done = formReducer(saving, { type: 'answer', turn: saving.turn, check: { ok: true, models } });
+
+    assert.equal(done.stage, 'done');
+    assert.ok(!JSON.stringify(done).includes(key));
+
+    const refused = formReducer(saving, { type: 'answer', turn: saving.turn, check: { ok: false, problem } });
+
+    assert.deepEqual([refused.stage, refused.apiKey, refused.problem?.code], ['checked', key, 'no_credit']);
+
+    const failed = formReducer(saving, { type: 'fail', turn: saving.turn, message: 'No answer.' });
+
+    assert.deepEqual([failed.stage, failed.failure], ['checked', 'No answer.']);
+});
+
+test('a refused key has to be entered and checked again', () => {
+
+    const saving = run(checked(), { type: 'save' });
+
+    const refused = formReducer(saving, { type: 'answer', turn: saving.turn, check: { ok: false, problem: { code: 'key_refused', title: 'Key refused', detail: '', steps: [] } } });
+
+    assert.equal(refused.stage, 'edit');
+    assert.equal(run(refused, { type: 'edit', field: 'apiKey', value: key + '2' }).problem, undefined);
+});
+
+test('a late answer to an older entry is ignored', () => {
+
+    const asked = run(startForm('openai', status), { type: 'edit', field: 'apiKey', value: key }, { type: 'check' });
+
+    const changed = run(asked, { type: 'edit', field: 'apiKey', value: key + '2' });
+
+    assert.equal(formReducer(changed, { type: 'answer', turn: asked.turn, check: { ok: true, models } }), changed);
+    assert.equal(formReducer(changed, { type: 'fail', turn: asked.turn, message: 'No answer.' }), changed);
+});
+
+test('a wrong entry names its field before anything is sent', () => {
+
+    const enter = (apiKey: string) => readForm(run(startForm('openai', status), { type: 'edit', field: 'apiKey', value: apiKey }), { option: openai, stored: false });
+
+    assert.deepEqual(enter('  '), { field: 'apiKey', message: 'Enter a key first.' });
+    assert.deepEqual(enter('short'), { field: 'apiKey', message: 'This key is too short.' });
+    assert.deepEqual(enter('sk-with a space'), { field: 'apiKey', message: 'A key has no spaces or special letters.' });
+
+    const address = readForm(run(startForm('custom', status), { type: 'edit', field: 'baseUrl', value: 'localhost' }), { option: custom, stored: false });
+
+    assert.equal('field' in address && address.field, 'baseUrl');
+    assert.equal('field' in readForm({ ...checked(), model: '' }, { option: openai, stored: false }), true);
+});
+
+test('a stored key may stay as it is, but only for its own provider', () => {
+
+    const own: ConnectionStatus = { ...status, provider: 'openai', source: 'own', model: 'gpt-6.2-mini', keyEnding: '7890' };
+
+    assert.equal(hasStoredKey(own, 'openai'), true);
+    assert.equal(hasStoredKey(own, 'xai'), false);
+    assert.equal(hasStoredKey({ ...own, source: 'server' }, 'openai'), false);
+    assert.deepEqual(readForm(startForm('openai', own), { option: openai, stored: true }), { input: { provider: 'openai' } });
+});
+
+test('an own server starts at the address in use, else at the usual one', () => {
+
+    assert.equal(startForm('custom', status).baseUrl, 'http://localhost:11434/v1');
+    assert.equal(startForm('custom', { ...status, provider: 'custom', source: 'own', baseUrl: 'http://localhost:1234/v1' }).baseUrl, 'http://localhost:1234/v1');
+});
+
+test('another server starts without the model of the one before, another key keeps it', () => {
+
+    const server = run(
+        startForm('custom', status),
+        { type: 'edit', field: 'baseUrl', value: 'http://localhost:1234/v1' },
+        { type: 'check' },
+        { type: 'answer', turn: 2, check: { ok: true, models } },
+    );
+
+    const withKey = run(server, { type: 'edit', field: 'apiKey', value: key });
+
+    assert.equal(withKey.model, 'gpt-6.2-sol');
+
+    const moved = run(withKey, { type: 'edit', field: 'baseUrl', value: 'http://localhost:8080/v1' }, { type: 'check' });
+
+    // It lists no models, so the user enters one.
+    assert.equal(formReducer(moved, { type: 'answer', turn: moved.turn, check: { ok: true, models: [] } }).model, '');
+});
+
+test('a key of another company is noticed before it is sent there', () => {
+
+    const options = [openai, anthropic, xai, custom];
+
+    assert.equal(doubtKey(key, openai, options), undefined);
+    assert.match(doubtKey('sk-ant-123456', openai, options) ?? '', /Anthropic, not OpenAI/);
+    assert.match(doubtKey('xai-123456', anthropic, options) ?? '', /xAI, not Anthropic/);
+    assert.match(doubtKey('abc-123456', openai, options) ?? '', /usually start with sk-/);
+    assert.equal(doubtKey('', openai, options), undefined);
+    assert.equal(doubtKey('anything', custom, options), undefined);
+});

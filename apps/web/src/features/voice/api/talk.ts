@@ -12,7 +12,7 @@ const messages: Partial<Record<number, string>> = {
     401: 'Your session ended. Sign in again to talk.',
     408: 'The answer took too long. Try again.',
     429: 'The team is talking to others. Try again in a moment.',
-    501: 'This server has no voice. Start it with the Claude provider.',
+    501: 'This AI provider cannot talk. Connect one with an API key to use voice.',
 };
 
 /** What the team's spokesperson says to what was heard, or about how the run is going. */

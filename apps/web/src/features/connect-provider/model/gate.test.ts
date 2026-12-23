@@ -1,0 +1,59 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import type { ConnectionStatus } from '@repo/types';
+
+import { connectionIdentity, gateFor, pollEvery } from './gate.ts';
+
+const status = (change: Partial<ConnectionStatus> = {}): ConnectionStatus => ({ place: 'computer', chosen: true, ready: true, options: [], ...change });
+
+const first = { failed: false, before: false };
+
+const problem = { code: 'rate_limited' as const, title: 'Limit reached', detail: 'Try again at 18:00.', steps: [] };
+
+test('only a computer where nothing was chosen asks first', () => {
+
+    assert.equal(gateFor(status({ chosen: false, ready: false }), first), 'choose');
+    assert.equal(gateFor(status(), first), 'open');
+    assert.equal(gateFor(status({ place: 'server', chosen: false, ready: false }), first), 'open');
+});
+
+test('a provider that stopped working does not lock the designs away', () => {
+
+    assert.equal(gateFor(status({ ready: false, problem }), first), 'open');
+});
+
+test('the app waits for a first answer, but not for a server that gives none', () => {
+
+    assert.equal(gateFor(undefined, first), 'wait');
+    assert.equal(gateFor(undefined, { failed: true, before: false }), 'open');
+    // A choice that is open stays open while the server is away.
+    assert.equal(gateFor(status({ chosen: false }), { failed: true, before: true }), 'choose');
+});
+
+test('somebody who was in before does not wait, unless the choice is gone', () => {
+
+    assert.equal(gateFor(undefined, { failed: false, before: true }), 'open');
+    assert.equal(gateFor(status({ chosen: false }), { failed: false, before: true }), 'choose');
+});
+
+test('the status is asked for often only while a sign-in waits', () => {
+
+    const often = pollEvery({ status: status({ ready: false, signIn: { provider: 'grok-build', url: 'https://auth.x.ai/device' } }), failed: false });
+
+    assert.equal(often, 1500);
+
+    for (const other of [status({ ready: false, problem }), status({ problem })]) assert.ok(Number(pollEvery({ status: other, failed: false })) > 1500);
+
+    assert.equal(pollEvery({ status: status(), failed: false }), false);
+    assert.ok(Number(pollEvery({ failed: true })) > 1500);
+});
+
+test('another provider, model or key is another connection; a passing problem is not', () => {
+
+    const before = connectionIdentity(status({ provider: 'openai', source: 'own', model: 'gpt-6.2-sol', keyEnding: 'abcd' }));
+
+    assert.equal(connectionIdentity(status({ provider: 'openai', source: 'own', model: 'gpt-6.2-sol', keyEnding: 'abcd', problem })), before);
+    assert.notEqual(connectionIdentity(status({ provider: 'openai', source: 'own', model: 'gpt-6.2-sol', keyEnding: 'wxyz' })), before);
+    assert.notEqual(connectionIdentity(status({ provider: 'grok-build', source: 'server' })), before);
+});

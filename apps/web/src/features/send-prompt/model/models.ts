@@ -2,6 +2,8 @@ import { useEffect } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { create } from 'zustand';
 
+// Relative so node:test can load this module without the @/ alias.
+import { AGENT_MODELS_KEY } from '../../../shared/api/queries.ts';
 import { loadModels } from '../api/agent.ts';
 
 // Kept under the app's existing `axial.*` prefix like the other saved settings.
@@ -53,7 +55,7 @@ export function chooseTeam(team: boolean) {
 /** The models the design agent offers, default first, whether it can lead a team and whether a run reads messages while it works. A saved pick the server no longer offers is dropped. */
 export function useAgentModels() {
 
-    const query = useQuery({ queryKey: ['agent-models'], queryFn: loadModels, staleTime: Infinity, retry: false, refetchOnWindowFocus: false });
+    const query = useQuery({ queryKey: AGENT_MODELS_KEY, queryFn: loadModels, staleTime: Infinity, retry: false, refetchOnWindowFocus: false });
 
     const models = query.data?.models ?? [];
 

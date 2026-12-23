@@ -29,6 +29,8 @@ import { typeClass } from '@/shared/lib/size-context';
 import { spring } from '@/shared/lib/springs';
 import { cn } from '@/shared/lib/utils';
 
+import { describeTool } from '../lib/tools';
+
 // What a run did, step by step. While it works, the newest steps and the current one stay
 // in view at a fixed height; one line above them opens the whole log. Afterwards only that
 // line is left, so the reply stays the main thing. Rows are plain elements without
@@ -142,7 +144,7 @@ const Entry = memo(function Entry({ entry, live, oneLine, member }: EntryProps) 
                     </span>
                 )}
                 {failed && entry.kind === 'tool' && <span className="sr-only">Failed: </span>}
-                {entry.text}
+                {entry.tool === entry.text ? describeTool(entry.text).label : entry.text}
                 {entry.detail && <span className="text-muted-foreground"> · {entry.detail}</span>}
             </span>
             {live && entry.status === 'active' ? (
