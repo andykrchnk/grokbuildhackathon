@@ -76,9 +76,9 @@ export function afterRemoving({ fallback, place, options }: Pick<ConnectionStatu
 /** What to do on the page of a sign-in. It asks to compare a code with a terminal, which nobody has open here, so the code is told instead. */
 export function whileSigningIn(url: string | undefined) {
 
-    const code = url && URL.parse(url)?.searchParams.get('user_code');
+    const code = url && /[?&]user_code=([A-Z0-9-]{4,20})(?:&|$)/i.exec(url)?.[1];
 
-    if (!code || !/^[A-Z0-9-]{4,20}$/i.test(code)) return 'Finish signing in in the browser tab that opened. This page goes on by itself.';
+    if (!code) return 'Finish signing in in the browser tab that opened. This page goes on by itself.';
 
     return 'If the browser tab shows the code ' + code + ', continue there and allow access. You need no terminal. This page goes on by itself.';
 }
