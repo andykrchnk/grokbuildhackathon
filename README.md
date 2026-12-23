@@ -4,7 +4,7 @@
 
 ![Rover designed by Grok climbing the ramp and crossing the green 5 m line, next to its three passed checks](docs/showcase/rover.webp)
 
-**New: bring your own AI provider.** Grok Build runs the show, and you can now also connect your own key for Grok, OpenAI, Anthropic, Google Gemini or OpenRouter, or a model on your own computer. [Try it without an account](#try-it).
+**New: bring your own AI provider.** Grok Build runs the show, and you can now also connect your own key for Grok, OpenAI, Anthropic, Google Gemini or OpenRouter, your own Claude Code, Codex or Antigravity, or a model on your own computer. [Try it without an account](#try-it).
 
 ## A design has to pass its test
 
@@ -68,6 +68,7 @@ The terminal prints the address when everything is ready. The app then asks what
 | Choice                                                    | What you need                                                                                    |
 | --------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
 | **Grok Build** (recommended)                              | The [command line tool](https://docs.grok.com/build/cli/headless-scripting) and your own sign-in |
+| **Claude Code**, or experimental: Codex and Antigravity   | The command line tool, signed in to your own account                                             |
 | **Grok, OpenAI, Claude, Google Gemini or OpenRouter**     | Your own API key                                                                                 |
 | **A model on your computer**, such as Ollama or LM Studio | The address of its server. The model has to support tools                                        |
 | **Scripted demo**                                         | Nothing. It plays a prepared design without an AI model                                          |
