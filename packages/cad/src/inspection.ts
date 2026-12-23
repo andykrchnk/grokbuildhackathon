@@ -101,9 +101,12 @@ function supported(mesh: MeshData, origin: Vector3) {
     );
 }
 
+type Solid = { volume: number; min: Vector3; max: Vector3 };
+
 // CAD faces duplicate rim vertices. Weld coincident points before finding
 // separate shells. An enclosed cavity has inward-facing triangles.
-function detachedSolid({ vertices, triangles }: MeshData) {
+// Answers with the solids beside the largest one, the biggest first.
+function looseSolids({ vertices, triangles }: MeshData) {
 
     const points = new Map<string, number>();
 
@@ -137,16 +140,40 @@ function detachedSolid({ vertices, triangles }: MeshData) {
         parents[root(c)] = first;
     }
 
-    const volumes = new Map<number, number>();
+    const solids = new Map<number, Solid>();
 
     for (const [a, b, c] of triangles) {
 
         const shell = root(a);
 
-        volumes.set(shell, (volumes.get(shell) ?? 0) + dot(vertices[a], cross(vertices[b], vertices[c])));
+        const solid = solids.get(shell) ?? { volume: 0, min: vertices[a], max: vertices[a] };
+
+        const corners = [solid.min, solid.max, vertices[a], vertices[b], vertices[c]];
+
+        const reach = (pick: (...values: number[]) => number) => ({
+            x: pick(...corners.map((p) => p.x)),
+            y: pick(...corners.map((p) => p.y)),
+            z: pick(...corners.map((p) => p.z)),
+        });
+
+        solids.set(shell, { volume: solid.volume + dot(vertices[a], cross(vertices[b], vertices[c])), min: reach(Math.min), max: reach(Math.max) });
     }
 
-    return [...volumes.values()].filter((v) => v > 1e-15).length > 1;
+    return [...solids.values()]
+        .filter(({ volume }) => volume > 1e-15)
+        .sort((a, b) => b.volume - a.volume)
+        .slice(1);
+}
+
+// Says where the loose solids are, in the millimetres of design.ts, because the name of
+// the part alone does not tell a model which of its many shapes hangs in the air.
+function whereabouts(loose: Solid[]) {
+
+    const mm = (value: number) => String(Number((value * 1000).toFixed(1)));
+
+    const places = loose.slice(0, 3).map(({ min, max }) => (['x', 'y', 'z'] as const).map((axis) => `${axis} ${mm(min[axis])} to ${mm(max[axis])}`).join(', '));
+
+    return `${loose.length} loose at ${places.join('; ')} mm${loose.length > places.length ? '; and more' : ''}`;
 }
 
 export function inspectDesign(design: CompiledDesign) {
@@ -159,7 +186,9 @@ export function inspectDesign(design: CompiledDesign) {
 
     for (const part of design.parts) {
 
-        if (endpoints.has(part.id) && detachedSolid(part.mesh)) warnings.push(part.id + ': disconnected solids. Fuse the pin or hub to its support with positive overlap.');
+        const loose = endpoints.has(part.id) ? looseSolids(part.mesh) : [];
+
+        if (loose.length) warnings.push(`${part.id}: disconnected solids, ${whereabouts(loose)}. Fuse each of them to the rest of the part with positive overlap.`);
     }
 
     for (const joint of design.joints) {
