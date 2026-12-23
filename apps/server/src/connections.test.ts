@@ -694,7 +694,7 @@ describe('Grok Build', () => {
             // Two clicks, one sign-in.
             const [first, second] = await Promise.all([signIn(undefined, 'grok-build'), signIn(undefined, 'grok-build')]);
 
-            expect(first).toEqual({ url: 'https://cursor.com/device/fixture' });
+            expect(first).toEqual({ url: 'https://accounts.x.ai/oauth2/device?user_code=fixture' });
             expect(second).toEqual(first);
             expect((await status()).signIn).toEqual({ provider: 'grok-build', url: first.url });
 

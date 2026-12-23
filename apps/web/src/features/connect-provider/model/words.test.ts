@@ -3,7 +3,7 @@ import { test } from 'node:test';
 
 import type { ConnectionStatus, ProviderOption } from '@repo/types';
 
-import { afterRemoving, beforeConnecting, beforeUsing, currentName, formTitle, keyPlace, modelInUse, ownership, terminalTitle } from './words.ts';
+import { afterRemoving, beforeConnecting, beforeUsing, currentName, formTitle, keyPlace, modelInUse, ownership, terminalTitle, whileSigningIn } from './words.ts';
 
 const options: ProviderOption[] = [
     { id: 'grok-build', name: 'Grok Build', detail: '', needs: 'sign-in', available: true },
@@ -70,4 +70,12 @@ test('the form is named after the provider, or says that the server is any', () 
 
     assert.equal(formTitle(options[1]), 'Connect OpenAI');
     assert.equal(formTitle(options[2]), 'Connect a local or other server');
+});
+
+test('the code of a sign-in page is told, because that page speaks of a terminal', () => {
+
+    assert.match(whileSigningIn('https://accounts.x.ai/oauth2/device?user_code=ABCD-EFGH'), /shows the code ABCD-EFGH, .*You need no terminal\./);
+
+    for (const url of [undefined, 'https://cursor.com/loginDeepControl?challenge=1', 'https://accounts.x.ai/oauth2/device?user_code=%3Cb%3Eclick%20here'])
+        assert.equal(whileSigningIn(url), 'Finish signing in in the browser tab that opened. This page goes on by itself.');
 });

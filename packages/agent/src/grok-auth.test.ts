@@ -29,34 +29,42 @@ test('status is signed out without auth.json', async () => {
     }
 });
 
-test('status is signed in when a refresh token is present', async () => {
+async function statusOf(content: unknown) {
 
     const loginHome = await home();
 
-    await writeFile(join(loginHome, '.grok', 'auth.json'), JSON.stringify({ 'cursor::session': { refresh_token: 'token', key: 'session-key' } }), { mode: 0o600 });
-
     try {
 
-        expect(await $$grokAuth.status({ loginHome })).toEqual({ signedIn: true });
+        await writeFile(join(loginHome, '.grok', 'auth.json'), JSON.stringify(content), { mode: 0o600 });
+
+        return (await $$grokAuth.status({ loginHome })).signedIn;
     } finally {
 
         await rm(loginHome, { recursive: true, force: true });
     }
+}
+
+test.each([
+    ['the public CLI, as on a server', { 'https://auth.x.ai::b1a00492-073a-47ea-816f-4c329264a828': { refresh_token: 'token', key: 'session-key', auth_mode: 'oidc' } }],
+    ['the service of a company', { 'https://acme.example.com/oauth::grok': { key: 'session-key', auth_mode: 'oidc' } }],
+    ['the CLI that shares its sign-in with Cursor', { 'cursor::session': { refresh_token: 'token', key: 'session-key' } }],
+    ['an older CLI', { cursorAuth: { session: { refresh_token: 'token', key: '' } } }],
+    ['one of several entries', { 'xai::api_key': { key: 'api-key' }, 'https://auth.x.ai::id': { key: 'session-key' } }],
+])('status finds the sign-in of %s', async (_name, content) => {
+
+    expect(await statusOf(content)).toBe(true);
 });
 
-test('status accepts the legacy cursorAuth.session shape', async () => {
+test.each([
+    ['nothing', {}],
+    ['no object', 'text'],
+    ['a sign-in without a token', { 'https://auth.x.ai::id': { key: '', refresh_token: '' } }],
+    ['only an API key', { 'xai::api_key': { key: 'api-key' }, 'cursor::api_key': { key: 'api-key' }, 'cursor::xai_api_key': { key: 'api-key' } }],
+    // The CLI itself no longer accepts this one.
+    ['only the sign-in of a time before the current service', { 'https://accounts.x.ai/sign-in': { key: 'old', auth_mode: 'web_login' } }],
+])('status is signed out when the file has %s', async (_name, content) => {
 
-    const loginHome = await home();
-
-    await writeFile(join(loginHome, '.grok', 'auth.json'), JSON.stringify({ cursorAuth: { session: { refresh_token: 'token', key: '' } } }), { mode: 0o600 });
-
-    try {
-
-        expect(await $$grokAuth.status({ loginHome })).toEqual({ signedIn: true });
-    } finally {
-
-        await rm(loginHome, { recursive: true, force: true });
-    }
+    expect(await statusOf(content)).toBe(false);
 });
 
 // What `grok login --device-code` writes, all of it to stderr.
@@ -66,6 +74,8 @@ const link = (url: string) =>
 const URL_SHOWN = 'https://accounts.x.ai/oauth2/device?user_code=ABCD-EFGH';
 
 const WAIT = 'exec sleep 60\n';
+
+const STORE = `echo '{"https://auth.x.ai::id":{"key":"session-key"}}' > "$HOME/.grok/auth.json"\n`;
 
 async function installed(login: string) {
 
@@ -77,7 +87,7 @@ async function installed(login: string) {
 test('login shows the link and ends when the user has signed in', async () => {
 
     await using machine = await installed(
-        `[ "$*" = 'login --device-code' ] || exit 9\necho $$ > "$HOME/pid"\n` + link(URL_SHOWN) + 'while [ ! -e "$HOME/confirmed" ]; do sleep 0.05; done\n',
+        `[ "$*" = 'login --device-code' ] || exit 9\necho $$ > "$HOME/pid"\n` + link(URL_SHOWN) + 'while [ ! -e "$HOME/confirmed" ]; do sleep 0.05; done\n' + STORE,
     );
 
     const session = await login(machine.options);
@@ -86,6 +96,16 @@ test('login shows the link and ends when the user has signed in', async () => {
     expect((await stat(join(machine.root, '.grok'))).mode & 0o777).toBe(0o700);
     await writeFile(join(machine.root, 'confirmed'), '');
     expect(await session.done).toBeUndefined();
+});
+
+test('a sign-in that leaves nothing behind says so instead of passing for a good one', async () => {
+
+    await using machine = await installed(link(URL_SHOWN) + 'sleep 0.2\n');
+
+    const error = await failure((await login(machine.options)).done);
+
+    expect(error.code).toBe('sign_in_failed');
+    expect(error.message).toContain('could not find');
 });
 
 test('login opens only links of known hosts', async () => {

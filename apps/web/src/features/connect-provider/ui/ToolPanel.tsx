@@ -11,7 +11,7 @@ import { FieldError } from '@/shared/ui/field';
 
 import { useConnect, useConnection, useToolSignIn } from '../model/connection';
 import { docsLabel, toolBadge, toolState } from '../model/problems';
-import { beforeUsing, ownership, terminalTitle } from '../model/words';
+import { beforeUsing, ownership, terminalTitle, whileSigningIn } from '../model/words';
 
 import { ProblemSteps, useCheckAgain } from './ProviderProblem';
 
@@ -103,11 +103,7 @@ export function ToolPanel({ status, option, titled = true, focus = false, onConn
     const intro = titled ? option.detail : current ? ownership(status) + '.' : beforeUsing(option);
 
     const text =
-        state === 'waiting'
-            ? 'Finish signing in in the browser tab that opened. This page goes on by itself.'
-            : shown
-              ? [shown.title, shown.detail, shown.hint].filter(Boolean).join('. ').replaceAll('..', '.')
-              : intro;
+        state === 'waiting' ? whileSigningIn(status.signIn?.url) : shown ? [shown.title, shown.detail, shown.hint].filter(Boolean).join('. ').replaceAll('..', '.') : intro;
 
     const error = signIn.failure ?? failure;
 

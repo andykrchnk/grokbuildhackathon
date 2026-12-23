@@ -84,7 +84,7 @@ export function createFakeApis(answers: Partial<Record<string, (call: ApiCall) =
     return { fetch, calls };
 }
 
-/** A program that answers like Grok Build. Its sign-in ends when a file named `finish` appears in its home, and a run does what the file `run` there says. */
+/** A program that answers like the public Grok Build that servers install. Its sign-in ends when a file named `finish` appears in its home, and a run does what the file `run` there says. */
 export async function writeFakeGrok(folder: string) {
 
     const executable = join(folder, 'grok');
@@ -93,19 +93,19 @@ export async function writeFakeGrok(folder: string) {
         executable,
         `#!/bin/sh
 case "$1" in
-    --version) echo "grok 2.0.21 (87734434fd21, public 1.0.112) [unified]" ;;
+    --version) echo "grok 1.0.112 (87734434fd21)" ;;
     models)
         if [ -f "$HOME/.grok/auth.json" ]; then
-            printf 'You are logged in with cursor.com.\\n\\nDefault model: grok-4.7\\n\\nAvailable models:\\n  * grok-4.7 (default)\\n  - composer-2.5\\n'
+            printf 'You are logged in with grok.com.\\n\\nDefault model: grok-4.7\\n\\nAvailable models:\\n  * grok-4.7 (default)\\n  - composer-2.5\\n'
         else
             printf 'You are not authenticated.\\n\\nDefault model: default\\n'
         fi ;;
     login)
-        printf 'Open this URL in a browser to sign in:\\n\\n  https://cursor.com/device/fixture\\n' >&2
+        printf 'Open this URL in a browser to sign in:\\n\\n  https://accounts.x.ai/oauth2/device?user_code=fixture\\n' >&2
         while [ ! -f "$HOME/finish" ]; do sleep 0.05; done
         if [ -s "$HOME/finish" ]; then exit 1; fi
         mkdir -p "$HOME/.grok"
-        echo '{"cursor::session":{"key":"fixture-session"}}' > "$HOME/.grok/auth.json" ;;
+        echo '{"https://auth.x.ai::fixture":{"key":"fixture-session"}}' > "$HOME/.grok/auth.json" ;;
     *) . "$HOME/run" ;;
 esac
 `,
@@ -120,7 +120,7 @@ esac
 export async function signInFakeGrok(home: string) {
 
     await mkdir(join(home, '.grok'), { recursive: true });
-    await writeFile(join(home, '.grok/auth.json'), JSON.stringify({ 'cursor::session': { key: 'fixture-session' } }), { mode: 0o600 });
+    await writeFile(join(home, '.grok/auth.json'), JSON.stringify({ 'https://auth.x.ai::fixture': { key: 'fixture-session' } }), { mode: 0o600 });
 }
 
 /** What the tools answer about their account, which belongs in no answer, store or log of TendonAI. */

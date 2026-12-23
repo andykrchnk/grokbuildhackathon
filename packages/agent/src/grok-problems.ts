@@ -50,6 +50,12 @@ export const problems = describeProblems(names, {
             message: 'Grok Build could not reach the sign-in service. Check the internet connection, then start the sign-in again.',
             steps: signIn,
         },
+        signInNotFound: {
+            code: 'sign_in_failed',
+            title: 'The sign-in was not found',
+            message: 'Grok Build finished signing in, but TendonAI could not find the sign-in. Start it again, or use a Grok API key.',
+            steps: signIn,
+        },
         noLink: {
             code: 'sign_in_failed',
             title: 'No sign-in link',

@@ -21,28 +21,23 @@ export type GrokAuthOptions = {
 
 export type GrokLoginSession = CliSignIn;
 
-function sessionFromAuth(data: object): object | undefined {
+// The CLI files each sign-in under the service it came from. The public one, which servers install, writes
+// `https://auth.x.ai::<client>`; the one that shares its sign-in with Cursor writes a name of its own. API
+// keys (`xai::api_key`) stand in the same file, and so can sign-ins from before the current service, whose
+// names have no client and which the CLI ignores.
+const SIGN_IN = /^(cursor::session|https:\/\/[^\s:]+(:\d+)?::\S+)$/;
 
-    // Current Grok Build CLI stores the SpaceXSI/Cursor session under this key.
-    if ('cursor::session' in data && data['cursor::session'] && typeof data['cursor::session'] === 'object') return data['cursor::session'];
+function sessionsIn(data: object): unknown[] {
 
-    // Older fixture / docs-shaped layout.
-    if (
-        'cursorAuth' in data &&
-        data.cursorAuth &&
-        typeof data.cursorAuth === 'object' &&
-        'session' in data.cursorAuth &&
-        data.cursorAuth.session &&
-        typeof data.cursorAuth.session === 'object'
-    ) {
+    // Docs and older fixtures nest it.
+    const older = 'cursorAuth' in data && data.cursorAuth && typeof data.cursorAuth === 'object' && 'session' in data.cursorAuth ? [data.cursorAuth.session] : [];
 
-        return data.cursorAuth.session;
-    }
-
-    return undefined;
+    return [...Object.entries(data).flatMap(([name, entry]) => (SIGN_IN.test(name) ? [entry] : [])), ...older];
 }
 
-function hasCredential(session: object) {
+function hasCredential(session: unknown) {
+
+    if (!session || typeof session !== 'object') return false;
 
     const refresh = 'refresh_token' in session && typeof session.refresh_token === 'string' && session.refresh_token.length > 0;
 
@@ -62,11 +57,7 @@ export async function status({ loginHome }: Pick<GrokAuthOptions, 'loginHome'>):
 
         const data: unknown = JSON.parse(raw);
 
-        if (!data || typeof data !== 'object') return { signedIn: false };
-
-        const session = sessionFromAuth(data);
-
-        return { signedIn: Boolean(session && hasCredential(session)) };
+        return { signedIn: Boolean(data && typeof data === 'object' && sessionsIn(data).some(hasCredential)) };
     } catch {
 
         return { signedIn: false };
@@ -149,7 +140,13 @@ async function begin({ executable, loginHome, runAs, timeoutMs = SIGN_IN_TIME, l
 
         if (failure) throw failure;
 
-        if (exit.code === 0) return;
+        if (exit.code === 0) {
+
+            // Without this the page would only ask for the sign-in again, and nobody would know why.
+            if (!(await status({ loginHome })).signedIn) throw fail('signInNotFound');
+
+            return;
+        }
 
         const known = explain(program.diagnosis());
 

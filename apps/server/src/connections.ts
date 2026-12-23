@@ -501,7 +501,9 @@ export function createConnections({ store, server, locked = false, limits, ...op
                     },
                     (error: unknown) => {
 
-                        if (isWanted()) state.signInProblem = signInFailed(error, setup);
+                        if (!isWanted()) return;
+                        state.signInProblem = signInFailed(error, setup);
+                        console.error('A sign-in to Grok Build failed: ' + state.signInProblem.title);
                     },
                 )
                 .finally(() => {
