@@ -832,6 +832,64 @@ test('rover must climb the ramp and finish in contact with the platform', { skip
     }
 });
 
+test(
+    'a rover drawn in place, with the origin of its chassis on the ground, passes like the same rover drawn around its origin',
+    { skip: process.env.CAD_INTEGRATION !== '1', timeout: 45000 },
+    async (t) => {
+
+        const root = await mkdtemp(join(tmpdir(), 'rover-'));
+
+        t.after(() => rm(root, { recursive: true, force: true }));
+
+        const example = new URL('../../../examples/vehicle/', import.meta.url);
+
+        const assembly = AssemblyDefinitionZod.parse(JSON.parse(await readFile(new URL('assembly.json', example), 'utf8')));
+
+        const design = await readFile(new URL('../ramp-rover/design.ts', example), 'utf8');
+
+        for (const joint of assembly.joints) if (joint.type === 'revolute' && joint.motor) joint.motor.targetVelocity = -10;
+
+        const chassis = assembly.parts.find((part) => part.id === 'chassis')!;
+
+        const height = chassis.transform.position.y;
+
+        // The same machine: only the chassis is described from another point.
+        const inPlace = structuredClone(assembly);
+
+        inPlace.parts.find((part) => part.id === 'chassis')!.transform.position.y = 0;
+
+        for (const joint of inPlace.joints) if (joint.partA === 'chassis') joint.frameA.position.y += height;
+
+        const moved = design.replace('return { chassis, wheel };', `return { chassis: chassis.translate([0, ${height * 1000}, 0]), wheel };`);
+
+        assert.notEqual(moved, design);
+
+        const plan = vehiclePlan('Drive a rover 5 m in 10 s up a 15° ramp');
+
+        const travels = await Promise.all(
+            [
+                { design, assembly },
+                { design: moved, assembly: inPlace },
+            ].map(async (input, index) => {
+
+                const target = { root, experimentId: 'rover-' + index, runtime: null };
+
+                await $$experiment.create(target, plan);
+
+                const source = $$cad.validateSource(input);
+
+                const { evaluation } = await $$harness.runIteration(target, plan.task.simulation!, { source, design: await $$harness.createSandbox().compile(source) });
+
+                assert.equal(evaluation.passed, true);
+
+                return evaluation.metrics.find((m) => m.metric === 'platformTravel')!.value;
+            }),
+        );
+
+        assert.ok(travels[0] > 2 && Math.abs(travels[0] - travels[1]) < 0.1, travels.join(' and '));
+    },
+);
+
 test('vehicle optimization retains the better source and replays each measured attempt', { skip: process.env.CAD_INTEGRATION !== '1', timeout: 45000 }, async (t) => {
 
     const root = await mkdtemp(join(tmpdir(), 'vehicle-'));

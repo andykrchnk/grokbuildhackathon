@@ -1,4 +1,4 @@
-import { DesignFormatError, type EnvironmentObject, type SimulationResult, type ExperimentInput, type CompiledDesign } from '@repo/types';
+import { DesignFormatError, type EnvironmentObject, type SimulationResult, type ExperimentInput, type CompiledDesign, type Transform } from '@repo/types';
 
 const numbers = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten'];
 
@@ -69,11 +69,34 @@ function course(metres: number, spec?: CourseSpec): EnvironmentObject[] {
     ];
 }
 
-export function platformTravel({ frames }: SimulationResult, objects: EnvironmentObject[]) {
+/** How high the middle of a part's body is in the world. Its origin says nothing about that: it can lie anywhere, such as on the ground below the part. */
+function middleHeight({ mesh }: Pick<CompiledDesign['parts'][number], 'mesh'>, { position, rotation: q }: Transform) {
+
+    const [x, y, z] = (['x', 'y', 'z'] as const).map((axis) => {
+
+        let low = Infinity,
+            high = -Infinity;
+
+        for (const vertex of mesh.vertices) {
+
+            low = Math.min(low, vertex[axis]);
+            high = Math.max(high, vertex[axis]);
+        }
+
+        return (low + high) / 2;
+    });
+
+    return position.y + 2 * (q.x * q.y + q.w * q.z) * x + (1 - 2 * (q.x * q.x + q.z * q.z)) * y + 2 * (q.y * q.z - q.x * q.w) * z;
+}
+
+/** How far the chassis got onto the platform at the end, or 0 when it did not climb the course or its body is not above the platform. */
+export function platformTravel({ frames }: SimulationResult, objects: EnvironmentObject[], { parts }: Pick<CompiledDesign, 'parts'>) {
 
     const platform = objects.find((o) => o.id === 'platform');
 
-    if (platform?.shape.type !== 'box') return 0;
+    const chassis = parts.find((part) => part.id === 'chassis');
+
+    if (platform?.shape.type !== 'box' || !chassis) return 0;
 
     const rise = platform.transform.position.y + platform.shape.size.y / 2;
 
@@ -81,16 +104,16 @@ export function platformTravel({ frames }: SimulationResult, objects: Environmen
 
     const finish = frames[frames.length - 1];
 
-    const chassis = finish.transforms.chassis.position;
+    const pose = finish.transforms.chassis;
 
     if (
         !frames.some((f) => f.environmentContacts?.some((id) => id === 'ramp' || id.startsWith('section-'))) ||
         !finish.environmentContacts?.includes('platform') ||
-        chassis.y < rise
+        middleHeight(chassis, pose) < rise
     )
         return 0;
 
-    return Math.max(0, chassis.x - platformStart);
+    return Math.max(0, pose.position.x - platformStart);
 }
 
 // Only opt into automatic runs when both a distance and a deadline are explicit.

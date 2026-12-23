@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import type { CompiledDesign } from '@repo/types';
+import type { CompiledDesign, EnvironmentObject, SimulationResult } from '@repo/types';
 
-import { fourBarProblems } from './requirements.ts';
+import { fourBarProblems, platformTravel } from './requirements.ts';
 
 type Design = Pick<CompiledDesign, 'parts' | 'joints'>;
 
@@ -52,4 +52,53 @@ test('a load without a joint and a mechanism on a moving vehicle are fine', () =
     const car = build([], ['base', 'crank', 'coupler', 'rocker', 'wheel'], [...links, ['base', 'wheel']]);
 
     assert.deepEqual(fourBarProblems(car, 'A car with four bar suspension'), []);
+});
+
+const flat = { x: 0, y: 0, z: 0, w: 1 };
+
+/** A platform that starts at X = 3 m with its top 0.5 m above the ground. */
+const platform = [
+    { id: 'platform', shape: { type: 'box', size: { x: 30, y: 0.2, z: 3 } }, transform: { position: { x: 18, y: 0.4, z: 0 }, rotation: flat } },
+] as EnvironmentObject[];
+
+/** A chassis of 10 cm whose body reaches from `low` up, seen from its own origin. */
+function chassis(low: number) {
+
+    const vertices = [low, low + 0.1].flatMap((y) => [-0.3, 0.3].flatMap((x) => [-0.1, 0.1].map((z) => ({ x, y, z }))));
+
+    return { parts: [{ id: 'chassis', mesh: { vertices, triangles: [] } }] } as unknown as CompiledDesign;
+}
+
+/** A run that ends with the origin of the chassis at this place. */
+function run(x: number, y: number, { contacts = ['platform'], rotation = flat, before = ['ground', 'ramp'] } = {}) {
+
+    return {
+        frames: [{ environmentContacts: before }, { environmentContacts: contacts, transforms: { chassis: { position: { x, y, z: 0 }, rotation } } }],
+    } as unknown as SimulationResult;
+}
+
+const near = (value: number, expected: number) => assert.ok(Math.abs(value - expected) < 1e-9, `${value} instead of ${expected}`);
+
+test('a rover on the platform counts wherever the origin of its chassis is', () => {
+
+    // The same body, 5 to 15 cm above the platform: drawn around its origin, drawn in place above the ground, and hanging below its origin.
+    near(platformTravel(run(7.5, 0.6), platform, chassis(-0.05)), 4.5);
+    near(platformTravel(run(7.5, 0.499), platform, chassis(0.051)), 4.5);
+    near(platformTravel(run(7.5, 1), platform, chassis(-0.45)), 4.5);
+});
+
+test('a chassis below the top of the platform does not count, not even with its origin above it', () => {
+
+    assert.equal(platformTravel(run(7.5, 0.4), platform, chassis(-0.05)), 0);
+    assert.equal(platformTravel(run(7.5, 0.8), platform, chassis(-0.45)), 0);
+    // On its back, so a body that is drawn above its origin is now below it.
+    assert.equal(platformTravel(run(7.5, 0.52, { rotation: { x: 0, y: 0, z: 1, w: 0 } }), platform, chassis(0.05)), 0);
+});
+
+test('a rover has to climb the course and end in contact with the platform', () => {
+
+    assert.equal(platformTravel(run(7.5, 0.6, { before: ['ground'] }), platform, chassis(-0.05)), 0);
+    assert.equal(platformTravel(run(7.5, 0.6, { contacts: [] }), platform, chassis(-0.05)), 0);
+    assert.equal(platformTravel(run(2.5, 0.6), platform, chassis(-0.05)), 0);
+    assert.equal(platformTravel(run(7.5, 0.6), [], chassis(-0.05)), 0);
 });

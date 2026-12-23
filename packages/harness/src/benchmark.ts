@@ -181,7 +181,7 @@ async function run({ root, challengeId, fixtureId, sandbox }: BenchmarkRoot & { 
         if (challenge.input.objectives.some((objective) => objective.metric === 'platformTravel'))
             simulation.frames[simulation.frames.length - 1].measurements.push({
                 metric: 'platformTravel',
-                value: platformTravel(simulation, challenge.input.environment.objects),
+                value: platformTravel(simulation, challenge.input.environment.objects, design),
                 unit: 'm',
             });
 

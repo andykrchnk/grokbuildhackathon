@@ -322,7 +322,7 @@ async function probe(context: HarnessContext, design: CompiledDesign, input: Pro
 
     if (measured) simulation.frames[simulation.frames.length - 1].measurements.push(...$$metrics.measure(design, simulation, measured));
 
-    if (official) measureCourse(simulation, { objectives, environment });
+    if (official) measureCourse(simulation, design, { objectives, environment });
 
     const evaluation = official && objectives.length ? $$evaluation.evaluate(simulation, objectives, { tests }) : undefined;
 
@@ -372,11 +372,11 @@ function checkVehicle(design: CompiledDesign, settings: SimulationConfig, { test
 }
 
 /** Adds how far the vehicle got onto the platform at the end of its course. */
-function measureCourse(simulation: SimulationResult, { objectives, environment }: Pick<Experiment, 'objectives' | 'environment'>) {
+function measureCourse(simulation: SimulationResult, design: CompiledDesign, { objectives, environment }: Pick<Experiment, 'objectives' | 'environment'>) {
 
     if (!hasCourse({ objectives })) return;
 
-    simulation.frames[simulation.frames.length - 1].measurements.push({ metric: 'platformTravel', value: platformTravel(simulation, environment.objects), unit: 'm' });
+    simulation.frames[simulation.frames.length - 1].measurements.push({ metric: 'platformTravel', value: platformTravel(simulation, environment.objects, design), unit: 'm' });
 }
 
 function validateBinding(plan: TestPlan, design: { parts: readonly { id: string }[] }, input: unknown) {
@@ -450,7 +450,7 @@ async function runIteration(context: HarnessContext, config: SimulationConfig, i
 
     if (binding) simulation.binding = binding;
 
-    measureCourse(simulation, experiment);
+    measureCourse(simulation, design, experiment);
 
     if (tests) simulation.frames[simulation.frames.length - 1].measurements.push(...$$metrics.measure(design, simulation, tests));
     context.emit?.({ ...event(), type: 'simulation.completed', frameCount: simulation.frames.length });
