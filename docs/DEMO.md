@@ -20,7 +20,7 @@ node -p "JSON.stringify(require('./docs/evidence/input.json').task.simulation)" 
 bun apps/cli/src/main.ts iterate --workspace "$work" --input "$work/config.json" --json
 ```
 
-Look for `evaluation.passed` and compare the measurements with [the saved evaluation](evidence/evaluation.json). Expect about **8.534 m** forward, **15.003°** peak tilt and **4.834 m** on the platform. Each run creates new IDs. Inspect `$work/iterations/<id>/` for the source, compiled assembly, simulation frames and evaluation. The CLI sends design code to the Docker runner. Never import it into the host process.
+Look for `evaluation.passed` and compare the measurements with [the saved evaluation](evidence/evaluation.json). Expect about **8.602 m** forward, **15.013°** peak tilt and **4.902 m** on the platform. The recorded run measured 8.534 m, 15.003° and 4.834 m. The simulation has changed a little since then, and the design still passes. Each run creates new IDs. Inspect `$work/iterations/<id>/` for the source, compiled assembly, simulation frames and evaluation. The CLI sends design code to the Docker runner. Never import it into the host process.
 
 ## See a failure and a correction
 

@@ -1,12 +1,54 @@
 # TendonAI
 
-**Build hardware like software.** Give a mechanical design a test it has to pass. Grok Build writes the CAD and assembly, TendonAI runs the mechanism in a physics simulation, and the agent can revise the design using measured failures.
+**Build hardware like software, powered by [Grok Build](docs/GROK.md).** Describe a mechanism and the test it has to pass. Grok writes the CAD and the assembly, TendonAI runs the mechanism in a physics simulation, and Grok revises the design using what was measured.
+
+![Rover designed by Grok climbing the ramp and crossing the green 5 m line, next to its three passed checks](docs/showcase/rover.webp)
+
+## A design has to pass its test
 
 > Design a four-wheel electric rover that travels 5 metres within 10 seconds, climbs a 15-degree ramp and reaches the elevated platform without tipping over.
 
-![Grok-designed rover climbing the ramp in the TendonAI workspace, with the assembly tree and measured requirements](docs/evidence/grok.jpg)
+Grok Build designed the rover above from this prompt, and it passed on its first scored iteration. The original run measured **8.534 m in 10 simulated seconds**. Rebuilt from the same files with today's engine, as shown here, it travels 8.602 m. [Rebuild the exact design](docs/DEMO.md) without an AI account, or [inspect the original measurements](docs/evidence/evaluation.json).
 
-This rover travelled **8.534 m in 10 simulated seconds**. It passed on its first scored iteration. [Rebuild the exact design](docs/DEMO.md) without a Grok account, or [inspect the measurements](docs/evidence/evaluation.json). A separate [two-run experiment](docs/EXPERIMENTS.md) shows what changes when the rover falls short.
+When a design falls short, the measurements go into the next attempt:
+
+![Reference rover on the ramp with its second attempt compared to the first: 9.716 m instead of 1.795 m](docs/showcase/attempts.webp)
+
+This comparison is scripted so that anyone can repeat it: the first attempt stops at 1.795 m, the second one turns its wheels faster and passes. The [experiment log](docs/EXPERIMENTS.md) keeps live model decisions and scripted runs apart.
+
+## Take a look around
+
+### Agents work as a team
+
+![Four agents build a rover: they ask each other questions, and tags on the model show who works on what](docs/showcase/team.webp)
+
+The lead splits the work, specialists build and review at the same time, and tags on the model show who works on what. They ask each other questions, and a reviewer can send work back. _Recorded in the local demo at about four times the speed. The demo plays a script without an AI model, but the CAD, the simulation and the stress test in it are real._
+
+### Everything moves in the simulation
+
+![The desk crane turns around its tower while its hook swings out](docs/showcase/crane.webp)
+
+Motors, joints, gravity and contacts come from [Rapier](packages/physics/src/index.ts). The crane turns on its own motor and the hook swings along. A team of agents designed it, here with a Claude model. The prompt was in Slovak, so its parts have Slovak names.
+
+### See where a part gives way
+
+![Lattice boom of a desk crane in the stress test. The load grows to five times the everyday load, the boom bends and its colors turn from blue to red](docs/showcase/stress-test.webp)
+
+The load on the boom of the crane (_Výložník_) grows to five times the everyday load. The bending is exaggerated: the tip really moves about 0.13 mm.
+
+| Overloaded                                                                                                   | On a phone                                                                                     |
+| ------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------- |
+| ![Sensor mast bent under too much load, red at its foot, overloaded 1.15 times](docs/showcase/overload.webp) | <img src="docs/showcase/phone.webp" width="220" alt="The stress test of the crane on a phone"> |
+
+The [stress test](docs/engineering.md#stress-test) proposes how the part is held and loaded, then shows the stress, the bending and the load at which the part gives way. It is an estimate and says what it is unsure about.
+
+### Pick the look and take the model with you
+
+| Materials, light theme                                                                              | Who talked to whom                                                                           |
+| --------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| ![Desk crane in the light theme with the material editor of its boom](docs/showcase/materials.webp) | ![Map of the four agents with the number of notes between them](docs/showcase/team-map.webp) |
+
+Export the design as STL for 3D printing or as STEP for other CAD programs. Dictate a prompt or talk to the agents.
 
 ## What happens after a prompt?
 
@@ -74,7 +116,7 @@ MONGODB_TEST_URI='mongodb://127.0.0.1:27017' pnpm --filter @repo/server test
 
 ## Scope
 
-The current prototype tests rigid-body motion, contact and selected dimensions. A [stress test](docs/engineering.md#stress-test) estimates how much a single part can take under a steady load. Neither can certify strength, fatigue, manufacturing tolerances or safety. Unsupported checks remain unverified. Saved artifacts include source files, meshes, simulation frames and evaluations. [STEP and STL export](packages/cad/src/index.ts) are still stubs.
+The current prototype tests rigid-body motion, contact and selected dimensions. A [stress test](docs/engineering.md#stress-test) estimates how much a single part can take under a steady load. Neither can certify strength, fatigue, manufacturing tolerances or safety. Unsupported checks remain unverified. Saved artifacts include source files, meshes, simulation frames and evaluations. A design can be [exported as STEP or STL](packages/cad/src/index.ts).
 
 | Read next                                    | What to look for                                   |
 | -------------------------------------------- | -------------------------------------------------- |
