@@ -73,6 +73,8 @@ The terminal prints the address when everything is ready. The app then asks what
 | **A model on your computer**, such as Ollama or LM Studio | The address of its server. The model has to support tools                                        |
 | **Scripted demo**                                         | Nothing. It plays a prepared design without an AI model                                          |
 
+![The choice of the AI provider. Grok Build is recommended and ready, Claude Code is ready, Codex is not installed and Antigravity needs an update](docs/showcase/providers.webp)
+
 Your key stays on your computer, in a file that only your user can read, and goes to nobody but the provider you picked. You can switch or remove the provider in the app at any time. [More about providers](docs/PROVIDERS.md), including your own server.
 
 Designs run as code on your computer in this mode, without the Docker sandbox. Use it for your own designs only.
