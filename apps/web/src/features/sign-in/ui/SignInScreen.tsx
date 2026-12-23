@@ -17,6 +17,7 @@ import { useLocalSignIn, useLocalSignInOffer, useServiceSignIn, useSignIn, type 
 import { endArrival, useArrival, type Deleted } from '../model/arrival';
 import { backTo, describeFailure } from '../model/callback';
 
+import { Award } from './Award';
 import { PasswordForm } from './PasswordForm';
 import { ServiceButton, tall } from './ServiceButton';
 
@@ -41,6 +42,8 @@ function Machine() {
                     className="absolute top-1/2 left-1/2 aspect-[1200/630] w-[max(211%,190.5cqh)] max-w-none -translate-x-3/4 -translate-y-1/2"
                 />
             </picture>
+            {/* The picture is dark in the light theme too, so the text on it is always light. */}
+            <Award className="absolute right-8 bottom-8 [--foreground:#ecedef] [--muted-foreground:#969aa3]" />
         </div>
     );
 }
@@ -194,6 +197,7 @@ export function SignInScreen({ providers, passwords, ended }: SignInScreenProps)
                         </div>
                         {error && <FieldError errors={[{ message: error }]} />}
                     </div>
+                    <Award className="min-[960px]:hidden" />
                     <footer className={cn('flex flex-col items-start gap-2 text-muted-foreground', typeClass('caption'))}>
                         {providers.length ? (
                             <p className="text-pretty">
