@@ -54,7 +54,7 @@ Export the design as STL for 3D printing or as STEP for other CAD programs. Dict
 
 ## Try it
 
-You need [Node 24](https://nodejs.org), [Bun](https://bun.sh) and pnpm. There is no account to create, and neither Docker nor a database to set up.
+You need [Node 24](https://nodejs.org), [Bun](https://bun.sh) 1.2.20 or newer and pnpm 9.0.2. There is no account to create, and neither Docker nor a database to set up.
 
 ```sh
 git clone https://github.com/andykrchnk/grokbuildhackathon.git
