@@ -532,7 +532,10 @@ for (const wire of WIRES) {
 
             test(name + ' is asked again with the same conversation', async () => {
 
-                const { bodies, events, error } = await converse(wire, [failure, say('Done.')], { stallMs: 60 });
+                // After a tenth of this time without news a run says that it still thinks, so only the silent stream gets a short one.
+                const stallMs = name === 'a silent stream' ? 1000 : 20_000;
+
+                const { bodies, events, error } = await converse(wire, [failure, say('Done.')], { stallMs });
 
                 expect(error).toBeUndefined();
                 expect(lines(events)).toEqual(['agent.started', 'agent.progress: ' + RETRY, 'agent.message: Done.']);
