@@ -17,3 +17,4 @@ export * from './program.ts';
 export * from './strength.ts';
 export * from './grade-names.ts';
 export * from './stress.ts';
+export * from './account.ts';

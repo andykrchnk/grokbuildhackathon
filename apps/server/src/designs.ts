@@ -6,7 +6,7 @@ import { bringBack, withdraw, type Storage } from './locate.ts';
 
 import type { Collection, Db } from 'mongodb';
 
-// Named designs (projects). The demo has no sign-in, so designs have no owner.
+// Named designs (projects). Each lies in a workspace: the one the team shares or the private one of an account.
 
 export interface DesignDocument {
     id: string;
@@ -14,6 +14,8 @@ export interface DesignDocument {
     /** Set while the name is only a placeholder. */
     unnamed?: true;
     experimentId?: string;
+    /** The account it belongs to; absent for the designs the team shares. */
+    workspace?: string;
     /** Last message sequence number handed out; incremented atomically. */
     messageSeq: number;
     createdAt: Date;
@@ -88,6 +90,12 @@ async function create({ db, name }: { db: Db; name?: string }): Promise<DesignRe
     await (await collection({ db })).insertOne({ ...document });
 
     return toRecord(document);
+}
+
+/** Whose design it is, removed or not; null when there is none. */
+async function ownerOf({ db, ...by }: { db: Db } & ({ designId: string } | { experimentId: string })) {
+
+    return (await collection({ db })).findOne('designId' in by ? { id: by.designId } : { experimentId: by.experimentId }, { projection: { workspace: 1 } });
 }
 
 /** All designs, most recently updated first. */
@@ -196,4 +204,4 @@ async function touch({ db, experimentId }: { db: Db; experimentId: string }) {
     await (await collection({ db })).updateOne({ experimentId }, { $set: { updatedAt: new Date() } });
 }
 
-export const $$designs = { create, list, get, rename, remove, restore, nameUnnamed, reserveExperiment, releaseExperiment, nextSeq, touch } as const;
+export const $$designs = { create, list, ownerOf, get, rename, remove, restore, nameUnnamed, reserveExperiment, releaseExperiment, nextSeq, touch } as const;

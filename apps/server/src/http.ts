@@ -1,9 +1,9 @@
-import { execFileSync } from 'node:child_process';
 import { normalize, resolve, sep } from 'node:path';
 
 import { $$experiment, $$harness, type DesignSandbox } from '@repo/harness';
 
 import { createAuth, type Auth, type SessionRevocations } from './auth.ts';
+import { checkCadIsolation } from './cad-guard.ts';
 import { createConnections, type ConnectionsOptions } from './connections.ts';
 import { exportResponse } from './export.ts';
 import { createApp, createContext } from './index.ts';
@@ -255,32 +255,6 @@ function createRevocations(db: Db): SessionRevocations {
     };
 }
 
-// Proves at startup that the CAD compiler's user cannot read the server's environment.
-function checkCadUser(env: Env) {
-
-    const uid = env.CAD_UID;
-
-    if (env.CAD_RUNTIME !== 'process' || !uid || process.getuid?.() !== 0) return;
-
-    try {
-
-        const probe = "let r='readable';try{require('fs').readFileSync('/proc/1/environ')}catch{r='protected'}console.log(process.getuid()+' '+r)";
-
-        const [user, environment] = execFileSync('setpriv', ['--reuid=' + uid, '--regid=' + (env.CAD_GID ?? uid), '--clear-groups', '--no-new-privs', 'node', '-e', probe], {
-            encoding: 'utf8',
-            timeout: 10000,
-            env: { PATH: env.PATH },
-        })
-            .trim()
-            .split(' ');
-
-        console.log(`CAD compiler runs as uid ${user}; server environment ${environment}.`);
-    } catch {
-
-        console.error('CAD compiler user switch failed; designs will not build.');
-    }
-}
-
 export interface StartOptions {
     env: Env;
     db: Db;
@@ -347,7 +321,7 @@ export async function startServer({ env, db, closeDb, root, hostname, port, conn
         production: env.NODE_ENV === 'production',
     });
 
-    checkCadUser(env);
+    checkCadIsolation(env);
 
     function listen() {
 
