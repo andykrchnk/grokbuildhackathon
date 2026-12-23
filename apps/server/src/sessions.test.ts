@@ -2,10 +2,10 @@ import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:f
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { expect, test } from 'bun:test';
+import { expect, spyOn, test } from 'bun:test';
 
 import { $$grok, type AgentProvider, type HostTool, type RunOptions } from '@repo/agent';
-import { $$experiment, teamInstructions, type DesignSandbox } from '@repo/harness';
+import { $$experiment, $$harness, teamInstructions, type DesignSandbox } from '@repo/harness';
 import {
     recordActivity,
     recordTeam,
@@ -1431,6 +1431,52 @@ for (const first of ['quick', 'files'] as const) {
         }
     });
 }
+
+test('the motion plays from its first frame on, however long its simulation had to wait', async () => {
+
+    const root = await mkdtemp(join(tmpdir(), 'playback-test-'));
+
+    const target = { root, experimentId: 'queue' };
+
+    const ctx = createContext(root, { async *run() {}, async cancel() {} }, { compile: () => Promise.reject(new Error('Nothing to build')) });
+
+    const done = Promise.withResolvers<void>();
+
+    const shown: { time: number; at: number }[] = [];
+
+    ctx.store.emit = (event) => {
+
+        if (event.type === 'agent.motion') shown.push({ time: event.time, at: performance.now() });
+
+        if (event.type === 'agent.completed' || event.type === 'agent.failed') done.resolve();
+    };
+
+    const engine = spyOn($$harness, 'design').mockImplementation(async (_, { live }) => {
+
+        const show = live!({ assembly: { name: 'Lever', groups: [] }, parts: [] }, { timeStep: 0.1, steps: 4 });
+
+        // The simulations of others go first.
+        await Bun.sleep(150);
+
+        for (const step of [0, 4]) await show({ step, transforms: {}, measurements: [] });
+
+        return true;
+    });
+
+    try {
+
+        await $$experiment.create(target, { task: { requirements: 'Turn' }, environment: { gravity: { x: 0, y: -9.81, z: 0 }, objects: [] }, objectives: [] });
+        await ctx.sessions?.sendMessage(target.experimentId, 'Turn', { live: true });
+        await done.promise;
+        expect(shown.map(({ time }) => time)).toEqual([0, 0.4]);
+        // It plays at four times its speed. A timer may be a little early.
+        expect(shown[1]!.at - shown[0]!.at).toBeGreaterThan(90);
+    } finally {
+
+        engine.mockRestore();
+        await rm(root, { recursive: true, force: true });
+    }
+});
 
 test('first four-bar draft overlaps planning and is discarded if tests are invalid', async () => {
 

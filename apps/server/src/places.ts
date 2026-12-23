@@ -2,7 +2,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 import { TRPCError } from '@trpc/server';
 
-import { PLACE_PATIENCE_MS, PLACES, REQUESTS_PER_MINUTE, RUNS_PER_DAY } from './limits.ts';
+import { MAX_WAITING, PLACE_PATIENCE_MS, PLACES, REQUESTS_PER_MINUTE, RUNS_PER_DAY, type Shares } from './limits.ts';
 import { createTally } from './tally.ts';
 
 import type { Workspace } from './access.ts';
@@ -12,6 +12,9 @@ import type { Workspace } from './access.ts';
 // never take them.
 
 export type Work = keyof typeof PLACES;
+
+/** What a request can wait for. How long somebody else's run takes, nobody knows. */
+export type Brief = Exclude<Work, 'run'>;
 
 /** What somebody reads who finds no place: because of their own work, or because of the work of others. */
 const REFUSALS: Record<Work, { own: string; others: string }> = {
@@ -47,13 +50,21 @@ const REFUSALS: Record<Work, { own: string; others: string }> = {
         own: 'The team is still answering you. Try again in a moment.',
         others: 'The team is talking to others. Try again in a moment.',
     },
+    model: {
+        own: 'Another model of yours is still being loaded. Try again in a moment.',
+        others: 'Other models are still being loaded. Try again in a moment.',
+    },
+    request: {
+        own: 'Too many requests at once. Try again in a moment.',
+        others: 'Too many people are here right now. Try again in a few minutes.',
+    },
     stream: {
         own: 'TendonAI is open in too many tabs. Close a few of them, then reload this page.',
         others: 'Too many people are here right now. Try again in a few minutes.',
     },
     create: {
-        own: 'Another project of yours is still being created. Try again in a moment.',
-        others: 'Other projects are still being created. Try again in a moment.',
+        own: 'Another project of yours is still being created or deleted. Try again in a moment.',
+        others: 'Other projects are still being created or deleted. Try again in a moment.',
     },
 };
 
@@ -63,7 +74,9 @@ const CLOSING_MS = 120_000;
 const tooMany = (message: string) => new TRPCError({ code: 'TOO_MANY_REQUESTS', message });
 
 export interface PlacesOptions {
+    shares?: Record<Work, Shares>;
     patienceMs?: number;
+    maxWaiting?: number;
     runsPerDay?: number;
     requestsPerMinute?: number;
     closingMs?: number;
@@ -71,9 +84,19 @@ export interface PlacesOptions {
 
 export type Places = ReturnType<typeof createPlaces>;
 
-export function createPlaces({ patienceMs = PLACE_PATIENCE_MS, runsPerDay = RUNS_PER_DAY, requestsPerMinute = REQUESTS_PER_MINUTE, closingMs = CLOSING_MS }: PlacesOptions = {}) {
+export function createPlaces({
+    shares = PLACES,
+    patienceMs = PLACE_PATIENCE_MS,
+    maxWaiting = MAX_WAITING,
+    runsPerDay = RUNS_PER_DAY,
+    requestsPerMinute = REQUESTS_PER_MINUTE,
+    closingMs = CLOSING_MS,
+}: PlacesOptions = {}) {
 
     const taken = new Map<Work, Map<Workspace, number>>();
+
+    /** Who waits for a place. The account whose turn is next comes first. */
+    const queues = new Map<Work, Map<Workspace, (() => void)[]>>();
 
     const runs = createTally(24 * 60 * 60_000);
 
@@ -90,7 +113,7 @@ export function createPlaces({ patienceMs = PLACE_PATIENCE_MS, runsPerDay = RUNS
     /** Why there is no place, or undefined when there is one. */
     function refusal(workspace: Workspace, work: Work) {
 
-        const { team = Infinity, each, accounts = Infinity }: { team?: number; each: number; accounts?: number } = PLACES[work];
+        const { team = Infinity, each, accounts = Infinity } = shares[work];
 
         const { own, others } = REFUSALS[work];
 
@@ -136,17 +159,73 @@ export function createPlaces({ patienceMs = PLACE_PATIENCE_MS, runsPerDay = RUNS
 
             if (left) holders.set(workspace, left);
             else holders.delete(workspace);
+            callNext(work);
         };
     }
 
-    /** Takes a place as soon as there is one, and refuses only after a while. */
-    async function takeSoon(workspace: Workspace, work: Work, signal?: AbortSignal) {
+    /** Hands free places to those who wait. The accounts take turns, so many requests of one do not hold up the others. */
+    function callNext(work: Work) {
 
-        for (const until = Date.now() + patienceMs; !isFree(workspace, work) && Date.now() < until;) await delay(50, undefined, { signal });
+        const queue = queues.get(work);
+
+        for (const [workspace, own] of [...(queue ?? [])]) {
+
+            if (!isFree(workspace, work)) continue;
+
+            const [next, ...rest] = own;
+
+            queue?.delete(workspace);
+
+            if (rest.length) queue?.set(workspace, rest);
+            next();
+        }
+    }
+
+    /** Takes a place as soon as there is one. An account is refused after a while or when too many of its requests wait already, the team never is. */
+    async function takeSoon(workspace: Workspace, work: Brief, signal?: AbortSignal) {
 
         signal?.throwIfAborted();
 
-        return take(workspace, work);
+        const queue = queues.get(work) ?? new Map<Workspace, (() => void)[]>();
+
+        queues.set(work, queue);
+
+        const ahead = queue.get(workspace) ?? [];
+
+        if (!ahead.length && isFree(workspace, work)) return take(workspace, work);
+
+        const isTeam = workspace === 'team';
+
+        if (!isTeam && ahead.length >= maxWaiting) throw tooMany(REFUSALS[work].own);
+
+        const { promise, resolve, reject } = Promise.withResolvers<() => void>();
+
+        const enter = () => resolve(take(workspace, work));
+
+        function giveUp(reason: unknown) {
+
+            const others = (queue.get(workspace) ?? []).filter((waiting) => waiting !== enter);
+
+            if (others.length) queue.set(workspace, others);
+            else queue.delete(workspace);
+            reject(reason);
+        }
+
+        const cancel = () => giveUp(signal?.reason);
+
+        const timer = isTeam ? undefined : setTimeout(() => giveUp(tooMany(refusal(workspace, work) ?? REFUSALS[work].own)), patienceMs);
+
+        queue.set(workspace, [...ahead, enter]);
+        signal?.addEventListener('abort', cancel, { once: true });
+
+        try {
+
+            return await promise;
+        } finally {
+
+            clearTimeout(timer);
+            signal?.removeEventListener('abort', cancel);
+        }
     }
 
     /** Notes that a run has started, for the number of a day. */

@@ -6,12 +6,12 @@ import { $$experiment, $$harness, type DesignSandbox } from '@repo/harness';
 import { createAccountEraser } from './account-erase.ts';
 import { createAuth, type Auth, type SessionRevocations } from './auth.ts';
 import { checkCadIsolation } from './cad-guard.ts';
-import { createCleanUp, keepClean } from './clean-up.ts';
+import { createCleanUp, keepClean, ownsAccounts } from './clean-up.ts';
 import { createConnections, type ConnectionsOptions } from './connections.ts';
 import { exportResponse } from './export.ts';
 import { createApp, createContext } from './index.ts';
 import { createPasskeys, type Passkeys } from './passkeys.ts';
-import { isLoopbackAddress, isLoopbackRequest } from './request.ts';
+import { clientAddress, createGate, isLoopbackAddress, isLoopbackRequest, readBody } from './request.ts';
 
 import type { Db } from 'mongodb';
 import type { Workspace } from './access.ts';
@@ -71,7 +71,8 @@ async function serveWeb(request: Request, webDist: string | undefined) {
         return new Response('Bad request', { status: 400 });
     }
 
-    if (decoded.includes('\0')) return new Response('Bad request', { status: 400 });
+    // The system refuses to look for a file with a name that long.
+    if (decoded.includes('\0') || decoded.length > 500) return new Response('Bad request', { status: 400 });
 
     const path = normalize(decoded).replace(/^[/\\]+/, '');
 
@@ -146,6 +147,8 @@ function crossSite(request: Request) {
     }
 }
 
+const isEventStream = (response: Response) => response.headers.get('content-type')?.startsWith('text/event-stream') === true;
+
 // How long a live stream may go on after its session ended.
 const SESSION_CHECK_MS = 15_000;
 
@@ -184,7 +187,7 @@ export async function whileSignedIn(request: Request, { auth, places, respond, e
         throw error;
     }
 
-    if (signal.aborted || !response.body || !response.headers.get('content-type')?.startsWith('text/event-stream')) {
+    if (signal.aborted || !response.body || !isEventStream(response)) {
 
         forget();
 
@@ -211,7 +214,44 @@ export async function whileSignedIn(request: Request, { auth, places, respond, e
     return new Response(readable, response);
 }
 
-/** Routes one request. `peer` is the address the connection came from. */
+/** The largest body is a conversation with the team, which is well below this. Requests that wait for their turn hold theirs in memory. */
+const MAX_BODY_BYTES = 256 * 1024;
+
+/** Bodies that may be on their way at the same time, of one account or address and of all together. */
+const BODIES = { each: 20, all: 400 };
+
+const tooMany = () => Response.json({ error: 'Too many requests at once. Try again in a moment.' }, { status: 429, headers: { connection: 'close' } });
+
+const MEGABYTE = 1024 * 1024;
+
+/**
+ * Keeps track of the answers that accounts have not fetched yet. Each one stays in memory until then, and a model
+ * takes many megabytes. So whoever asks again and again without reading gets no more after a while.
+ */
+export function createOutbox({ each, all } = { each: 64 * MEGABYTE, all: 192 * MEGABYTE }) {
+
+    let unread: { workspace: Workspace; size: number; isOpen: () => boolean }[] = [];
+
+    /** The answer to send. `isOpen` tells whether it is still on its way. */
+    return async function send(answer: Response, workspace: Workspace, isOpen: () => boolean) {
+
+        if (workspace === 'team' || !answer.body || isEventStream(answer)) return answer;
+
+        const body = await answer.arrayBuffer();
+
+        unread = unread.filter((other) => other.isOpen());
+
+        const sizeOf = (answers: typeof unread) => answers.reduce((total, { size }) => total + size, 0);
+
+        if (sizeOf(unread) >= all || sizeOf(unread.filter((other) => other.workspace === workspace)) >= each) return tooMany();
+
+        unread.push({ workspace, size: body.byteLength, isOpen });
+
+        return new Response(body, answer);
+    };
+}
+
+/** Routes one request. `peer` is the address the connection came from, and `isOpen` tells whether the answer is still on its way. */
 export async function createHttpHandler({
     app,
     root,
@@ -229,6 +269,12 @@ export async function createHttpHandler({
 }: HttpOptions) {
 
     const headers = production ? Object.entries(await securityHeaders(webDist)) : [];
+
+    const visitors = createGate(BODIES);
+
+    const members = createGate(BODIES);
+
+    const send = createOutbox();
 
     async function signInRoute(request: Request, pathname: string, peer: string | undefined) {
 
@@ -270,7 +316,21 @@ export async function createHttpHandler({
         }
     }
 
-    async function route(request: Request, peer: string | undefined) {
+    /** Answers with the app once the whole body is there, so that nothing is held up or counted for a request that never arrives. */
+    async function callApp(request: Request, workspace: Workspace) {
+
+        if (!request.body) return app.fetch(request);
+
+        const leave = workspace === 'team' ? () => undefined : members(workspace);
+
+        if (!leave) return tooMany();
+
+        const sent = await readBody(request, { limit: MAX_BODY_BYTES }).finally(leave);
+
+        return 'refused' in sent ? sent.refused : app.fetch(new Request(request, { body: sent.body }));
+    }
+
+    async function route(request: Request, peer: string | undefined, isOpen: () => boolean) {
 
         // Also stops a foreign site whose name was pointed at this computer.
         if (localOnly && !isLoopbackRequest(request, peer)) return Response.json({ error: 'Only this computer can use this server' }, { status: 403 });
@@ -281,12 +341,31 @@ export async function createHttpHandler({
 
         if (crossSite(request)) return Response.json({ error: 'Cross-site request refused' }, { status: 403 });
 
-        if (pathname.startsWith('/auth/')) return (await signInRoute(request, pathname, peer)) ?? Response.json({ error: 'Not found' }, { status: 404 });
+        if (pathname.startsWith('/auth/')) {
+
+            const workspace = auth?.readSession(request)?.workspace;
+
+            const leave = request.body && workspace !== 'team' ? visitors(workspace ?? clientAddress(request)) : () => undefined;
+
+            if (!leave) return tooMany();
+
+            try {
+
+                return (await signInRoute(request, pathname, peer)) ?? Response.json({ error: 'Not found' }, { status: 404 });
+            } finally {
+
+                leave();
+            }
+        }
 
         if (pathname.startsWith('/trpc') || pathname === '/export') {
 
-            const respond = (allowed: Request, workspace: Workspace) =>
-                pathname === '/export' ? exportResponse(allowed, { store: { root }, snapshots, sandbox, places, db, workspace }) : app.fetch(allowed);
+            const respond = async (allowed: Request, workspace: Workspace) => {
+
+                const answer = pathname === '/export' ? exportResponse(allowed, { store: { root }, snapshots, sandbox, places, db, workspace }) : callApp(allowed, workspace);
+
+                return send(await answer, workspace, isOpen);
+            };
 
             return auth ? whileSignedIn(request, { auth, places, respond }) : respond(request, 'team');
         }
@@ -294,10 +373,13 @@ export async function createHttpHandler({
         return serveWeb(request, webDist);
     }
 
-    return async function handle(request: Request, peer?: string) {
+    return async function handle(request: Request, peer?: string, isOpen = () => false) {
+
+        // HTTP/1.0 works without a host name, and then there is no whole address.
+        if (!URL.canParse(request.url)) return new Response('Bad request', { status: 400 });
 
         // An unexpected failure still gets a plain answer with the security headers below.
-        const response = await route(request, peer).catch(() => new Response('Server error', { status: 500 }));
+        const response = await route(request, peer, isOpen).catch(() => new Response('Server error', { status: 500 }));
 
         for (const [name, value] of headers) response.headers.set(name, value);
 
@@ -308,6 +390,32 @@ export async function createHttpHandler({
 
         return response;
     };
+}
+
+/**
+ * After this many seconds without progress, an answer that nobody reads is dropped. A connection that stays unused
+ * after its answer ends as well. Railway keeps those for 60 seconds, so ending one before that could lose a request.
+ */
+const UNREAD_SECONDS = 75;
+
+/** Listens, and tells `handle` about the connection of each request. */
+export function listen({ handle, hostname, port }: { handle: Awaited<ReturnType<typeof createHttpHandler>>; hostname: string; port: number }) {
+
+    return Bun.serve({
+        hostname,
+        port,
+        async fetch(request, server) {
+
+            const response = await handle(request, server.requestIP(request)?.address, () => server.requestIP(request) !== null);
+
+            // It holds for this answer only. Work that is still going on and event streams may be silent for as long as they like.
+            if (!isEventStream(response)) server.timeout(request, UNREAD_SECONDS);
+
+            return response;
+        },
+        idleTimeout: 0,
+        maxRequestBodySize: MAX_BODY_BYTES,
+    });
 }
 
 // Sign-outs survive restarts; MongoDB drops each entry once the session would have expired anyway.
@@ -393,8 +501,10 @@ export async function startServer({ env, db, closeDb, root, hostname, port, conn
 
     const eraser = auth && createAccountEraser({ accounts: auth.accounts, places, sessions, connections, store, snapshots, db });
 
+    const mayErase = ownsAccounts(env);
+
     // Accounts that were being deleted when the last server stopped go first, or their drafts would be stored again.
-    await eraser?.resume();
+    if (mayErase) await eraser?.resume();
 
     // Runs that the last server left unfinished keep the version the user saw last.
     const recovered = await (snapshots ? snapshots.recoverDrafts() : $$experiment.recoverDrafts({ root })).catch((error: unknown) => {
@@ -425,18 +535,11 @@ export async function startServer({ env, db, closeDb, root, hostname, port, conn
         production: env.NODE_ENV === 'production',
     });
 
-    function listen() {
+    function start() {
 
         try {
 
-            // The largest legitimate body is a chat message; Bun's default allows 128 MiB.
-            return Bun.serve({
-                hostname,
-                port,
-                fetch: (request, connection) => handle(request, connection.requestIP(request)?.address),
-                idleTimeout: 0,
-                maxRequestBodySize: 1024 * 1024,
-            });
+            return listen({ handle, hostname, port });
         } catch (error) {
 
             const code = error instanceof Error && 'code' in error ? error.code : undefined;
@@ -446,11 +549,11 @@ export async function startServer({ env, db, closeDb, root, hostname, port, conn
         }
     }
 
-    const server = listen();
+    const server = start();
 
     console.log('Engineering server listening on', server.url.href);
 
-    keepClean(createCleanUp({ connections, eraser, store, snapshots, db }));
+    keepClean(createCleanUp({ connections, mayErase, eraser, store, snapshots, db }));
 
     // SIGHUP comes when somebody closes the terminal the server runs in.
     for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) {

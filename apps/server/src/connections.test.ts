@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -888,14 +888,14 @@ describe('an account that anybody can create', () => {
 
         const homes = join(await mkdtemp(join(folder, 'accounts-')), 'homes');
 
-        const grok = createServerGrok({ executable, homes, firstUid: 20_000, production: false, uid: 501 });
+        const grok = createServerGrok({ executable, homes, firstUid: 20_000, production: false, uid: 501, space: async () => ({ free: Infinity, total: Infinity }) });
 
         return { homes, grok, ...setup({ place: 'server', demo: undefined, server: serverOf(), grok, ...options }, answers) };
     }
 
     async function until(isDone: () => boolean | Promise<boolean>) {
 
-        for (let attempt = 0; attempt < 300 && !(await isDone()); attempt++) await Bun.sleep(10);
+        for (let attempt = 0; attempt < 1500 && !(await isDone()); attempt++) await Bun.sleep(10);
 
         expect(await isDone()).toBe(true);
     }
@@ -978,6 +978,42 @@ describe('an account that anybody can create', () => {
 
         expect(await remove(owner)).toMatchObject({ chosen: false });
         expect(await readdir(folderOf(homes, owner))).toEqual([]);
+    }, 30_000);
+
+    test('uses the program that everybody shares for each start of Grok Build', async () => {
+
+        const { homes, grok } = await hosted();
+
+        const starts = join(homes, '../starts');
+
+        const noting = join(homes, '../grok');
+
+        await writeFile(noting, `#!/bin/sh\necho "$1 $GROK_AGENT_HOST_RUNTIME_DIR" >> "${starts}"\nexec "${executable}" "$@"\n`, { mode: 0o755 });
+
+        // As a server that runs as root answers when somebody starts the CLI.
+        async function find(...input: Parameters<GrokHost['find']>) {
+
+            const found = await grok.find(...input);
+
+            return 'problem' in found ? found : { ...found, executable: noting, runtime: input[1]?.prepare ? '/shared' : undefined };
+        }
+
+        const { status, signIn, check, save, provider } = setup({ place: 'server', demo: undefined, grok: { ...grok, find } });
+
+        const owner = newOwner();
+
+        await signIn(owner, 'grok-build');
+        await writeFile(join(folderOf(homes, owner), 'finish'), '');
+        await until(async () => !(await status(owner)).signIn);
+        await writeFile(join(folderOf(homes, owner), 'run'), `echo '{"type":"end","stopReason":"end_turn"}'\n`);
+        await check(owner, { provider: 'grok-build' });
+        await save(owner, { provider: 'grok-build' });
+        await runOf((await provider(owner))!);
+
+        const lines = (await readFile(starts, 'utf8')).trim().split('\n');
+
+        // Asking for the version needs only the small program.
+        expect(new Set(lines)).toEqual(new Set(['login /shared', '--version ', 'models /shared', '--prompt-file /shared']));
     }, 30_000);
 
     test('leaves nothing behind after a sign-in that came to nothing', async () => {
@@ -1084,6 +1120,79 @@ describe('an account that anybody can create', () => {
         isBroken = false;
         await tidy();
         expect(existsSync(join(home, '.grok/auth.json'))).toBe(false);
+    }, 30_000);
+
+    test('leaves no conversation in its Grok folder once the last of its runs has ended', async () => {
+
+        let isBroken = false;
+
+        const { homes, grok, ...rest } = await hosted();
+
+        const { save, provider } = setup({
+            place: 'server',
+            demo: undefined,
+            grok: { ...grok, forgetChats: (...input) => (isBroken ? Promise.reject(new Error('Busy: ' + homes)) : grok.forgetChats!(...input)) },
+        });
+
+        const owner = newOwner();
+
+        const home = folderOf(homes, owner);
+
+        await rest.signIn(owner, 'grok-build');
+        await writeFile(join(home, 'finish'), '');
+        await until(async () => !(await rest.status(owner)).signIn);
+
+        const marks = await mkdtemp(join(folder, 'marks-'));
+
+        // As the real one, which keeps the whole conversation in one place and the prompt in another.
+        await writeFile(
+            join(home, 'run'),
+            `for me in first second third; do if mkdir "${marks}/$me" 2>/dev/null; then break; fi; done
+for chats in "$HOME/.grok/agent-host/sessions/$me" "$HOME/.grok/sessions/$me"; do mkdir -p "$chats"; echo 'Build a box' > "$chats/prompt"; done
+touch "${marks}/$me/started"
+while [ ! -f "${marks}/$me/go" ]; do sleep 0.02; done
+echo '{"type":"end","stopReason":"end_turn"}'
+exit 0
+`,
+        );
+        await save(owner, { provider: 'grok-build' });
+
+        async function start(name: string) {
+
+            const run = runOf((await provider(owner))!);
+
+            await until(() => existsSync(join(marks, name, 'started')));
+
+            return async () => {
+
+                await writeFile(join(marks, name, 'go'), '');
+                await run;
+            };
+        }
+
+        const chats = async () => (await readdir(home, { recursive: true })).filter((path) => path.endsWith('/prompt')).length;
+
+        const endFirst = await start('first');
+
+        const endSecond = await start('second');
+
+        await endFirst();
+        expect(await chats()).toBe(4);
+        await endSecond();
+        expect(await chats()).toBe(0);
+        expect(existsSync(join(home, '.grok/auth.json'))).toBe(true);
+
+        // The answer is there already, so what cannot be erased yet is only something for the log.
+        const endThird = await start('third');
+
+        isBroken = true;
+        await endThird();
+        expect(Bun.inspect(log)).toContain('Could not clean');
+        expect(Bun.inspect(log)).not.toContain(homes);
+
+        await rest.tidy();
+        expect(await chats()).toBe(0);
+        expect(existsSync(join(home, '.grok/auth.json'))).toBe(true);
     }, 30_000);
 
     test('that is deleted leaves nothing, also while it signs in, and cannot connect again', async () => {

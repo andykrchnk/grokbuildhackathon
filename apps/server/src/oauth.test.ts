@@ -624,8 +624,80 @@ describe('starting', () => {
 
         expect((await page.post('/auth/oauth/start', { provider: 'google' })).status).toBe(429);
         expect((await page.post('/auth/login', { username: 'ana', password: PASSWORD })).status).toBe(429);
-        expect(await waiting.comeBack(back)).toBe('/?sign-in=busy&with=google');
+        // Whoever started in time still gets in.
+        expect(await waiting.comeBack(back)).toBe('/');
         expect((await browser({ address: '8.8.8.8' }).post('/auth/oauth/start', { provider: 'google' })).status).toBe(200);
+    });
+
+    test('lets everybody in who started before anybody came back', async () => {
+
+        const { browser, services } = await createSite();
+
+        const people = await Promise.all(
+            Array.from({ length: 20 }, async (_, i) => {
+
+                const page = browser({ address: '9.9.9.9' });
+
+                return { page, back: services.agree(await page.start('google'), { sub: 'person-' + i }) };
+            }),
+        );
+
+        expect((await browser({ address: '9.9.9.9' }).post('/auth/oauth/start', { provider: 'google' })).status).toBe(429);
+
+        for (const { page, back } of people) expect(await page.comeBack(back)).toBe('/');
+
+        expect((await browser({ address: '9.9.9.9' }).post('/auth/login', { username: 'ana', password: PASSWORD })).status).toBe(200);
+    });
+
+    test('costs nothing for people who proved who they are but get no account', async () => {
+
+        const { browser } = await createSite({ settings: { MAX_ACCOUNTS: '0' } });
+
+        for (let i = 0; i < 21; i++) expect(await browser({ address: '9.9.9.9' }).signIn('google', { sub: 'person-' + i })).toBe('/?sign-in=full&with=google');
+
+        expect((await browser({ address: '9.9.9.9' }).post('/auth/login', { username: 'ana', password: PASSWORD })).status).toBe(200);
+    });
+
+    test('closes the address after 20 starts that nobody finished', async () => {
+
+        const { browser, services } = await createSite();
+
+        const page = browser({ address: '9.9.9.9' });
+
+        for (let i = 0; i < 5; i++) await page.start('google');
+
+        // An answer that somebody made up proves nothing.
+        for (let i = 0; i < 5; i++) expect(await page.comeBack(services.agree(await page.start('google'), cleo, { code: 'made-up' }))).toBe('/?sign-in=refused&with=google');
+
+        for (let i = 0; i < 10; i++) {
+
+            const back = services.agree(await page.start('google'), cleo, { code: undefined, error: 'access_denied' });
+
+            expect(await page.comeBack(back)).toBe('/?sign-in=canceled&with=google');
+        }
+
+        expect((await page.post('/auth/oauth/start', { provider: 'google' })).status).toBe(429);
+        expect((await page.post('/auth/login', { username: 'ana', password: PASSWORD })).status).toBe(429);
+    });
+
+    test('takes back one attempt per start, so wrong passwords stay counted', async () => {
+
+        const { browser, services } = await createSite();
+
+        const page = browser({ address: '9.9.9.9' });
+
+        for (let i = 0; i < 19; i++) expect((await page.post('/auth/login', { username: 'guess-' + i, password: 'wrong' })).status).toBe(401);
+
+        const back = services.agree(await page.start('google'), cleo);
+
+        const copy = browser({ address: '9.9.9.9', cookies: new Map(page.cookies) });
+
+        expect(await page.comeBack(back)).toBe('/');
+        expect(await copy.comeBack(back)).toBe('/?sign-in=expired&with=google');
+
+        // One place was left before, and one is left now.
+        expect((await page.post('/auth/login', { username: 'guess', password: 'wrong' })).status).toBe(401);
+        expect((await page.post('/auth/login', { username: 'ana', password: PASSWORD })).status).toBe(429);
     });
 });
 
@@ -714,21 +786,21 @@ describe('admins', () => {
 
 describe('accounts', () => {
 
-    test('are five new ones per hour from one address', async () => {
+    test('are 20 new ones per hour from one address', async () => {
 
         const { browser } = await createSite();
 
         const signIn = (sub: string, address: string) => browser({ address }).signIn('google', { sub });
 
-        for (let i = 0; i < 5; i++) expect(await signIn('person-' + i, '5.5.5.5')).toBe('/');
+        for (let i = 0; i < 20; i++) expect(await signIn('person-' + i, '5.5.5.5')).toBe('/');
 
-        expect(await signIn('person-5', '5.5.5.5')).toBe('/?sign-in=full&with=google');
+        expect(await signIn('person-20', '5.5.5.5')).toBe('/?sign-in=full&with=google');
         // Those who have one still get in, and so do people elsewhere.
         expect(await signIn('person-0', '5.5.5.5')).toBe('/');
-        expect(await signIn('person-5', '6.6.6.6')).toBe('/');
+        expect(await signIn('person-20', '6.6.6.6')).toBe('/');
 
         setSystemTime(Date.now() + 61 * 60 * 1000);
-        expect(await signIn('person-6', '5.5.5.5')).toBe('/');
+        expect(await signIn('person-21', '5.5.5.5')).toBe('/');
     });
 
     test('lose their session when the service is switched off', async () => {
@@ -760,7 +832,8 @@ describe('accounts', () => {
 
 describe('deleting an account', () => {
 
-    const word = { word: 'Delete' };
+    /** What the page of this account sends, once the person typed the word. */
+    const input = (username: string) => ({ username, word: 'Delete' });
 
     test('needs a recent sign-in to the same account, and then ends every session', async () => {
 
@@ -782,11 +855,12 @@ describe('deleting an account', () => {
 
         const { username } = await page.me();
 
-        expect((await page.post('/auth/account/delete', { word: 'yes' })).status).toBe(400);
+        expect((await page.post('/auth/account/delete', { username, word: 'yes' })).status).toBe(400);
+        expect((await page.post('/auth/account/delete', { word: 'Delete' })).status).toBe(400);
 
         setSystemTime(Date.now() + 11 * 60 * 1000);
 
-        const refused = await page.post('/auth/account/delete', word);
+        const refused = await page.post('/auth/account/delete', input(username));
 
         expect(refused.status).toBe(403);
         expect(await refused.json()).toMatchObject({ code: 'sign_in_again', provider: 'google' });
@@ -796,11 +870,11 @@ describe('deleting an account', () => {
         expect(await page.signIn('google', { sub: 'google-new' }, { confirm: true })).toBe('/?sign-in=other&with=google');
         expect(site.accounts()).toHaveLength(2);
         expect((await page.me()).username).toBe(username);
-        expect((await page.post('/auth/account/delete', word)).status).toBe(403);
+        expect((await page.post('/auth/account/delete', input(username))).status).toBe(403);
 
         expect(await page.signIn('google', cleo, { confirm: true, back: '/?design=one' })).toBe('/?account=delete');
 
-        const done = await page.post('/auth/account/delete', word);
+        const done = await page.post('/auth/account/delete', input(username));
 
         expect(done.status).toBe(200);
         expect(await done.json()).toEqual({ ok: true });
@@ -809,10 +883,84 @@ describe('deleting an account', () => {
         for (const open of [page, phone]) expect((await open.send('/trpc/design.list')).status).toBe(401);
 
         // Not before everything is gone.
-        expect(await page.signIn('google', cleo)).toBe('/?sign-in=full&with=google');
+        expect(await page.signIn('google', cleo, { back: '/?design=one' })).toBe('/?design=one&sign-in=deleting&with=google');
         await site.auth.accounts.finishDeletion(username);
         expect(await page.signIn('google', cleo)).toBe('/');
         expect((await page.me()).username).not.toBe(username);
+    });
+
+    test('never hits an account that signed in later in the same browser', async () => {
+
+        const erased: string[] = [];
+
+        const { browser, accounts } = await createSite({ eraseAccount: async (id) => void erased.push(id) });
+
+        const page = browser();
+
+        await page.signIn('github', gil);
+
+        const shown = (await page.me()).username;
+
+        await page.post('/auth/logout');
+        await page.signIn('google', cleo);
+
+        const { username } = await page.me();
+
+        const refused = await page.post('/auth/account/delete', input(shown));
+
+        expect(refused.status).toBe(409);
+        expect(await refused.json()).toMatchObject({ code: 'other' });
+        expect(erased).toEqual([]);
+        expect(accounts()).toHaveLength(2);
+        expect((await page.me()).username).toBe(username);
+
+        // The team as well: a page of a member says nothing about the account that is signed in now.
+        const shared = browser();
+
+        await shared.post('/auth/login', { username: 'ana', password: PASSWORD });
+        expect((await shared.post('/auth/account/delete', input(username))).status).toBe(409);
+        expect(erased).toEqual([]);
+
+        expect((await page.post('/auth/account/delete', input(username))).status).toBe(200);
+        expect(erased).toEqual([username]);
+    });
+
+    test('says whether the account is closed when it breaks off', async () => {
+
+        const errors = spyOn(console, 'error').mockImplementation(() => undefined);
+
+        let closes = false;
+
+        const site = await createSite({
+            async eraseAccount(id) {
+
+                if (closes) await site.auth.accounts.beginDeletion(id);
+                throw new Error('The database is gone');
+            },
+        });
+
+        const page = site.browser();
+
+        await page.signIn('google', cleo);
+
+        const { username } = await page.me();
+
+        const answer = async () => {
+
+            const response = await page.post('/auth/account/delete', input(username));
+
+            expect(response.status).toBe(500);
+
+            return response.json();
+        };
+
+        expect(await answer()).toEqual({ error: 'Your account could not be deleted. Try again later.' });
+        expect((await page.send('/auth/me')).status).toBe(200);
+
+        closes = true;
+        expect(await answer()).toEqual({ error: 'Your account is closed. The server deletes the rest by itself.', code: 'closed' });
+        expect((await page.send('/auth/me')).status).toBe(401);
+        errors.mockRestore();
     });
 
     test('is not for the team, and says so when nothing can do it', async () => {
@@ -827,14 +975,14 @@ describe('deleting an account', () => {
 
         for (const page of [team, owner]) {
 
-            const response = await page.post('/auth/account/delete', word);
+            const response = await page.post('/auth/account/delete', input((await page.me()).username));
 
             expect(response.status).toBe(403);
             expect(await response.json()).toMatchObject({ code: 'team' });
         }
 
-        expect((await member.post('/auth/account/delete', word)).status).toBe(503);
-        expect((await browser().post('/auth/account/delete', word)).status).toBe(401);
+        expect((await member.post('/auth/account/delete', input((await member.me()).username))).status).toBe(503);
+        expect((await browser().post('/auth/account/delete', input('acct:nobody'))).status).toBe(401);
 
         // Only who signed in with a service can prove it there again.
         expect((await team.post('/auth/oauth/start', { provider: 'google', confirm: true })).status).toBe(403);

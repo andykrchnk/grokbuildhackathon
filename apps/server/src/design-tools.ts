@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { setImmediate } from 'node:timers/promises';
 
 import { z } from 'zod';
 
@@ -41,6 +42,8 @@ import { $$environment, $$experiment, $$harness, $$stressTest, $$viewport, summa
 export interface DesignToolHost {
     target: Workspace;
     workspace: string;
+    /** The run belongs to the team, so its simulations and stress tests go before those of accounts. */
+    isTeam?: boolean;
     compile: DesignSandbox['compile'];
     publish: (model: DesignPreview) => void;
     play: (model: DesignPreview, config: SimulationConfig) => (frame: SimulationFrame) => Promise<void>;
@@ -153,6 +156,9 @@ const pointsSchema = { type: 'array', items: vectorSchema, minItems: 1, descript
 
 // Enough moments to catch a collision during a turn without measuring every frame.
 const MEASURED_POSES = 12;
+
+// Two very detailed parts can take seconds for each of these moments, on the thread that answers everybody.
+const LONGEST_MEASURING = 10_000;
 
 // Updates of the user's view per simulated second.
 const PLAYBACK_RATE = 30;
@@ -508,6 +514,8 @@ export function createDesignTools(host: DesignToolHost): HostTool[] {
         send: async (command: Parameters<NonNullable<Workspace['emit']>>[0]) => host.target.emit?.(command),
     };
 
+    const engine = { ...host.target, runtime: null, isTeam: host.isTeam };
+
     async function compile() {
 
         // Another agent may be between writing one file and the other.
@@ -518,9 +526,9 @@ export function createDesignTools(host: DesignToolHost): HostTool[] {
         return { source, design, preview: DesignPreviewZod.parse(design) };
     }
 
-    async function simulate(design: CompiledDesign, duration: number) {
+    async function simulate(design: CompiledDesign, duration: number, signal: AbortSignal) {
 
-        const { simulation } = await $$harness.probe({ ...host.target, runtime: null }, design, { seconds: duration });
+        const { simulation } = await $$harness.probe(engine, design, { seconds: duration }, signal);
 
         return simulation;
     }
@@ -743,11 +751,11 @@ export function createDesignTools(host: DesignToolHost): HostTool[] {
                           (input.views ? ' from ' + input.views.join(', ') : ''),
                 'Looking at the model',
             ),
-            run: guarded(ViewInputZod, async ({ seconds: duration, ...options }) => {
+            run: guarded(ViewInputZod, async ({ seconds: duration, ...options }, signal) => {
 
                 const { source, design } = await compile();
 
-                const frames = duration ? $$harness.poses(await simulate(design, duration)) : undefined;
+                const frames = duration ? $$harness.poses(await simulate(design, duration, signal)) : undefined;
 
                 const { png, legend } = $$harness.render(design, { ...options, poses: frames });
 
@@ -781,7 +789,7 @@ export function createDesignTools(host: DesignToolHost): HostTool[] {
                 (input) => (input.between ? 'Measuring ' + input.between.join(' to ') : 'Checking clearances' + (input.seconds ? ' over the motion' : '')),
                 'Measuring the model',
             ),
-            run: guarded(MeasureInputZod, async ({ between, seconds: duration, parts, limitMm }) => {
+            run: guarded(MeasureInputZod, async ({ between, seconds: duration, parts, limitMm }, signal) => {
 
                 const { design } = await compile();
 
@@ -795,14 +803,33 @@ export function createDesignTools(host: DesignToolHost): HostTool[] {
                     );
                 }
 
-                const poses = duration ? $$harness.poses(await simulate(design, duration), MEASURED_POSES) : undefined;
+                const poses = duration ? $$harness.poses(await simulate(design, duration, signal), MEASURED_POSES) : undefined;
 
                 // Poses are spread evenly over the motion, so their place in the list tells the time.
                 const at = (pose: number) => significant(((pose - 1) / Math.max(1, (poses?.length ?? 0) - 1)) * (duration ?? 0));
 
                 if (between && poses) {
 
-                    const distances = poses.map((pose, index) => ({ atSeconds: at(index + 1), ...$$harness.distance(design, between[0], between[1], pose) }));
+                    const distances: ({ atSeconds: number } & ReturnType<typeof $$harness.distance>)[] = [];
+
+                    let spent = 0;
+
+                    for (const [index, pose] of poses.entries()) {
+
+                        if (spent > LONGEST_MEASURING)
+                            return failure(
+                                'These two parts are too detailed to follow through the whole motion. Leave out seconds to measure them at the start, or simplify them.',
+                            );
+
+                        const started = performance.now();
+
+                        distances.push({ atSeconds: at(index + 1), ...$$harness.distance(design, between[0], between[1], pose) });
+                        spent += performance.now() - started;
+
+                        // Everybody else gets their answers between two moments.
+                        await setImmediate();
+                        signal.throwIfAborted();
+                    }
 
                     const worst = distances.toSorted((a, b) => (b.depthMm ?? 0) - (a.depthMm ?? 0) || a.distanceMm - b.distanceMm)[0]!;
 
@@ -838,11 +865,11 @@ export function createDesignTools(host: DesignToolHost): HostTool[] {
                 (input) => 'Simulating' + (input.seconds ? ' ' + input.seconds + ' s' : '') + (input.part ? ' and measuring ' + input.part : ''),
                 'Simulating',
             ),
-            run: guarded(SimulationInputZod, async (input) => {
+            run: guarded(SimulationInputZod, async (input, signal) => {
 
                 const { design, preview } = await compile();
 
-                const { simulation, metrics, motion, evaluation, tests } = await $$harness.probe({ ...host.target, runtime: null }, design, input);
+                const { simulation, metrics, motion, evaluation, tests } = await $$harness.probe(engine, design, input, signal);
 
                 const frame = host.play(preview, simulation.config);
 
@@ -973,7 +1000,7 @@ export function createDesignTools(host: DesignToolHost): HostTool[] {
 
                 try {
 
-                    ({ report } = await $$stressTest.run(host.target, test.data, { model: preview, signal, author: 'agent' }));
+                    ({ report } = await $$stressTest.run(host.target, test.data, { model: preview, signal, author: 'agent', isTeam: host.isTeam }));
                 } catch (error) {
 
                     signal.throwIfAborted();

@@ -389,6 +389,7 @@ async function dispatch({ ctx, input, intervalMs = CHAT_WRITE_INTERVAL_MS, reser
             ({ sessionId } = await sessions.sendMessage(experimentId, composePrompt({ history, text: user.content, modelName, restarted }), {
                 provider,
                 user: ctx.user,
+                isTeam: ctx.workspace === 'team',
                 visualReview: true,
                 autoEvaluate: true,
                 live: true,
@@ -397,6 +398,7 @@ async function dispatch({ ctx, input, intervalMs = CHAT_WRITE_INTERVAL_MS, reser
                 withTeam: input.team,
                 request: user.content,
                 onEnd,
+                whyFull: () => ctx.room.whyFull({ db, workspace: ctx.workspace }),
             }));
             onStart();
         } catch (error) {

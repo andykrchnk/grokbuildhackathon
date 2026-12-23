@@ -9,8 +9,8 @@ import type { GrokSetup, ServerGrok } from './grok-host.ts';
 
 type Env = Readonly<Record<string, string | undefined>>;
 
-/** `runAs`: the system user for the Grok Build CLI; absent means the one of this program. */
-export function createAgentProvider(env: Env, runAs?: GrokSetup['runAs']): AgentProvider | undefined {
+/** `runAs`: the system user for the Grok Build CLI; absent means the one of this program. `runtime`: the program it shares with everybody. */
+export function createAgentProvider(env: Env, { runAs, runtime }: Pick<GrokSetup, 'runAs' | 'runtime'> = {}): AgentProvider | undefined {
 
     switch (env.AGENT_PROVIDER) {
         case undefined:
@@ -32,13 +32,13 @@ export function createAgentProvider(env: Env, runAs?: GrokSetup['runAs']): Agent
                 .default('low')
                 .parse(env.GROK_REASONING_EFFORT || undefined);
 
-            if (env.GROK_LOGIN_HOME !== undefined) return $$grok.create({ executable, model, effort, loginHome: env.GROK_LOGIN_HOME, runAs });
+            if (env.GROK_LOGIN_HOME !== undefined) return $$grok.create({ executable, model, effort, loginHome: env.GROK_LOGIN_HOME, runtime, runAs });
 
             const apiKey = env.XAI_API_KEY?.trim();
 
             if (!apiKey) throw new Error('Set GROK_LOGIN_HOME for local OAuth or XAI_API_KEY for API access');
 
-            return $$grok.create({ executable, model, effort, apiKey, runAs });
+            return $$grok.create({ executable, model, effort, apiKey, runtime, runAs });
         }
 
         case 'claude': {
@@ -63,9 +63,9 @@ export function createAgentProvider(env: Env, runAs?: GrokSetup['runAs']): Agent
 }
 
 /** The provider the environment sets up for the server, with what the app shows about it. */
-export function readServerProvider(env: Env, runAs?: GrokSetup['runAs']): ServerProvider | undefined {
+export function readServerProvider(env: Env, host: Pick<GrokSetup, 'runAs' | 'runtime'> = {}): ServerProvider | undefined {
 
-    const provider = createAgentProvider(env, runAs);
+    const provider = createAgentProvider(env, host);
 
     if (!provider) return undefined;
 
@@ -79,7 +79,7 @@ export function readServerProvider(env: Env, runAs?: GrokSetup['runAs']): Server
         id: 'grok-build',
         provider,
         model: env.GROK_MODEL?.trim() || undefined,
-        setup: loginHome === undefined ? undefined : { executable, loginHome, runAs },
+        setup: loginHome === undefined ? undefined : { executable, loginHome, ...host },
         // The page asks often, so this only looks at files.
         async problem() {
 
@@ -101,7 +101,7 @@ export function readServerProvider(env: Env, runAs?: GrokSetup['runAs']): Server
  * The same on a server others use too. What they write reaches a CLI with file tools there, so
  * it never runs as the system user of the server, who can read every setting and sign-in.
  */
-export async function readHostedProvider(env: Env, grok: Pick<ServerGrok, 'operatorUser'>): Promise<ServerProvider | undefined> {
+export async function readHostedProvider(env: Env, grok: Pick<ServerGrok, 'operatorUser'> & Partial<Pick<ServerGrok, 'runtime'>>): Promise<ServerProvider | undefined> {
 
     if (env.AGENT_PROVIDER !== 'grok') return readServerProvider(env);
 
@@ -113,5 +113,5 @@ export async function readHostedProvider(env: Env, grok: Pick<ServerGrok, 'opera
         throw new Error('AGENT_PROVIDER=grok does not work on this server: ' + (error instanceof Error ? error.message : 'unknown error'), { cause: error });
     });
 
-    return readServerProvider(env, runAs);
+    return readServerProvider(env, { runAs, runtime: await grok.runtime?.() });
 }

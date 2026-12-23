@@ -1,12 +1,12 @@
 import { statSync } from 'node:fs';
-import { mkdir, mkdtemp, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 import { afterAll, afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 
-import { createComputerGrok, createServerGrok, type ServerGrokOptions } from './grok-host.ts';
-import { GROK_FOLDER_IDLE_MS, MAX_GROK_FOLDERS } from './limits.ts';
+import { createComputerGrok, createServerGrok, GROK_UIDS, shareGrok, type ServerGrokOptions } from './grok-host.ts';
+import { GROK_FOLDER_IDLE_MS, MAX_GROK_FOLDERS, minFreeBytes } from './limits.ts';
 import { writeFakeGrok } from './test-providers.ts';
 
 const folder = await mkdtemp(join(tmpdir(), 'grok-host-'));
@@ -30,11 +30,38 @@ afterEach(() => spies.splice(0).forEach((spy) => spy.mockRestore()));
 
 const newHomes = async () => join(await mkdtemp(join(folder, 'data-')), 'grok-homes');
 
+/** What the CLI leaves in a home after a run: its two copies of the conversation, and what the next run needs. */
+async function leaveChat(home: string) {
+
+    for (const path of ['.grok/agent-host/sessions/one/session.sqlite', '.grok/sessions/run/prompt_history.jsonl', '.grok/auth.json', '.grok/agent_id', '.grok/runtime/grok']) {
+
+        await mkdir(dirname(join(home, path)), { recursive: true });
+        await writeFile(join(home, path), 'fixture');
+    }
+}
+
+const filesIn = async (home: string) =>
+    (await readdir(home, { recursive: true, withFileTypes: true }))
+        .filter((entry) => !entry.isDirectory())
+        .map((entry) => entry.name)
+        .sort();
+
+const NO_CHAT = ['agent_id', 'auth.json', 'grok'];
+
+const WITH_CHAT = [...NO_CHAT, 'prompt_history.jsonl', 'session.sqlite'];
+
 /** Stands for a folder, also after it got another name. */
 const inodeOf = (path: string) => statSync(path, { throwIfNoEntry: false })?.ino;
 
+/** Where the program that everybody shares would be. */
+const RUNTIME = join(folder, 'grok-runtime');
+
+const isShared = async () => RUNTIME;
+
+type RootOptions = Partial<ServerGrokOptions> & { owners?: Map<number, number>; share?: NonNullable<ServerGrokOptions['system']>['share'] };
+
 /** A server that believes it is root. Remembers who got which folder and what was started. */
-function rootServer(homes: string, { owners = new Map<number, number>(), ...options }: Partial<ServerGrokOptions> & { owners?: Map<number, number> } = {}) {
+function rootServer(homes: string, { owners = new Map<number, number>(), share = isShared, ...options }: RootOptions = {}) {
 
     const commands: { file: string; args: readonly string[]; env: Record<string, string> }[] = [];
 
@@ -52,9 +79,14 @@ function rootServer(homes: string, { owners = new Map<number, number>(), ...opti
 
             return inode && (owners.get(inode) ?? 0);
         },
+        share,
     } as unknown as NonNullable<ServerGrokOptions['system']>;
 
-    return { grok: createServerGrok({ executable, homes, firstUid: 20_000, production: true, uid: 0, system, ...options }), owners, commands };
+    return {
+        grok: createServerGrok({ executable, homes, firstUid: 20_000, production: true, uid: 0, system, space: async () => ({ free: Infinity, total: Infinity }), ...options }),
+        owners,
+        commands,
+    };
 }
 
 describe('Grok Build on a server that runs as root', () => {
@@ -186,6 +218,42 @@ describe('Grok Build of the accounts that anybody can create', () => {
         expect('loginHome' in (await find(newId()))).toBe(true);
     });
 
+    test('needs free space on the volume, unless it is there already', async () => {
+
+        const homes = await newHomes();
+
+        const asked: string[] = [];
+
+        const total = 500e6;
+
+        let free = minFreeBytes(total);
+
+        const space = async (path: string) => {
+
+            asked.push(path);
+
+            return { free, total };
+        };
+
+        const { grok } = rootServer(homes, { space });
+
+        const find = (id: string) => grok.find('acct:' + id, { prepare: true, limited: true });
+
+        const [first, late] = [newId(), newId()];
+
+        expect('loginHome' in (await find(first))).toBe(true);
+        expect(asked).toEqual([homes]);
+        await leaveChat(join(homes, 'a-' + first));
+
+        free--;
+        expect(await find(late)).toMatchObject({ problem: { code: 'not_allowed', steps: [] } });
+        expect(await readdir(homes)).toEqual(['a-' + first]);
+
+        // Signing in again takes no more room, and the limit is not for the team.
+        expect('loginHome' in (await find(first))).toBe(true);
+        expect('loginHome' in (await grok.find('ana', { prepare: true }))).toBe(true);
+    });
+
     test('is gone for good with the account, and nobody else gets its system user', async () => {
 
         const homes = await newHomes();
@@ -259,6 +327,279 @@ describe('Grok Build of the accounts that anybody can create', () => {
         await grok.find('acct:' + busy, { prepare: true });
         await grok.tidy!(() => false);
         expect(await readdir(join(homes, 'a-' + busy))).toHaveLength(1);
+    });
+});
+
+describe('the conversations that the CLI keeps', () => {
+
+    const owner = 'acct:' + crypto.randomUUID();
+
+    test('are erased, and nothing else', async () => {
+
+        const homes = await newHomes();
+
+        const { grok } = rootServer(homes);
+
+        const home = join(homes, owner.replace('acct:', 'a-'));
+
+        // Without a folder there is nothing to do.
+        await grok.forgetChats!(owner, () => false);
+
+        await grok.find(owner, { prepare: true });
+        await leaveChat(home);
+        await grok.forgetChats!(owner, () => true);
+        expect(await filesIn(home)).toEqual(WITH_CHAT);
+
+        await grok.forgetChats!(owner, () => false);
+        expect(await filesIn(home)).toEqual(NO_CHAT);
+        expect((await readdir(join(home, '.grok'))).sort()).toEqual(['agent-host', 'agent_id', 'auth.json', 'runtime']);
+        expect(await readdir(join(home, '.grok/agent-host'))).toEqual([]);
+    });
+
+    test('stay when a run begins just before they would go', async () => {
+
+        const homes = await newHomes();
+
+        const { grok } = rootServer(homes);
+
+        const home = join(homes, 'u-ana');
+
+        await grok.find('ana', { prepare: true });
+        await leaveChat(home);
+
+        let asked = 0;
+
+        await grok.forgetChats!('ana', () => ++asked > 1);
+        expect(asked).toBe(2);
+        expect((await filesIn(home)).length).toBe(WITH_CHAT.length - 1);
+    });
+
+    test('are looked for in real folders only', async () => {
+
+        const homes = await newHomes();
+
+        const { grok } = rootServer(homes);
+
+        const outside = await mkdtemp(join(folder, 'outside-'));
+
+        await leaveChat(outside);
+
+        for (const [name, link, target] of [
+            ['ana', '.grok', '.grok'],
+            ['ben', '.grok/agent-host', '.grok/agent-host'],
+            ['eve', '.grok/sessions', '.grok/sessions'],
+            ['max', '.grok/runtime', '.grok/runtime'],
+        ] as const) {
+
+            const path = join(homes, 'u-' + name, link);
+
+            await grok.find(name, { prepare: true });
+            await mkdir(dirname(path), { recursive: true });
+            await symlink(join(outside, target), path);
+            await grok.forgetChats!(name, () => false);
+        }
+
+        await grok.tidy!(() => false);
+        expect(await filesIn(outside)).toEqual(WITH_CHAT);
+        expect(log.join('\n')).not.toContain('Could not');
+    });
+
+    test('are erased every few hours for everybody who is not busy, which does not count as use', async () => {
+
+        const homes = await newHomes();
+
+        const { grok } = rootServer(homes);
+
+        const busy = 'acct:' + crypto.randomUUID();
+
+        const users = { [owner.replace('acct:', 'a-')]: owner, [busy.replace('acct:', 'a-')]: busy, 'u-ana': 'ana', everybody: '*' };
+
+        const lastUse = new Date(Date.now() - GROK_FOLDER_IDLE_MS + 60 * 60_000);
+
+        for (const [name, user] of Object.entries(users)) {
+
+            await grok.find(user, { prepare: true });
+            await leaveChat(join(homes, name));
+            await utimes(join(homes, name), lastUse, lastUse);
+        }
+
+        // Not made for a user, so nobody knows whether it is in use.
+        await leaveChat(join(homes, 'operator'));
+
+        const asked = new Set<string>();
+
+        await grok.tidy!((user) => {
+
+            asked.add(user);
+
+            return user === busy;
+        });
+
+        expect([...asked].sort()).toEqual(Object.values(users).sort());
+
+        for (const name of Object.keys(users)) {
+
+            // The copy of the program goes as well, see below.
+            expect(await filesIn(join(homes, name))).toEqual(users[name] === busy ? WITH_CHAT : ['agent_id', 'auth.json']);
+            expect((await stat(join(homes, name))).mtimeMs).toBe(lastUse.getTime());
+        }
+
+        expect(await filesIn(join(homes, 'operator'))).toEqual(WITH_CHAT);
+    });
+});
+
+describe('the large program of Grok Build', () => {
+
+    const hasCopy = async (home: string) => (await readdir(join(home, '.grok'))).includes('runtime');
+
+    test('is unpacked once for everybody, by system users that nobody else gets', async () => {
+
+        const homes = await newHomes();
+
+        const calls: { runAs?: { uid: number; gid: number }; tryAs?: { uid: number; gid: number } }[] = [];
+
+        const { promise: unpacked, resolve } = Promise.withResolvers<string>();
+
+        const { grok } = rootServer(homes, {
+            share: (options) => {
+
+                calls.push(options);
+
+                return unpacked;
+            },
+        });
+
+        // The page asks how things stand and waits for nothing.
+        expect(await grok.find('ana')).toEqual({ executable, loginHome: join(homes, 'u-ana') });
+        expect(calls).toEqual([]);
+
+        const setups = Promise.all(['ana', 'ben', 'acct:' + crypto.randomUUID()].map((user) => grok.find(user, { prepare: true })));
+
+        // Looked at only now, so the ones above had to wait.
+        expect(await Promise.race([setups, Bun.sleep(20)])).toBeUndefined();
+        resolve(RUNTIME);
+
+        for (const setup of await setups) expect(setup).toMatchObject({ runtime: RUNTIME, runAs: { uid: expect.any(Number) } });
+
+        expect(await grok.runtime()).toBe(RUNTIME);
+
+        await grok.tidy!(() => false);
+
+        const [last, beforeLast] = [1, 2].map((place) => ({ uid: 20_000 + GROK_UIDS - place, gid: 20_000 + GROK_UIDS - place }));
+
+        expect(calls).toMatchObject([{ executable, runAs: last, tryAs: beforeLast }]);
+        expect(log.filter((line) => line.includes('unpacked copy'))).toEqual(['All users share one unpacked copy of Grok Build.']);
+    });
+
+    test('can fail, which takes Grok Build from nobody, and is tried again later', async () => {
+
+        const homes = await newHomes();
+
+        let isBroken = true;
+
+        const { grok } = rootServer(homes, { share: () => (isBroken ? Promise.reject(new Error('the CLI ended with code 1: Permission denied')) : isShared()) });
+
+        const setup = await grok.find('ana', { prepare: true });
+
+        expect(setup).toMatchObject({ executable, loginHome: join(homes, 'u-ana'), runAs: { uid: 20_000 } });
+        expect('runtime' in setup && setup.runtime).toBeFalsy();
+        await grok.find('ben', { prepare: true });
+        expect(log.filter((line) => line.includes('unpacked copy'))).toEqual([
+            'Users cannot share one unpacked copy of Grok Build, so each of them gets a copy of about 350 MB on the volume: the CLI ended with code 1: Permission denied.',
+        ]);
+
+        // Their own copies are in use then.
+        await leaveChat(join(homes, 'u-ana'));
+        await grok.tidy!(() => false);
+        expect(await hasCopy(join(homes, 'u-ana'))).toBe(true);
+
+        isBroken = false;
+        await grok.tidy!(() => false);
+        expect(await hasCopy(join(homes, 'u-ana'))).toBe(false);
+        expect(await grok.find('ana', { prepare: true })).toMatchObject({ runtime: RUNTIME });
+    });
+
+    test('needs room on the volume where it cannot be shared', async () => {
+
+        const total = 500e6;
+
+        const space = async () => ({ free: total / 2, total });
+
+        const find = async (options: RootOptions) => rootServer(await newHomes(), { space, ...options }).grok.find('acct:' + crypto.randomUUID(), { prepare: true, limited: true });
+
+        expect(await find({})).toMatchObject({ runtime: RUNTIME });
+        expect(await find({ share: () => Promise.reject(new Error('broken')) })).toMatchObject({ problem: { code: 'not_allowed' } });
+        expect('loginHome' in (await find({ share: () => Promise.reject(new Error('broken')), space: async () => ({ free: 50e9, total: 100e9 }) }))).toBe(true);
+    });
+
+    test('nobody fills the volume when it can no longer be shared, not even with a sign-in from before', async () => {
+
+        const homes = await newHomes();
+
+        const space = async () => ({ free: 218e6, total: 500e6 });
+
+        const owners = new Map<number, number>();
+
+        const member = 'acct:' + crypto.randomUUID();
+
+        for (const owner of [member, 'ana']) await rootServer(homes, { space, owners }).grok.find(owner, { prepare: true });
+
+        const { grok } = rootServer(homes, { space, owners, share: () => Promise.reject(new Error('broken')) });
+
+        for (const owner of [member, 'ana', 'ben']) expect(await grok.find(owner, { prepare: true })).toMatchObject({ problem: { code: 'not_allowed' } });
+
+        // Whoever still has a copy takes no more room.
+        await mkdir(join(homes, 'u-ana/.grok/runtime'), { recursive: true });
+        expect('loginHome' in (await grok.find('ana', { prepare: true }))).toBe(true);
+    });
+
+    test('leaves no older copy in a folder that is not in use', async () => {
+
+        const homes = await newHomes();
+
+        const { grok } = rootServer(homes);
+
+        const users = { 'u-ana': 'ana', 'u-ben': 'ben', everybody: '*' };
+
+        for (const [name, user] of Object.entries(users)) {
+
+            await grok.find(user, { prepare: true });
+            await leaveChat(join(homes, name));
+        }
+
+        await grok.tidy!((user) => user === 'ben');
+        expect(await Promise.all(Object.keys(users).map((name) => hasCopy(join(homes, name))))).toEqual([false, true, false]);
+        expect(await filesIn(join(homes, 'u-ana'))).toEqual(['agent_id', 'auth.json']);
+        expect(log.join('\n')).not.toContain('Could not');
+    });
+
+    test('stays in each home where everybody runs as one system user, who could change it', async () => {
+
+        const share = () => Promise.reject(new Error('must not be asked'));
+
+        const system = {
+            run: async () => ({ stdout: 'grok', stderr: '' }),
+            ownerOf: async (path: string) => statSync(path, { throwIfNoEntry: false })?.uid,
+            share,
+        } as unknown as ServerGrokOptions['system'];
+
+        const grok = createServerGrok({ executable, homes: await newHomes(), firstUid: 20_000, production: false, uid: 501, system });
+
+        const setup = await grok.find('ana', { prepare: true });
+
+        expect(setup).toHaveProperty('loginHome');
+        expect('runtime' in setup && setup.runtime).toBeFalsy();
+        expect(await grok.runtime()).toBeUndefined();
+        await grok.tidy!(() => false);
+        expect(log.join('\n')).not.toContain('unpacked copy');
+    });
+
+    test('is given up in the check before a deploy when the time is over', async () => {
+
+        const signal = AbortSignal.abort();
+
+        expect(await shareGrok({ executable, firstUid: 20_000, share: () => Promise.reject(signal.reason) }, signal)).toBeUndefined();
+        expect(log).toEqual([expect.stringContaining('on the volume: it took too long.')]);
     });
 });
 

@@ -40,6 +40,9 @@ describe('the check before a deploy', () => {
 
         expect(existsSync(root + 'apps/server/scripts/check-config.ts')).toBe(true);
         expect(check(valid)).toEqual({ code: 0, output: PASSWORDS + 'The server settings are valid.\n' });
+
+        // The image names a CLI that it does not always have. Without one, only this way to connect an AI is missing.
+        expect(check({ ...valid, GROK_BIN: '/not/installed/grok' })).toEqual({ code: 0, output: PASSWORDS + 'The server settings are valid.\n' });
     });
 
     test('stops the deploy when the server would refuse to start, without printing a value', () => {
@@ -68,6 +71,17 @@ describe('the check before a deploy', () => {
             expect(output).toContain(reason);
             expect(output).not.toMatch(/argon2|\bana\b|a\.example|-value/);
         }
+    });
+
+    // The tests do not run as root, so the compiler cannot get a system user of its own.
+    test('stops the deploy when no design could be built safely on this host', () => {
+
+        const { code, output } = check({ ...valid, NODE_ENV: 'production', CAD_RUNTIME: 'process' });
+
+        expect(code).toBe(1);
+        expect(output).toContain('The CAD compiler is not isolated');
+        expect(output).toContain('only a server that runs as root');
+        expect(output).not.toContain('The server settings are valid.');
     });
 
     test('accepts a service alone or beside passwords, and says which ways are on', () => {

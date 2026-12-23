@@ -88,6 +88,16 @@ for (const backend of testBackends()) {
 
             await mkdir(join(root, 'rover/versions'));
             await writeFile(join(root, version), 'kept');
+
+            const model = 'rover/iterations/v1/assembly.json.gz';
+
+            await mkdir(join(root, 'rover/iterations/v1/source'), { recursive: true });
+            await writeFile(join(root, model), 'packed');
+
+            const parts = { iteration: { id: 'v1', experimentId: 'rover', createdAt: new Date().toISOString() }, evaluation: { passed: true, metrics: [] } };
+
+            for (const [name, content] of Object.entries(parts)) await writeFile(join(root, 'rover/iterations/v1', name + '.json'), JSON.stringify(content));
+
             await first.save('rover');
 
             const local = await first.open('rover');
@@ -97,6 +107,7 @@ for (const backend of testBackends()) {
             expect((await $$experiment.get({ root: remote.root, experimentId: 'rover' })).task.requirements).toBe('Drive');
             expect(await read(remote.root, 'rover')).toBe('// design');
             expect(await readFile(join(remote.root, version), 'utf8')).toBe('kept');
+            expect(await readFile(join(remote.root, model), 'utf8')).toBe('packed');
             expect(await Bun.file(join(remote.root, 'rover/workspace/.env')).exists()).toBe(false);
             await edit(remote.root, 'rover', '// edited');
             await second.save('rover', remote);

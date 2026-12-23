@@ -2,12 +2,15 @@ import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { afterAll, expect, test } from 'bun:test';
+import { afterAll, expect, spyOn, test } from 'bun:test';
 
 import { $$experiment, $$harness, $$stressTest } from '@repo/harness';
-import { DesignPreviewZod, grades, type DesignPreview, type ExperimentEvent, type SimulationFrame, type StressRecord } from '@repo/types';
+import { DesignPreviewZod, grades, type AgentEvent, type DesignPreview, type ExperimentEvent, type SimulationFrame, type StressRecord } from '@repo/types';
 
 import { createDesignTools } from './design-tools.ts';
+import { appRouter, createContext } from './index.ts';
+import { createRoom } from './room.ts';
+import { createFakeDb } from './test-db.ts';
 
 // Builds and simulates the reference wheel with the real CAD runner and physics engine.
 process.env.CAD_RUNTIME ??= 'process';
@@ -93,6 +96,206 @@ test('run_simulation measures motion and plays it in the viewport', async () => 
 
     await Bun.sleep(50);
     expect(played.length).toBeGreaterThan(0);
+}, 60000);
+
+test('measure_design follows two parts moment by moment and answers others in between', async () => {
+
+    const { call } = await setup();
+
+    const controller = new AbortController();
+
+    const follow = () => call('measure_design', { between: ['axle', 'wheel'], seconds: 0.5 }, controller.signal);
+
+    const real = performance.now.bind(performance);
+
+    let late = 0;
+
+    const clock = spyOn(performance, 'now').mockImplementation(() => real() + late);
+
+    const distance = spyOn($$harness, 'distance');
+
+    const apart = { distanceMm: 1, overlap: false, pointA: [0, 0, 0], pointB: [1, 0, 0] };
+
+    try {
+
+        let answered = 0;
+
+        const before: number[] = [];
+
+        distance.mockImplementation(() => {
+
+            before.push(answered);
+            setImmediate(() => answered++);
+
+            return apart;
+        });
+
+        expect(JSON.parse((await follow()).text).overTime).toHaveLength(12);
+        expect(before).toEqual(Array.from({ length: 12 }, (_, moment) => moment));
+
+        // Parts so detailed that every moment takes three seconds.
+        distance.mockClear().mockImplementation(() => {
+
+            late += 3000;
+
+            return apart;
+        });
+
+        const slow = await follow();
+
+        expect(slow.isError).toBe(true);
+        expect(slow.text).toContain('Leave out seconds');
+        expect(distance).toHaveBeenCalledTimes(4);
+
+        // Whoever stops the run does not have to wait for the rest of the motion.
+        distance.mockClear().mockImplementation(() => {
+
+            controller.abort(new Error('Stopped by the user'));
+
+            return apart;
+        });
+
+        await expect(follow()).rejects.toThrow('Stopped by the user');
+        expect(distance).toHaveBeenCalledTimes(1);
+    } finally {
+
+        distance.mockRestore();
+        clock.mockRestore();
+    }
+}, 60000);
+
+test('a run that is stopped ends its simulation, whichever tool asked for it', async () => {
+
+    const { call } = await setup();
+
+    let stop = () => {};
+
+    // A simulation that goes on until somebody ends it.
+    const probe = spyOn($$harness, 'probe').mockImplementation(async (_context, _design, _input, signal) => {
+
+        if (!signal) throw new Error('Nobody can end this simulation');
+
+        const { promise, reject } = Promise.withResolvers<never>();
+
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+        stop();
+
+        return promise;
+    });
+
+    try {
+
+        for (const [name, input] of [
+            ['run_simulation', { seconds: 0.5 }],
+            ['view_design', { seconds: 0.5 }],
+            ['measure_design', { seconds: 0.5 }],
+        ] as const) {
+
+            const controller = new AbortController();
+
+            stop = () => controller.abort(new Error('Stopped by the user'));
+            await expect(call(name, input, controller.signal)).rejects.toThrow('Stopped by the user');
+        }
+
+        expect(probe).toHaveBeenCalledTimes(3);
+    } finally {
+
+        probe.mockRestore();
+    }
+}, 60000);
+
+test('the engine hears in every run whether it works for the team', async () => {
+
+    const heard: [string, unknown][] = [];
+
+    const stop = () => Promise.reject(new Error('Enough'));
+
+    const design = $$harness.design;
+
+    const spies = [
+        spyOn($$harness, 'design').mockImplementation((context, options) => (heard.push(['design', context.isTeam]), design(context, options))),
+        spyOn($$harness, 'probe').mockImplementation(({ isTeam }) => (heard.push(['probe', isTeam]), stop())),
+        spyOn($$stressTest, 'run').mockImplementation((_, __, options) => (heard.push(['stress', options?.isTeam]), stop())),
+    ];
+
+    const files = { design: await readFile(new URL('design.ts', reference), 'utf8'), assembly: await readFile(new URL('assembly.json', reference), 'utf8') };
+
+    try {
+
+        for (const workspace of ['team', `acct:${crypto.randomUUID()}`] as const) {
+
+            const context = createContext(
+                await mkdtemp(join(root, 'run-')),
+                {
+                    hostTools: true,
+                    async *run({ role, experimentId, sessionId }, tools = []) {
+
+                        const say = (message: string): AgentEvent => ({
+                            type: 'agent.message',
+                            message,
+                            experimentId,
+                            sessionId,
+                            eventId: crypto.randomUUID(),
+                            timestamp: new Date().toISOString(),
+                        });
+
+                        if (role === 'planner') return yield say('{"seconds":1,"part":"wheel","axis":"z","driver":null,"checks":[],"unsupported":[]}');
+
+                        const use = (name: string, input: unknown) => tools.find((tool) => tool.name === name)?.run(input, new AbortController().signal);
+
+                        const edits = [
+                            { file: 'design.ts', old_text: '', new_text: files.design },
+                            { file: 'assembly.json', old_text: '', new_text: files.assembly },
+                        ];
+
+                        await use('apply_edits', { summary: 'Build the wheel', edits });
+                        await use('run_simulation', { seconds: 0.5 });
+                        await use('view_design', { seconds: 0.5 });
+                        await use('stress_test', { part: 'axle', holds: [{ on: [0, 0, -20] }], loads: [{ on: [0, 0, 20], force: [0, -1, 0] }] });
+                        yield say('Done');
+                    },
+                    async cancel() {},
+                },
+                $$harness.createSandbox(),
+            );
+
+            const done = Promise.withResolvers<void>();
+
+            const emit = context.store.emit!;
+
+            context.store.emit = (event) => {
+
+                emit(event);
+
+                if (['agent.completed', 'agent.failed', 'agent.cancelled'].includes(event.type)) done.resolve();
+            };
+
+            const caller = appRouter.createCaller({
+                ...context,
+                db: createFakeDb().db,
+                workspace,
+                room: createRoom(context, { space: async () => ({ free: Infinity, total: Infinity }) }),
+            });
+
+            const { id: designId } = await caller.design.create({ name: 'Wheel' });
+
+            heard.length = 0;
+            await caller.agent.sendMessage({ designId, clientMessageId: 'first', message: 'Spin a wheel' });
+            await done.promise;
+
+            const isTeam = workspace === 'team';
+
+            expect(heard.slice(0, 4)).toEqual([
+                ['design', isTeam],
+                ['probe', isTeam],
+                ['probe', isTeam],
+                ['stress', isTeam],
+            ]);
+        }
+    } finally {
+
+        for (const spy of spies) spy.mockRestore();
+    }
 }, 60000);
 
 test('tools report broken files and invalid input to the model instead of failing the turn', async () => {

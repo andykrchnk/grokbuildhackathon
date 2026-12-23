@@ -6,7 +6,7 @@ import type { RunAs } from '@repo/agent';
 
 import { usernamesIn } from './auth.ts';
 import { OWN_TOOLS, type OwnToolId } from './cli-tools.ts';
-import { startAs } from './grok-host.ts';
+import { GROK_UIDS, startAs } from './grok-host.ts';
 import { createOwnTools, type OwnTools } from './own-tools.ts';
 import { optionOf } from './provider-options.ts';
 
@@ -80,9 +80,6 @@ const SYSTEM = {
         ),
     startAs,
 };
-
-/** Numbers that createServerGrok can give to the users, counted from GROK_UID_BASE. */
-const GROK_UIDS = 10_000;
 
 // One system user for each build that runs at the same time, see `places` in packages/cad/src/runtime.ts.
 const CAD_UIDS = 4;

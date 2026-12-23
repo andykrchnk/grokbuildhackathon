@@ -4,18 +4,20 @@ import { join, relative } from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 
+import { DELETE_WORD } from '@repo/types';
 import type { AgentProvider } from '@repo/agent';
 
 import { createAccountEraser } from './account-erase.ts';
 import { ACCOUNTS_COLLECTION, createAccounts } from './accounts.ts';
 import { createCleanUp } from './clean-up.ts';
 import { createMemoryStore } from './connection-store.ts';
-import { DESIGNS_COLLECTION, type DesignDocument } from './designs.ts';
+import { $$designs, DESIGNS_COLLECTION, type DesignDocument } from './designs.ts';
 import { startServer, whileSignedIn } from './http.ts';
 import { appRouter, createApp, createContext, type ServerContext } from './index.ts';
 import { KEEP_REMOVED_MS } from './limits.ts';
 import { MESSAGES_COLLECTION } from './messages.ts';
-import { createRoom } from './room.ts';
+import { createRoom, type Space } from './room.ts';
+import { createSigner } from './signed-cookies.ts';
 import { createSnapshots } from './snapshots.ts';
 import { testBackends, type TestDatabase } from './test-db.ts';
 
@@ -24,6 +26,11 @@ import type { Connections } from './connections.ts';
 
 /** Every collection that can hold something of an account, besides its provider and key, which the connections forget. */
 const COLLECTIONS = [ACCOUNTS_COLLECTION, DESIGNS_COLLECTION, MESSAGES_COLLECTION, 'experimentHeads', 'experimentSnapshots.files', 'experimentSnapshots.chunks'];
+
+const SESSION_SECRET = 's'.repeat(40);
+
+/** Sign-in with GitHub is set up. */
+const GITHUB = { GITHUB_CLIENT_ID: 'client', GITHUB_CLIENT_SECRET: 'client-secret', PUBLIC_URL: 'http://localhost:5175' };
 
 const message = (experimentId: string, sessionId: string) =>
     ({ type: 'agent.message', message: 'Done', eventId: crypto.randomUUID(), timestamp: new Date().toISOString(), experimentId, sessionId }) as const;
@@ -126,10 +133,13 @@ for (const backend of testBackends()) {
                 return as(workspace).agent.sendMessage({ designId, clientMessageId: crypto.randomUUID(), message: 'Design a lever' });
             }
 
+            /** One more project, also for an account that has as many as it may start. */
+            const create = (workspace: Workspace, name: string) => $$designs.create({ db, workspace, name });
+
             /** A project with a finished run. */
             async function project(workspace: Workspace) {
 
-                const { id: designId } = await as(workspace).design.create({ name: 'Lever' });
+                const { id: designId } = await create(workspace, 'Lever');
 
                 const { experimentId } = await send(workspace, designId);
 
@@ -141,14 +151,14 @@ for (const backend of testBackends()) {
                 return { designId, experimentId };
             }
 
-            return { context, work, accounts, eraser, forgotten, from, as, send, project, breakConnections: (value: boolean) => (isBroken = value) };
+            return { context, work, accounts, eraser, forgotten, from, as, send, create, project, breakConnections: (value: boolean) => (isBroken = value) };
         }
 
         const signUp = async (accounts: Awaited<ReturnType<typeof boot>>['accounts'], subject: string) => (await accounts.signIn({ provider: 'google', subject }))!._id;
 
         test('nothing of an account is left, and everybody else keeps everything', async () => {
 
-            const { accounts, context, eraser, forgotten, as, project, send, work } = await boot();
+            const { accounts, context, eraser, forgotten, as, create, project, send, work } = await boot();
 
             const ben = await signUp(accounts, 'ben');
 
@@ -161,7 +171,7 @@ for (const backend of testBackends()) {
             const ana = await signUp(accounts, 'ana');
 
             await project(ana);
-            await as(ana).design.create({ name: 'Never used' });
+            await create(ana, 'Never used');
             await as(ana).design.remove({ designId: (await project(ana)).designId });
 
             // A copy restored from the database, as after a new deployment.
@@ -171,7 +181,7 @@ for (const backend of testBackends()) {
             await createSnapshots(database.db, root).open(experimentId);
             expect((await everything()).copies).toBe(1);
 
-            const { id: designId } = await as(ana).design.create({ name: 'Busy' });
+            const { id: designId } = await create(ana, 'Busy');
 
             work.isLong = true;
             await send(ana, designId);
@@ -198,11 +208,11 @@ for (const backend of testBackends()) {
 
             const ana = await signUp(accounts, 'ana');
 
-            const disk = Promise.withResolvers<number>();
+            const disk = Promise.withResolvers<Space>();
 
             const asked = Promise.withResolvers<void>();
 
-            context.room = createRoom({ store: context.store }, { freeBytes: () => (asked.resolve(), disk.promise) });
+            context.room = createRoom({ store: context.store }, { space: () => (asked.resolve(), disk.promise) });
 
             const creating = as(ana).design.create({ name: 'Late' });
 
@@ -215,7 +225,7 @@ for (const backend of testBackends()) {
             await Bun.sleep(60);
             expect(isErased).toBe(false);
             await expect(as(ana).design.create({ name: 'Later' })).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
-            disk.resolve(Infinity);
+            disk.resolve({ free: Infinity, total: Infinity });
             await creating;
             await erasing;
             expect((await everything()).documents.flatMap(([, documents]) => documents)).toEqual([]);
@@ -284,9 +294,11 @@ for (const backend of testBackends()) {
 
             const team = await project('team');
 
+            const ben = await signUp(accounts, 'ben');
+
             const recent = await project(ana);
 
-            const kept = await project(ana);
+            const kept = await project(ben);
 
             for (const [workspace, { designId }] of [
                 ['team', team],
@@ -319,31 +331,14 @@ for (const backend of testBackends()) {
             ] as const)
                 expect(await as(workspace).design.restore({ designId })).toMatchObject({ id: designId });
 
-            expect((await as(ana).design.list()).map(({ id }) => id).sort()).toEqual([recent.designId, kept.designId].sort());
+            expect(await as(ana).design.list()).toMatchObject([{ id: recent.designId }]);
+            expect(await as(ben).design.list()).toMatchObject([{ id: kept.designId }]);
         });
 
-        test('the server finishes deletions when it starts and cleans up after it', async () => {
-
-            const { accounts, project, as } = await boot();
-
-            const ana = await signUp(accounts, 'ana');
-
-            const ben = await signUp(accounts, 'ben');
-
-            await project('team');
-
-            const before = await everything();
-
-            await project(ana);
-            await accounts.beginDeletion(ana);
-
-            const old = await project(ben);
-
-            await as(ben).design.remove(old);
-            await age(old.designId, KEEP_REMOVED_MS + 1000);
-
-            const server = await startServer({
-                env: { ALLOWED_USERS: 'admin:' + (await Bun.password.hash('correct horse battery')), SESSION_SECRET: 's'.repeat(40) },
+        /** The whole server, over the same files and database. A developer's server that is connected to the database of another one looks like this too. */
+        const start = async (env: Record<string, string>) =>
+            startServer({
+                env: { ALLOWED_USERS: 'admin:' + (await Bun.password.hash('correct horse battery')), SESSION_SECRET, ...env },
                 db: database.db,
                 closeDb: async () => undefined,
                 root,
@@ -357,18 +352,106 @@ for (const backend of testBackends()) {
                 },
             });
 
+        /** An account that is being deleted, and one with a design it removed long ago. */
+        async function leaveWork({ accounts, project, as }: Awaited<ReturnType<typeof boot>>) {
+
+            const ana = await signUp(accounts, 'ana');
+
+            const ben = await signUp(accounts, 'ben');
+
+            await project(ana);
+            await accounts.beginDeletion(ana);
+
+            const old = await project(ben);
+
+            await as(ben).design.remove(old);
+            await age(old.designId, KEEP_REMOVED_MS + 1000);
+
+            return { ben };
+        }
+
+        for (const [where, env] of [
+            ['in production', { NODE_ENV: 'production' }],
+            ['with a service', GITHUB],
+        ] as const)
+            test('a server ' + where + ' finishes deletions when it starts and cleans up after it', async () => {
+
+                const first = await boot();
+
+                await first.project('team');
+
+                const before = await everything();
+
+                const { ben } = await leaveWork(first);
+
+                const server = await start(env);
+
+                try {
+
+                    const accountsLeft = await database.db.collection<{ _id: string }>(ACCOUNTS_COLLECTION).find({}).toArray();
+
+                    expect(accountsLeft.map(({ _id }) => _id)).toEqual([ben]);
+
+                    for (let attempt = 0; attempt < 200 && (await database.db.collection(DESIGNS_COLLECTION).countDocuments({})) > 1; attempt++) await Bun.sleep(10);
+
+                    const { documents, files } = await everything();
+
+                    expect(files).toEqual(before.files);
+                    expect(documents.slice(1)).toEqual(before.documents.slice(1));
+                } finally {
+
+                    await server.stop(true);
+                }
+            });
+
+        test('a server for development without a service leaves the records of accounts alone', async () => {
+
+            await leaveWork(await boot());
+
+            const before = await everything();
+
+            const server = await start({});
+
             try {
 
-                const accountsLeft = await database.db.collection<{ _id: string }>(ACCOUNTS_COLLECTION).find({}).toArray();
+                // The clean-up of a server that has one runs right after the start.
+                await Bun.sleep(100);
+                expect(await everything()).toEqual(before);
+            } finally {
 
-                expect(accountsLeft.map(({ _id }) => _id)).toEqual([ben]);
+                await server.stop(true);
+            }
+        });
 
-                for (let attempt = 0; attempt < 200 && (await database.db.collection(DESIGNS_COLLECTION).countDocuments({})) > 1; attempt++) await Bun.sleep(10);
+        test('people delete their account at once wherever they can sign in, also during development', async () => {
 
-                const { documents, files } = await everything();
+            const { accounts, project } = await boot();
 
-                expect(files).toEqual(before.files);
-                expect(documents.slice(1)).toEqual(before.documents.slice(1));
+            await project('team');
+
+            const before = await everything();
+
+            const { _id: ana } = (await accounts.signIn({ provider: 'github', subject: '7' }))!;
+
+            await project(ana);
+
+            const server = await start(GITHUB);
+
+            try {
+
+                const now = Math.floor(Date.now() / 1000);
+
+                const response = await fetch(new URL('/auth/account/delete', server.url), {
+                    method: 'POST',
+                    headers: {
+                        'content-type': 'application/json',
+                        cookie: 'tendon_session=' + createSigner(SESSION_SECRET).seal({ username: ana, exp: now + 60, at: now }),
+                    },
+                    body: JSON.stringify({ username: ana, word: DELETE_WORD }),
+                });
+
+                expect(await response.json()).toEqual({ ok: true });
+                expect(await everything()).toEqual(before);
             } finally {
 
                 await server.stop(true);

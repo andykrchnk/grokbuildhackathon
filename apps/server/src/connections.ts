@@ -226,7 +226,7 @@ export function createConnections({ store, server: shared, mayUseServer = (owner
         if (!state.grokRuns) state.leftover = false;
     }
 
-    /** Counts a run of the user's own Grok Build. The CLI can store its sign-in until it ends, also after the user removed it. */
+    /** Counts a run of the user's own Grok Build. Until it ends, the CLI can store its sign-in, also after the user removed it, and it keeps the conversation. */
     function holdGrok(owner: string, state: UserState) {
 
         state.grokRuns++;
@@ -235,8 +235,12 @@ export function createConnections({ store, server: shared, mayUseServer = (owner
 
             state.grokRuns--;
 
-            if (state.grokRuns || !state.leftover) return;
-            await forgetGrok(owner, state).catch((error: unknown) => console.error('Could not forget a sign-in after a run', reasonOf(error)));
+            if (state.grokRuns) return;
+
+            const cleaning = state.leftover ? forgetGrok(owner, state) : grok.forgetChats?.(owner, () => state.grokRuns > 0);
+
+            // The answer of the run is there already, so nothing that fails here may take it away. `tidy` tries again.
+            await cleaning?.catch((error: unknown) => console.error('Could not clean a Grok Build folder after a run', reasonOf(error)));
         };
     }
 

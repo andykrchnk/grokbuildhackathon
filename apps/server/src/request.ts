@@ -1,6 +1,9 @@
 import { isIP } from 'node:net';
 
-// What the sign-in code needs to know about a request.
+// What the server needs to know about a request before it answers.
+
+/** How long the body of a request may take to arrive. */
+const BODY_MS = 30_000;
 
 // Railway's edge sets X-Real-IP and appends the caller to X-Forwarded-For, so only the
 // last entry is trustworthy; the first is whatever the client sent.
@@ -11,19 +14,110 @@ export function clientAddress(request: Request) {
     return address.trim().slice(0, 64) || 'unknown';
 }
 
+/** Lets only so many in at the same time: of one guest, and of all together. */
+export function createGate({ each, all }: { each: number; all: number }) {
+
+    const inside = new Map<string, number>();
+
+    let total = 0;
+
+    /** Undefined when it is full. Otherwise call what it returns once, on the way out. */
+    return function enter(guest: string): (() => void) | undefined {
+
+        const own = inside.get(guest) ?? 0;
+
+        if (own >= each || total >= all) return undefined;
+        inside.set(guest, own + 1);
+        total++;
+
+        return () => {
+
+            const left = (inside.get(guest) ?? 1) - 1;
+
+            if (left) inside.set(guest, left);
+            else inside.delete(guest);
+            total--;
+        };
+    };
+}
+
+/** Refuses a request whose body is not read to the end, so the connection cannot be used again. */
+const refuseBody = (error: string, status: number) => ({ refused: Response.json({ error }, { status, headers: { connection: 'close' } }) });
+
+/**
+ * Reads the whole body of a request. One that comes in pieces does not say how long it is, and Bun lets it grow
+ * without a limit. One that breaks off half way never ends by itself. So this counts, and stops when the request
+ * is aborted or takes too long.
+ */
+export async function readBody(
+    request: Request,
+    { limit, patienceMs = BODY_MS }: { limit: number; patienceMs?: number },
+): Promise<{ body: Uint8Array<ArrayBuffer> } | { refused: Response }> {
+
+    if (!request.body) return { body: new Uint8Array() };
+
+    const reader = request.body.getReader();
+
+    const whole = new Bun.ArrayBufferSink();
+
+    let size = 0;
+
+    let isCutOff = false;
+
+    // Also ends the read that is waiting.
+    function cutOff() {
+
+        isCutOff = true;
+        void reader.cancel().catch(() => undefined);
+    }
+
+    const timer = setTimeout(cutOff, patienceMs);
+
+    request.signal.addEventListener('abort', cutOff, { once: true });
+
+    if (request.signal.aborted) cutOff();
+
+    try {
+
+        for (;;) {
+
+            const piece = await reader.read().catch(cutOff);
+
+            if (isCutOff || !piece) return refuseBody('The request did not arrive completely. Try again.', 408);
+
+            if (piece.done) return { body: new Uint8Array(whole.end() as ArrayBuffer) };
+
+            size += piece.value.byteLength;
+
+            if (size > limit) {
+
+                cutOff();
+
+                return refuseBody('Request too large', 413);
+            }
+
+            whole.write(piece.value);
+        }
+    } finally {
+
+        clearTimeout(timer);
+        request.signal.removeEventListener('abort', cutOff);
+    }
+}
+
 /** Reads a small JSON body. Other content types are refused, because forms on other sites can send them. */
 export async function readJson(request: Request, limit: number): Promise<{ body: unknown } | { refused: Response }> {
 
     if (request.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() !== 'application/json')
         return { refused: Response.json({ error: 'Unsupported request' }, { status: 415 }) };
 
-    const text = await request.text().catch(() => '');
+    const sent = await readBody(request, { limit });
 
-    if (text.length > limit) return { refused: Response.json({ error: 'Request too large' }, { status: 413 }) };
+    if ('refused' in sent) return sent;
 
     try {
 
-        return { body: JSON.parse(text) };
+        return { body: JSON.parse(new TextDecoder().decode(sent.body)) };
     } catch {
 
         return { body: undefined };

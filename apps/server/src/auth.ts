@@ -43,8 +43,8 @@ const MAX_BODY_BYTES = 4096;
 
 const NEW_ACCOUNTS_MS = 60 * 60 * 1000;
 
-// Per address, so that one stranger cannot take every place for new accounts.
-const MAX_NEW_ACCOUNTS = 5;
+// Per address, so that one stranger cannot take every place for new accounts. A room of people shares one address.
+const MAX_NEW_ACCOUNTS = 20;
 
 /** How long a sign-in proves who is at the browser. Later, what lasts needs a new proof. */
 export const RECENT_MS = 10 * 60 * 1000;
@@ -455,23 +455,18 @@ export function createAuth(env: Readonly<Record<string, string | undefined>>, { 
             return { refused: 'refused' };
         }
 
-        const attempt = startAttempt(request);
-
-        if (!attempt) return { refused: 'busy' };
-
         const person = await oauth.identify(flow, answer);
 
         if ('refused' in person) return person;
+
+        // The start was counted, and it ends only once. Whoever proved who they are did not guess, also when there is no account for them.
+        failures.undo('ip:' + clientAddress(request));
 
         const account = flow.account ? accounts.find(person) : await openAccount(request, person);
 
         if (flow.account && account?._id !== flow.account) return { refused: 'other' };
 
-        if (!account || !rightsOf(account._id)) return { refused: 'full' };
-
-        attempt.succeed();
-        // The start of this way counted as well.
-        failures.undo('ip:' + clientAddress(request));
+        if (!account || !rightsOf(account._id)) return { refused: accounts.find(person)?.deletingAt ? 'deleting' : 'full' };
 
         return { cookie: sessionCookie({ username: account._id, name: person.name }) };
     }
@@ -509,13 +504,19 @@ export function createAuth(env: Readonly<Record<string, string | undefined>>, { 
 
         const { username, provider, role, signedInAt } = session;
 
-        if (!provider || role === 'admin') return Response.json({ error: 'This account belongs to the team, and so do its projects.', code: 'team' }, { status: 403 });
-
         const json = await readJson(request, MAX_BODY_BYTES);
 
         if ('refused' in json) return json.refused;
 
-        if (!DeleteAccountInputZod.safeParse(json.body).success) return Response.json({ error: `Type ${DELETE_WORD} to delete your account.` }, { status: 400 });
+        const parsed = DeleteAccountInputZod.safeParse(json.body);
+
+        if (!parsed.success) return Response.json({ error: `Type ${DELETE_WORD} to delete your account.` }, { status: 400 });
+
+        // An open window may still show the account that was signed in before this one.
+        if (parsed.data.username !== username)
+            return Response.json({ error: 'Another account is signed in now, so nothing was deleted.', code: 'other' satisfies SignInError }, { status: 409 });
+
+        if (!provider || role === 'admin') return Response.json({ error: 'This account belongs to the team, and so do its projects.', code: 'team' }, { status: 403 });
 
         // Whoever finds the browser unlocked must not be able to delete everything.
         if (Date.now() - signedInAt > RECENT_MS)
@@ -533,7 +534,10 @@ export function createAuth(env: Readonly<Record<string, string | undefined>>, { 
 
             console.error('Could not delete an account completely (' + (error instanceof Error ? error.name : 'unknown error') + ').');
 
-            return Response.json({ error: 'Your account could not be deleted. Try again later.' }, { status: 500 });
+            // A closed account is found again and deleted by the clean-up, and its owner can no longer sign in to repeat it.
+            return accounts.get(username)
+                ? Response.json({ error: 'Your account could not be deleted. Try again later.' }, { status: 500 })
+                : Response.json({ error: 'Your account is closed. The server deletes the rest by itself.', code: 'closed' }, { status: 500 });
         }
 
         return Response.json({ ok: true }, { headers: { 'set-cookie': cookieHeader('', 0) } });

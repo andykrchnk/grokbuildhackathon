@@ -140,7 +140,7 @@ export function createChecker({ place, offeredTo, grok, tools, demo, grokEffort 
 
         if (isOwnTool(id)) return (await ownTool(owner, id, TRUSTED_MS)).setup;
 
-        // Folders take space on a server, so only a sign-in makes one. The first real start of the CLI unpacks hundreds of megabytes.
+        // Folders take space on a server, so only a sign-in makes one. Where users cannot share one unpacked CLI, each folder gets its own of about 350 MB.
         if (place === 'server') {
 
             const setup = await findGrok(owner);

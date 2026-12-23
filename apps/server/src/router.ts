@@ -36,7 +36,7 @@ import type { Db } from 'mongodb';
 import type { Snapshots } from './snapshots.ts';
 import type { createAssistant } from './assistant.ts';
 import type { Connections } from './connections.ts';
-import type { Places, Work } from './places.ts';
+import type { Brief, Places } from './places.ts';
 import type { Room } from './room.ts';
 import type { createSessions } from './sessions.ts';
 
@@ -71,12 +71,29 @@ const t = initTRPC.context<ServerContext>().create({
     },
 });
 
-const base = t.procedure.use(async ({ ctx, next }) => {
+/** Works once there is a place for it. */
+async function inPlace<T>({ places, workspace }: ServerContext, kind: Brief, signal: AbortSignal | undefined, work: () => Promise<T>) {
+
+    const leave = await places.takeSoon(workspace, kind, signal);
+
+    try {
+
+        return await work();
+    } finally {
+
+        leave();
+    }
+}
+
+const base = t.procedure.use(async ({ ctx, type, signal, next }) => {
 
     // A deletion of the account waits until nothing is stored any more.
     const leave = ctx.places.enter(ctx.workspace);
 
-    const result = await next().finally(leave);
+    // An open page keeps its stream for hours, so streams have places of their own.
+    const answer = type === 'subscription' ? next() : inPlace(ctx, 'request', signal, next);
+
+    const result = await answer.finally(leave);
 
     if (!result.ok && result.error.cause instanceof BusyError) throw new TRPCError({ code: 'TOO_MANY_REQUESTS', message: result.error.cause.message });
 
@@ -117,6 +134,14 @@ const stored = procedure.input(experiment).use(async ({ ctx, input, next }) => {
     return next({ ctx: { store: { ...ctx.store, root } } });
 });
 
+// A few whole models at once would hold up everybody else and take all the memory.
+const inModelPlace = t.middleware(({ ctx, signal, next }) => inPlace(ctx, 'model', signal, next));
+
+/** For calls that read or send a whole model. */
+const wholeModel = procedure.use(inModelPlace);
+
+const storedModel = stored.use(inModelPlace);
+
 const connected = unbound.use(({ ctx, next }) => {
 
     if (!ctx.connections) throw new NotImplementedError('Choosing an AI provider');
@@ -124,34 +149,20 @@ const connected = unbound.use(({ ctx, next }) => {
     return next({ ctx: { connections: ctx.connections } });
 });
 
-/** One more design in a workspace, when there is room for it. One after the other, so that nobody gets past the limit with two at once. */
-async function addDesign<T>({ places, room, workspace }: ServerContext, db: Db, add: () => Promise<T>) {
-
-    const leave = places.take(workspace, 'create');
-
-    try {
-
-        await room.assertForDesign({ db, workspace });
-
-        return await add();
-    } finally {
-
-        leave();
-    }
+interface AddOptions {
+    signal: AbortSignal | undefined;
+    comesBack?: boolean;
 }
 
-/** Runs heavy work once there is a place for it. */
-async function inPlace<T>({ places, workspace }: ServerContext, kind: Work, signal: AbortSignal | undefined, work: () => Promise<T>) {
+/** One more design in a workspace, when there is room for it. */
+function addDesign<T>(ctx: ServerContext, db: Db, add: () => Promise<T>, { signal, comesBack }: AddOptions) {
 
-    const leave = await places.takeSoon(workspace, kind, signal);
+    return inPlace(ctx, 'create', signal, async () => {
 
-    try {
+        await ctx.room.assertForDesign({ db, workspace: ctx.workspace }, { comesBack });
 
-        return await work();
-    } finally {
-
-        leave();
-    }
+        return add();
+    });
 }
 
 const artifact = experiment.extend({ artifactId: IdentifierZod });
@@ -160,11 +171,11 @@ const session = experiment.extend({ sessionId: IdentifierZod });
 
 export const appRouter = t.router({
     design: {
-        create: unbound.input(DesignCreateInputZod).mutation(({ ctx, input }) => {
+        create: unbound.input(DesignCreateInputZod).mutation(({ ctx, input, signal }) => {
 
             const target = { db: requireDb(ctx), workspace: ctx.workspace };
 
-            return addDesign(ctx, target.db, () => $$designs.create({ ...target, name: input.name }));
+            return addDesign(ctx, target.db, () => $$designs.create({ ...target, name: input.name }), { signal });
         }),
         list: unbound.query(({ ctx }) => $$designs.list({ db: requireDb(ctx), workspace: ctx.workspace })),
         get: procedure.input(DesignIdInputZod).query(({ ctx, input }) => $$designs.get({ db: requireDb(ctx), designId: input.designId })),
@@ -176,18 +187,22 @@ export const appRouter = t.router({
 
             return $$designs.rename({ db, ...input });
         }),
-        /** Takes a design away with its chat and experiment files; `restore` brings them back. */
-        remove: procedure.input(DesignIdInputZod).mutation(async ({ ctx, input }): Promise<{ designId: string }> => {
-
-            await $$designs.remove({ db: requireDb(ctx), storage: ctx, designId: input.designId, assertIdle: (design) => $$chat.assertIdle({ ctx, design }) });
-
-            return input;
-        }),
-        restore: procedure.input(DesignIdInputZod).mutation(({ ctx, input }) => {
+        /** Takes a design away with its chat and experiment files; `restore` brings them back, for an account only until it starts another one. */
+        remove: procedure.input(DesignIdInputZod).mutation(async ({ ctx, input, signal }): Promise<{ designId: string }> => {
 
             const db = requireDb(ctx);
 
-            return addDesign(ctx, db, () => $$designs.restore({ db, storage: ctx, designId: input.designId }));
+            await inPlace(ctx, 'create', signal, () =>
+                $$designs.remove({ db, storage: ctx, designId: input.designId, assertIdle: (design) => $$chat.assertIdle({ ctx, design }) }),
+            );
+
+            return input;
+        }),
+        restore: procedure.input(DesignIdInputZod).mutation(({ ctx, input, signal }) => {
+
+            const db = requireDb(ctx);
+
+            return addDesign(ctx, db, () => $$designs.restore({ db, storage: ctx, designId: input.designId }), { signal, comesBack: true });
         }),
     },
     chat: {
@@ -196,24 +211,24 @@ export const appRouter = t.router({
     },
     experiment: {
         get: stored.query(({ ctx, input }) => $$experiment.get({ ...ctx.store, ...input })),
-        preview: stored
+        preview: storedModel
             .input(experiment.extend({ iterationId: IdentifierZod.optional() }))
             .query(({ ctx, input }) => $$experiment.preview({ ...ctx.store, ...input }, input.iterationId)),
-        replay: stored
+        replay: storedModel
             .input(experiment.extend({ iterationId: IdentifierZod }))
             .query(({ ctx, input }) => $$experiment.replay({ ...ctx.store, experimentId: input.experimentId }, input.iterationId)),
         simulate: stored
             .input(experiment.extend({ revision: z.uuid() }))
             .mutation(({ ctx, input: { experimentId, revision }, signal }) =>
                 inPlace(ctx, 'simulation', signal, () =>
-                    $$harness.simulate({ ...ctx.store, experimentId, runtime: null }, { timeStep: 1 / 120, steps: 1200 }, { revision }, signal),
+                    $$harness.simulate({ ...ctx.store, experimentId, runtime: null, isTeam: ctx.workspace === 'team' }, { timeStep: 1 / 120, steps: 1200 }, { revision }, signal),
                 ),
             ),
         getIterations: stored.query(({ ctx, input }) => $$experiment.getIterations({ ...ctx.store, ...input })),
         /** Designs saved without a check, oldest first; `preview`, `simulate` and the export open them by ID. */
         getVersions: stored.query(({ ctx, input }) => $$experiment.getVersions({ ...ctx.store, ...input })),
         /** Gives one part a preset material, a finish or a color; the agent's next run and every simulation use it. */
-        setMaterial: procedure.input(experiment.extend({ partId: IdentifierZod, ...MaterialChangeZod.shape })).mutation(async ({ ctx, input }) => {
+        setMaterial: wholeModel.input(experiment.extend({ partId: IdentifierZod, ...MaterialChangeZod.shape })).mutation(async ({ ctx, input }) => {
 
             if (ctx.sessions?.isActive(input.experimentId)) throw new TRPCError({ code: 'CONFLICT', message: 'Wait for the current run to finish.' });
 
@@ -231,7 +246,7 @@ export const appRouter = t.router({
             return model;
         }),
         /** Builds the test environment from a bounded spec and returns it; every later simulation uses it. */
-        setEnvironment: procedure.input(experiment.extend({ spec: EnvironmentSpecZod })).mutation(async ({ ctx, input }) => {
+        setEnvironment: wholeModel.input(experiment.extend({ spec: EnvironmentSpecZod })).mutation(async ({ ctx, input }) => {
 
             if (ctx.sessions?.isActive(input.experimentId)) throw new TRPCError({ code: 'CONFLICT', message: 'Wait for the current run to finish.' });
 
@@ -246,8 +261,8 @@ export const appRouter = t.router({
     },
     /** How much single parts can take. Tests stand beside the design and never change it, so they also run while the agent works. */
     stress: {
-        list: stored.query(({ ctx, input }) => $$stressTest.list({ ...ctx.store, ...input })),
-        suggest: stored
+        list: storedModel.query(({ ctx, input }) => $$stressTest.list({ ...ctx.store, ...input })),
+        suggest: storedModel
             .input(experiment.extend({ partId: IdentifierZod }))
             .query(({ ctx, input: { partId, ...target } }) => $$stressTest.suggest({ ...ctx.store, ...target }, partId)),
         /** Calculates a test and keeps it, in place of the one with the same ID. */
@@ -255,7 +270,7 @@ export const appRouter = t.router({
 
             const workspace = { ...ctx.store, ...target };
 
-            const result = await inPlace(ctx, 'stress', signal, () => $$stressTest.run(workspace, test, { signal }));
+            const result = await inPlace(ctx, 'stress', signal, () => $$stressTest.run(workspace, test, { signal, isTeam: ctx.workspace === 'team' }));
 
             ctx.snapshots?.saveSoon(target.experimentId, workspace);
 
@@ -263,7 +278,9 @@ export const appRouter = t.router({
         }),
         open: stored
             .input(experiment.extend({ id: IdentifierZod }))
-            .query(({ ctx, input: { id, ...target }, signal }) => inPlace(ctx, 'stress', signal, () => $$stressTest.open({ ...ctx.store, ...target }, id, { signal }))),
+            .query(({ ctx, input: { id, ...target }, signal }) =>
+                inPlace(ctx, 'stress', signal, () => $$stressTest.open({ ...ctx.store, ...target }, id, { signal, isTeam: ctx.workspace === 'team' })),
+            ),
         remove: stored.input(experiment.extend({ id: IdentifierZod })).mutation(async ({ ctx, input }) => {
 
             const workspace = { ...ctx.store, experimentId: input.experimentId };
@@ -287,7 +304,7 @@ export const appRouter = t.router({
         cancelSignIn: connected.mutation(({ ctx }): Promise<ConnectionStatus> => ctx.connections.cancelSignIn(ctx.user)),
     },
     agent: {
-        preview: procedure
+        preview: wholeModel
             .input(session.extend({ revision: z.int().positive() }))
             .query(({ ctx, input }) => ctx.sessions?.preview(input.experimentId, input.sessionId, input.revision) ?? null),
         /** Models the provider of this user can run, default first; empty when it offers no choice. `teams` tells whether it can bring in specialists, `additions` whether a run reads messages while it works. */

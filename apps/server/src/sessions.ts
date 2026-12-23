@@ -79,6 +79,8 @@ export interface GenerationOptions {
     provider?: AgentProvider;
     /** Who asked. Nobody else can add to the run, because their provider does the work and they pay for it. */
     user?: string;
+    /** The design belongs to the team, whose simulations and stress tests go before those of accounts. */
+    isTeam?: boolean;
     /** The AI model the user chose, one of the provider's own; absent means its default. */
     model?: string;
     /** The user wants specialists in this run, whatever the size of the request. */
@@ -87,6 +89,8 @@ export interface GenerationOptions {
     request?: string;
     /** Called once when the run has ended and everything it leaves is stored. A run that could not start never calls it. */
     onEnd?: () => void;
+    /** Why this project may not store another version, or undefined while it may. Asked before each further attempt. */
+    whyFull?: () => Promise<string | undefined>;
 }
 
 export interface SessionOptions {
@@ -149,7 +153,7 @@ export function createSessions(
     async function sendMessage(
         experimentId: string,
         message: string,
-        { provider: chosen, user, visualReview, autoEvaluate, live, quickSketch, model, withTeam, request = message, onEnd }: GenerationOptions = {},
+        { provider: chosen, user, isTeam, visualReview, autoEvaluate, live, quickSketch, model, withTeam, request = message, onEnd, whyFull }: GenerationOptions = {},
     ) {
 
         const provider = chosen ?? (await requireProvider(providerOf, user));
@@ -366,9 +370,22 @@ export function createSessions(
             return WRAP_UP;
         }
 
+        let isFull = false;
+
+        /** Ends the run when the versions it has tested leave no room for another one, which takes several megabytes. */
+        async function assertRoom() {
+
+            const reason = tested ? await whyFull?.() : undefined;
+
+            if (!reason) return;
+            isFull = true;
+            throw new AgentError(reason);
+        }
+
         async function repairContact(path: string, feedback: string, failed: Iteration) {
 
             touch();
+            await assertRoom();
 
             const file = join(path, 'design.ts');
 
@@ -527,6 +544,7 @@ export function createSessions(
         async function run(workspace: string, feedback = '', history = previousIterations, failed?: Iteration) {
 
             touch();
+            await assertRoom();
 
             if (visualReview && failed) {
 
@@ -661,7 +679,7 @@ export function createSessions(
         /** The lead with its tools; it can bring in specialists who share the workspace. */
         function assemble(workspace: string, build: DesignSandbox['compile']) {
 
-            const host = { target, workspace, compile: build, publish, exclusive, latest: () => latest };
+            const host = { target, workspace, isTeam, compile: build, publish, exclusive, latest: () => latest };
 
             const inspectTools = createDesignTools({ ...host, play: () => async () => {} });
 
@@ -738,7 +756,7 @@ export function createSessions(
 
                 const lost = stored ? '' : 'Cloud save failed. Check the connection or reload if another device edited this project.';
 
-                const rest = (saved ? ' The latest version that builds is saved, so you can continue from it.' : '') + (lost && ' ' + lost);
+                const rest = (saved && !isFull ? ' The latest version that builds is saved, so you can continue from it.' : '') + (lost && ' ' + lost);
 
                 const reason = error instanceof DesignFormatError || error instanceof AgentError ? error.message : undefined;
 
@@ -868,11 +886,14 @@ export function createSessions(
 
             const revision = active.get(experimentId)?.draft?.revision;
 
-            const start = performance.now();
+            let start: number | undefined;
 
             return async (frame: SimulationFrame) => {
 
                 const time = frame.step * config.timeStep;
+
+                // Not earlier, because the simulation may have to wait for others first.
+                start ??= performance.now();
 
                 // Compress wall time only. Simulation timestamps, solver steps and stored replay stay unchanged.
                 const remaining = (time * 1000) / liveSpeed - (performance.now() - start);
@@ -1004,7 +1025,7 @@ export function createSessions(
 
             if (unverified.length) progress('Unverified requirements · ' + unverified.join(', '));
 
-            const context = { ...target, runtime: null };
+            const context = { ...target, runtime: null, isTeam };
 
             const review: NonNullable<Optimization['review']> = async (design, plan) => {
 

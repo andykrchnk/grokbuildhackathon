@@ -230,6 +230,9 @@ test('a hosted Grok Build runs as the system user made for it, or the server doe
         expect(signedIn!.setup).toEqual({ executable, loginHome: folder, runAs: user });
         expect(homes).toEqual([undefined, folder]);
 
+        // It uses the program that everybody shares, too.
+        expect((await readHostedProvider({ ...env, GROK_LOGIN_HOME: folder }, { ...grok, runtime: async () => '/shared' }))!.setup).toMatchObject({ runtime: '/shared' });
+
         const refused = { operatorUser: () => Promise.reject(new Error('the server does not run as root')) };
 
         await expect(readHostedProvider(env, refused)).rejects.toThrow('AGENT_PROVIDER=grok does not work on this server: the server does not run as root');

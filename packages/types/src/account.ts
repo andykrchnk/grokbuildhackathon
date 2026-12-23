@@ -8,6 +8,9 @@ export type SignInProvider = z.infer<typeof SignInProviderZod>;
 export const RoleZod = z.enum(['admin', 'member']);
 export type Role = z.infer<typeof RoleZod>;
 
+/** What a member gets, removed projects included. The sentences that people read say "one project" in words. */
+export const DEMO_LIMITS = { projects: 1, megabytes: 25 } as const;
+
 /** Who is signed in, as `/auth/me` tells it. `username` is the stable ID and may be unreadable, so pages show `name`. */
 export const AccountZod = z.object({
     username: z.string(),
@@ -37,6 +40,8 @@ export const SignInErrorZod = z.enum([
     'busy',
     /** A check of who is there ended in another account. */
     'other',
+    /** The last account of this person is not completely deleted yet. */
+    'deleting',
 ]);
 export type SignInError = z.infer<typeof SignInErrorZod>;
 
@@ -52,5 +57,9 @@ export type OAuthStartInput = z.infer<typeof OAuthStartInputZod>;
 /** The word a person types before their account is deleted. */
 export const DELETE_WORD = 'delete';
 
-export const DeleteAccountInputZod = z.object({ word: z.string().trim().toLowerCase().pipe(z.literal(DELETE_WORD)) });
+export const DeleteAccountInputZod = z.object({
+    /** The account the page shows. Somebody else may have signed in in the same browser since. */
+    username: z.string(),
+    word: z.string().trim().toLowerCase().pipe(z.literal(DELETE_WORD)),
+});
 export type DeleteAccountInput = z.input<typeof DeleteAccountInputZod>;

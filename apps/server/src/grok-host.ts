@@ -8,6 +8,7 @@ import type { AgentProblem } from '@repo/types';
 
 import { problem } from './connection-problems.ts';
 import { GROK_FOLDER_IDLE_MS, MAX_GROK_FOLDERS } from './limits.ts';
+import { isAlmostFull, type Space, spaceOf } from './room.ts';
 
 // Where the Grok Build CLI of a user is, whose sign-in it uses and which system user runs it.
 
@@ -16,6 +17,8 @@ type Env = Readonly<Record<string, string | undefined>>;
 export interface GrokSetup {
     executable: string;
     loginHome: string;
+    /** The large program of the CLI that everybody on a server shares; absent where each home gets a copy of its own. */
+    runtime?: string;
     /** The system user the CLI runs as; absent means the one of this server. */
     runAs?: { uid: number; gid: number };
 }
@@ -32,7 +35,16 @@ export interface GrokHost {
     find(owner: string, options?: FindOptions): Promise<GrokSetup | { problem: AgentProblem }>;
     /** Forgets the sign-in of a user, where this server keeps it. `forever`: the user is gone too, so nothing may name them any more. Can be repeated. */
     forget(owner: string, options?: { forever?: boolean }): Promise<void>;
-    /** Empties the folders of accounts that nobody used for a long time. Never rejects. Absent where there are no accounts. */
+    /**
+     * Erases the conversations that the CLI keeps of the runs of a user, unless one of them still works. Absent on
+     * the person's own computer, where the CLI is theirs and so is what it keeps.
+     */
+    forgetChats?(owner: string, isRunning: () => boolean): Promise<void>;
+    /**
+     * Erases what nobody needs any more in the folders of everybody who is not busy: conversations, copies of the
+     * program that is shared by now, and everything of accounts that nobody used for a long time. Never rejects.
+     * Absent where there are no accounts.
+     */
     tidy?(isBusy: (owner: string) => boolean): Promise<void>;
 }
 
@@ -117,7 +129,44 @@ const SYSTEM = {
             (info) => (info.isDirectory() ? info.uid : 0),
             () => undefined,
         ),
+    share: $$grok.shareRuntime,
 };
+
+/** How many numbers of system users belong to the Grok Build of a server, counted from GROK_UID_BASE. */
+export const GROK_UIDS = 10_000;
+
+export interface ShareGrokOptions {
+    executable: string;
+    firstUid: number;
+    share?: typeof SYSTEM.share;
+}
+
+/**
+ * Unpacks the large program of the CLI once for all users of a server that runs as root, outside the volume with
+ * their folders. Returns undefined when that does not work, and each home then gets a copy of its own. The log says
+ * which of both it is. Never rejects.
+ */
+export async function shareGrok({ executable, firstUid, share = SYSTEM.share }: ShareGrokOptions, signal?: AbortSignal) {
+
+    // The last ones of these numbers, so nobody who uses this server is one of the two.
+    const systemUser = (place: number) => ({ uid: firstUid + GROK_UIDS - place, gid: firstUid + GROK_UIDS - place });
+
+    try {
+
+        const runtime = await share({ executable, runAs: systemUser(1), tryAs: systemUser(2) }, signal);
+
+        console.log('All users share one unpacked copy of Grok Build.');
+
+        return runtime;
+    } catch (error) {
+
+        const reason = signal?.aborted ? 'it took too long' : error instanceof Error ? error.message : 'unknown error';
+
+        console.error('Users cannot share one unpacked copy of Grok Build, so each of them gets a copy of about 350 MB on the volume: ' + reason + '.');
+
+        return undefined;
+    }
+}
 
 // Exits with an error unless it runs as the given user, who can neither read the environment
 // of the server nor become somebody else, and can start the CLI.
@@ -165,6 +214,8 @@ export interface ServerGrok extends GrokHost {
      * that need not separate it. Throws with the reason for the operator when there can be none.
      */
     operatorUser(loginHome?: string): Promise<GrokSetup['runAs']>;
+    /** The large program that everybody shares, also for the CLI of the operator; undefined where each home gets a copy of its own. */
+    runtime(): Promise<string | undefined>;
 }
 
 export interface ServerGrokOptions {
@@ -178,6 +229,7 @@ export interface ServerGrokOptions {
     /** Who the server runs as. */
     uid?: number | undefined;
     system?: typeof SYSTEM;
+    space?: (root: string) => Promise<Space>;
 }
 
 /** The ID of an account made with Google or GitHub, in its only form. */
@@ -186,23 +238,72 @@ const ACCOUNT = /^acct:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]
 /** Starts the new name of a folder whose account was deleted. It keeps the system user taken, because the next person with the same one could reach what is left of the last. */
 const GONE = 'gone-';
 
+/** For what may be missing: gives `instead` then. */
+const orIfMissing =
+    <T>(instead: T) =>
+    (error: unknown) => {
+
+        if (reasonOf(error) === 'ENOENT') return instead;
+        throw error;
+    };
+
+/** Whether this is a real folder. A system user could have put a link in their home, which leads to the files of somebody else. */
+const isFolder = (path: string) => lstat(path).then((info) => info.isDirectory(), orIfMissing(false));
+
 async function empty(folder: string) {
 
-    const names = await readdir(folder).catch((error: unknown) => {
-
-        if (reasonOf(error) === 'ENOENT') return [];
-        throw error;
-    });
-
-    for (const name of names) await rm(join(folder, name), { recursive: true, force: true });
+    for (const name of await readdir(folder).catch(orIfMissing([]))) await rm(join(folder, name), { recursive: true, force: true });
 }
+
+/**
+ * Erases the conversations that the CLI keeps in a home. It has no switch for that. Nothing here goes on with one,
+ * and they would outlive the project they belong to. The sign-in and everything else beside them stays.
+ */
+async function emptyChats(home: string, isRunning: () => boolean) {
+
+    let folder = home;
+
+    // Both have some: the first one the prompts, the second one everything that was said.
+    for (const name of ['.grok', 'agent-host']) {
+
+        folder = join(folder, name);
+
+        if (!(await isFolder(folder))) return;
+
+        const chats = join(folder, 'sessions');
+
+        const old = chats + '.old';
+
+        // Left there when the server stopped in the middle of it.
+        await rm(old, { recursive: true, force: true });
+
+        if (isRunning()) return;
+
+        // Taken away in one step, so a run that starts right now makes a new one and never loses a part of it.
+        await rename(chats, old).catch(orIfMissing(undefined));
+        await rm(old, { recursive: true, force: true });
+    }
+}
+
+/** Erases the copy of its large program that the CLI unpacked into a home while there was none for everybody. */
+async function removeCopy(home: string) {
+
+    const folder = join(home, '.grok');
+
+    const copy = join(folder, 'runtime');
+
+    if ((await isFolder(folder)) && (await isFolder(copy))) await rm(copy, { recursive: true, force: true });
+}
+
+/** About what such a copy takes, with some room for the next version. */
+const COPY_BYTES = 400 * 1024 * 1024;
 
 /**
  * The CLI on a server others use too. Every user signs in with an account of their own, kept in
  * a folder of their own. A server that runs as root gives each folder a system user of its own,
  * so neither the server's settings nor the sign-in of another user is in reach of a run.
  */
-export function createServerGrok({ executable, homes, firstUid, production, uid = process.getuid?.(), system = SYSTEM }: ServerGrokOptions): ServerGrok {
+export function createServerGrok({ executable, homes, firstUid, production, uid = process.getuid?.(), system = SYSTEM, space = spaceOf }: ServerGrokOptions): ServerGrok {
 
     const root = uid === 0;
 
@@ -242,6 +343,14 @@ export function createServerGrok({ executable, homes, firstUid, production, uid 
         const owner = 'acct:' + name.slice(2);
 
         return name.startsWith('a-') && ACCOUNT.test(owner) ? owner : undefined;
+    }
+
+    /** The user a folder was made for; undefined for every other folder. */
+    function userOf(name: string) {
+
+        if (name === 'everybody') return '*';
+
+        return name.startsWith('u-') ? name.slice(2) : accountOf(name);
     }
 
     async function freeUid() {
@@ -286,14 +395,46 @@ export function createServerGrok({ executable, homes, firstUid, production, uid 
         return root ? { uid: owner!, gid: owner! } : undefined;
     }
 
-    /** Whether one more account would be too many. A folder that was emptied only keeps its system user and takes no room. */
-    async function isFull(path: string) {
+    let shared: ReturnType<typeof shareGrok> | undefined;
+
+    /**
+     * The program that everybody shares. It is unpacked when `tidy` or the first user asks for it and not before,
+     * because the check of the CAD compiler comes first, which has a time limit and needs the processor.
+     */
+    async function runtime() {
+
+        // As one and the same system user, anybody could change it.
+        if (!root || !executable || !(await works(executable))) return undefined;
+
+        return (shared ??= shareGrok({ executable, firstUid, share: system.share }));
+    }
+
+    /** Whether there is no room for one more account. A folder that was emptied only keeps its system user and takes none. */
+    async function isFull(path: string, program: string | undefined) {
 
         const folders = (await readdir(homes).catch(() => [])).filter(accountOf).map((name) => join(homes, name));
 
         const used = await Promise.all(folders.map(async (folder) => ready.has(folder) || (await readdir(folder)).length > 0));
 
-        return !used[folders.indexOf(path)] && used.filter(Boolean).length >= MAX_GROK_FOLDERS;
+        // Whoever signs in again has what takes the room already.
+        if (used[folders.indexOf(path)]) return false;
+
+        if (used.filter(Boolean).length >= MAX_GROK_FOLDERS) return true;
+
+        const { free, total } = await space(homes);
+
+        // The CLI would write until nothing is left for the projects of the others.
+        return isAlmostFull({ free: program ? free : free - COPY_BYTES, total });
+    }
+
+    /** Whether a home would get an own copy of the program that the volume cannot take. That can also happen to somebody who is signed in already. */
+    async function hasNoRoomForCopy(home: string) {
+
+        if (await isFolder(join(home, '.grok/runtime'))) return false;
+
+        const { free, total } = await space(homes);
+
+        return isAlmostFull({ free: free - COPY_BYTES, total });
     }
 
     function assertPossible(command: string) {
@@ -370,19 +511,23 @@ export function createServerGrok({ executable, homes, firstUid, production, uid 
 
             if (!prepare) return { executable, loginHome };
 
+            const program = await runtime();
+
             try {
 
                 return await inTurn(async () => {
 
                     if (deleted.has(loginHome)) throw new Error('This account was deleted');
 
-                    if (limited && (await isFull(loginHome))) return { problem: FULL };
+                    if (limited && (await isFull(loginHome, program))) return { problem: FULL };
+
+                    if (!program && (await hasNoRoomForCopy(loginHome))) return { problem: FULL };
 
                     const runAs = await makeFolder(loginHome);
 
                     if (ACCOUNT.test(owner)) ready.add(loginHome);
 
-                    return { executable, loginHome, runAs };
+                    return { executable, loginHome, runtime: program, runAs };
                 });
             } catch (error) {
 
@@ -406,6 +551,7 @@ export function createServerGrok({ executable, homes, firstUid, production, uid 
 
             return user;
         },
+        runtime,
         async forget(owner, { forever = false } = {}) {
 
             const path = folderOf(owner);
@@ -432,24 +578,49 @@ export function createServerGrok({ executable, homes, firstUid, production, uid 
                 await empty(gone);
             });
         },
+        async forgetChats(owner, isRunning) {
+
+            await inTurn(() => emptyChats(folderOf(owner), isRunning));
+        },
         async tidy(isBusy) {
+
+            const last = shared;
+
+            // What went wrong the last time can work now.
+            if (last && !(await last) && shared === last) shared = undefined;
+
+            const program = await runtime();
+
+            const attempt = (work: () => Promise<void>) => inTurn(work).catch((error: unknown) => console.error('Could not clean a Grok Build folder', reasonOf(error)));
 
             for (const name of await readdir(homes).catch(() => [])) {
 
                 const path = join(homes, name);
 
-                const owner = accountOf(name);
+                const owner = userOf(name);
 
-                if (!owner && !name.startsWith(GONE)) continue;
+                if (owner === undefined && !name.startsWith(GONE)) continue;
 
-                await inTurn(async () => {
+                const isTaken = () => owner !== undefined && isBusy(owner);
 
-                    // One without an owner should be empty, unless the server stopped in the middle of it.
-                    if (owner && (isBusy(owner) || Date.now() - (await stat(path)).mtimeMs < GROK_FOLDER_IDLE_MS)) return;
+                // A crash and older versions of this server left conversations and copies.
+                if (owner !== undefined) await attempt(() => emptyChats(path, isTaken));
+
+                await attempt(async () => {
+
+                    if (program && !isTaken()) await removeCopy(path);
+                });
+
+                await attempt(async () => {
+
+                    // The team keeps its sign-ins. A folder without an owner should be empty, unless the server stopped in the middle of it.
+                    const isOver = owner === undefined || (accountOf(name) && Date.now() - (await stat(path)).mtimeMs >= GROK_FOLDER_IDLE_MS);
+
+                    if (!isOver || isTaken()) return;
 
                     await empty(path);
                     ready.delete(path);
-                }).catch((error: unknown) => console.error('Could not clean a Grok Build folder', reasonOf(error)));
+                });
             }
         },
     };
