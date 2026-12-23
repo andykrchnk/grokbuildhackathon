@@ -15,7 +15,8 @@
         "@repo/harness": "workspace:*"
     },
     "devDependencies": {
-        "@types/bun": "^1.2.20"
+        "@types/bun": "^1.2.20",
+        "@types/node": "^24"
     },
     "bin": {
         "engine": "./src/main.ts"
