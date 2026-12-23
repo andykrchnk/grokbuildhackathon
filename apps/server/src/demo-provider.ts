@@ -61,11 +61,11 @@ const DECK = `function makeDeck() {
 
 const WHEEL = `function makeWheel() {
 
-    const tyre = makeCylinder(32, 18, [0, 0, -9], [0, 0, 1]).fillet(3);
+    const tire = makeCylinder(32, 18, [0, 0, -9], [0, 0, 1]).fillet(3);
 
     const recess = makeCylinder(23, 5, [0, 0, 5], [0, 0, 1]).cut(makeCylinder(9, 5, [0, 0, 5], [0, 0, 1]));
 
-    let wheel = tyre.cut(recess).cut(makeCylinder(PIN_RADIUS + 0.2, 20, [0, 0, -10], [0, 0, 1]));
+    let wheel = tire.cut(recess).cut(makeCylinder(PIN_RADIUS + 0.2, 20, [0, 0, -10], [0, 0, 1]));
 
     for (let i = 0; i < 5; i++) {
 
@@ -81,7 +81,7 @@ const WHEEL = `function makeWheel() {
 
 // helpers`;
 
-const TREAD = `// Grooves across the tyre give it grip.
+const TREAD = `// Grooves across the tire give it grip.
     for (let i = 0; i < 16; i++) {
 
         wheel = wheel.cut(makeBox([30, -1.5, -10], [34, 1.5, 10]).rotate((i * 360) / 16, [0, 0, 0], [0, 0, 1]));
@@ -210,9 +210,9 @@ const scripts: Record<string, (actor: Actor) => Promise<void>> = {
         while (wish) {
 
             await think('Adding the tread the review asked for');
-            await use('apply_edits', { summary: 'Cut a tread into the tyres', edits: [{ file: 'design.ts', old_text: '// tread', new_text: TREAD }] });
+            await use('apply_edits', { summary: 'Cut a tread into the tires', edits: [{ file: 'design.ts', old_text: '// tread', new_text: TREAD }] });
             await use('send_message', { to: 'Review', text: 'wheel_fl, wheel_fr, wheel_rl and wheel_rr now have 16 grooves, 3 mm wide and 2 mm deep. Please look again.' });
-            wish = await rest('The tyres have a tread now: 16 grooves, 2 mm deep.');
+            wish = await rest('The tires have a tread now: 16 grooves, 2 mm deep.');
         }
     },
     async Mast({ use, think, rest }) {
@@ -262,7 +262,7 @@ const scripts: Record<string, (actor: Actor) => Promise<void>> = {
         await use('measure_design', { seconds: 2 });
         await use('send_message', {
             to: 'Wheels',
-            text: 'The tyres are smooth and would slip on gravel. Please cut a tread into wheel_fl, wheel_fr, wheel_rl and wheel_rr, about 2 mm deep.',
+            text: 'The tires are smooth and would slip on gravel. Please cut a tread into wheel_fl, wheel_fr, wheel_rl and wheel_rr, about 2 mm deep.',
         });
 
         let again = await rest('Proportions are right and nothing collides. I asked Wheels for a tread.');
