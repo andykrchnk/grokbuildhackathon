@@ -65,6 +65,7 @@ test('a build reads its libraries and its own folder, and writes only there', ()
 
         const paths = {
             runner: join(PACKAGE_ROOT, 'runner', 'run.mjs'),
+            extent: join(PACKAGE_ROOT, 'runner', 'extent.mjs'),
             library: join(opencascade, 'replicad-opencascadejs', 'package.json'),
             own: join(work, 'design.ts'),
             other: join(other, 'design.ts'),
@@ -78,7 +79,7 @@ test('a build reads its libraries and its own folder, and writes only there', ()
 
         const result = execFileSync(process.execPath, [...nodeRules(work), '-e', script], { encoding: 'utf8', cwd: work });
 
-        assert.deepEqual(JSON.parse(result), { read: ['runner', 'library', 'own'], write: ['own'], child: false });
+        assert.deepEqual(JSON.parse(result), { read: ['runner', 'extent', 'library', 'own'], write: ['own'], child: false });
     } finally {
 
         for (const folder of [work, other]) rmSync(folder, { recursive: true, force: true });

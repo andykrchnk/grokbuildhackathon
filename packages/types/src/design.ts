@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 import { IdentifierZod } from './common.ts';
-import { ColliderZod, MeshDataZod, TransformZod, Vector3Zod } from './geometry.ts';
+import { ColliderZod, ExtentZod, MeshDataZod, TransformZod, Vector3Zod } from './geometry.ts';
 
 export const ComponentZod = z.object({ id: IdentifierZod, name: z.string().min(1), material: z.string().min(1) });
 export type Component = z.infer<typeof ComponentZod>;
@@ -100,6 +100,8 @@ export const PartZod = ComponentZod.extend({
     transform: TransformZod,
     mesh: MeshDataZod,
     colliders: z.array(ColliderZod).min(1),
+    /** The compiler's measurement. Absent in older designs and where only a mesh is known. */
+    extent: ExtentZod.optional(),
     motion: z.enum(['fixed', 'dynamic']),
 });
 export type Part = z.infer<typeof PartZod>;
@@ -135,7 +137,7 @@ export const CompiledDesignZod = z.object({ assembly: AssemblyZod, parts: z.arra
 }, 'Expected unique IDs, matching assembly members and valid joint endpoints');
 export type CompiledDesign = z.infer<typeof CompiledDesignZod>;
 
-export const AssemblyPartZod = PartZod.omit({ mesh: true, colliders: true }).extend({ geometry: IdentifierZod }).strict();
+export const AssemblyPartZod = PartZod.omit({ mesh: true, colliders: true, extent: true }).extend({ geometry: IdentifierZod }).strict();
 export type AssemblyPart = z.infer<typeof AssemblyPartZod>;
 
 export const AssemblyDefinitionZod = z

@@ -1,4 +1,4 @@
-import type { CompiledDesign, DesignPreview, Part, Vector3 } from '@repo/types';
+import { partBox, type CompiledDesign, type DesignPreview, type Part, type Vector3 } from '@repo/types';
 
 // What a built design is, in numbers a person or a model can reason about.
 
@@ -81,23 +81,21 @@ export function summarizeDesign(design: CompiledDesign | DesignPreview): DesignS
 
     const parts = design.parts.map((part): PartSummary => {
 
-        const local = box();
+        const { position } = part.transform;
 
-        const placed = box();
+        // The sizes that the checks measure, or the agent would correct a wheel that is right.
+        const own = partBox(part, 'own');
 
-        const { position, rotation } = part.transform;
+        const turned = partBox(part, 'turned');
 
-        for (const vertex of part.mesh.vertices) {
+        const place = ({ x, y, z }: Vector3) => [x + position.x, y + position.y, z + position.z];
 
-            local.add([vertex.x, vertex.y, vertex.z]);
+        const min = place(turned.min);
 
-            const turned = turn(vertex, rotation);
+        const max = place(turned.max);
 
-            placed.add([turned.x + position.x, turned.y + position.y, turned.z + position.z]);
-        }
-
-        whole.add(placed.min);
-        whole.add(placed.max);
+        whole.add(min);
+        whole.add(max);
 
         const grams = volume(part.mesh) * part.material.density * 1000;
 
@@ -108,9 +106,9 @@ export function summarizeDesign(design: CompiledDesign | DesignPreview): DesignS
             name: part.name,
             motion: part.motion,
             material: part.material.name,
-            sizeMm: mm(local.size()),
+            sizeMm: mm([own.max.x - own.min.x, own.max.y - own.min.y, own.max.z - own.min.z]),
             positionMm: mm([position.x, position.y, position.z]),
-            boundsMm: { min: mm(placed.min), max: mm(placed.max) },
+            boundsMm: { min: mm(min), max: mm(max) },
             massG: significant(grams),
         };
     });
