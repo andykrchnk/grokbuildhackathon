@@ -1,0 +1,157 @@
+import { stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { isAbsolute, join } from 'node:path';
+
+import type { AgentModel } from '@repo/types';
+
+import { firstWorking, places, readVersion, type Marks } from './cli-find.ts';
+import { capture, cleanEnvironment, type Exit } from './cli-process.ts';
+import { createRunner, type Job, type Reader, type Start } from './cli-run.ts';
+import { leadWith } from './files.ts';
+
+import type { CliProblems } from './cli-problems.ts';
+import type { CliFindOptions, CliRunOptions, CliSetup, CliTool } from './index.ts';
+
+// The question can wait for the network, because a tool may renew its sign-in for the answer.
+const SIGN_IN_TIME = 30_000;
+
+/** What a tool answered to a short command. It can name the account, so it is only searched and never passed on. */
+export type Answer = { exit: Exit; output: string; diagnosis: string };
+
+type Launched = Omit<Start, 'env'> & Partial<Pick<Start, 'env'>>;
+
+/**
+ * What is special about one tool. To add a tool, write its `$$name = defineTool({...})` and export it in index.ts.
+ * Everything that touches the computer is shared: finding and starting the program, limits, cancelling and errors.
+ */
+export type CliDefinition = Marks & {
+    problems: CliProblems;
+    /** Folders below the home in which its installers put it. */
+    folders: readonly string[];
+    /** Variables of the user that only say where the tool keeps its own files. Never one with a key or a token. */
+    keep?: readonly string[];
+    /** Variables that switch off what a design run must not have. */
+    set?: Readonly<Record<string, string>>;
+    /** The free question whether the tool is signed in. `read` returns nothing for an answer it does not know. */
+    signIn: { args: readonly string[]; read(answer: Answer): boolean | undefined };
+    /** What the model switch offers, the default first. */
+    models: readonly AgentModel[];
+    /** The model of a run without a choice; left out, the tool decides. */
+    model?: string;
+    /** How to start a run. `env` adds to the clean environment and must not hold a key or a token. */
+    launch(job: Job & Pick<CliRunOptions, 'effort'>): Launched | Promise<Launched>;
+    reader(job: Job): Reader;
+};
+
+/** Makes a tool out of what is special about it. */
+export function defineTool(definition: CliDefinition): CliTool {
+
+    const { problems, folders, keep, set, signIn, models: ownModels } = definition;
+
+    const { names, fail, problem, explain, startFailure, crash } = problems;
+
+    const surroundings = ({ executable, loginHome, env, runAs }: CliSetup) => cleanEnvironment({ executable, home: loginHome, env, keep, set, runAs });
+
+    function confirm({ executable, loginHome }: CliSetup) {
+
+        if (!isAbsolute(executable)) throw fail('missing');
+
+        if (!isAbsolute(loginHome)) throw fail('wrongHome');
+    }
+
+    // A tool would take a home that does not exist for one without a sign-in.
+    async function enter({ loginHome }: CliSetup) {
+
+        const home = await stat(loginHome).catch(() => undefined);
+
+        if (!home?.isDirectory()) throw fail('wrongHome');
+    }
+
+    async function find({ env, home, path = env.PATH, systemFolders, runAs }: CliFindOptions) {
+
+        const files = places(names.command, { path, folders: folders.map((folder) => join(home, folder)), systemFolders });
+
+        const found = await firstWorking(files, {
+            problem: (code, details) => problem(code, { ...details, loginHome: home }),
+            prove: (executable) => readVersion(definition, { executable, env: surroundings({ executable, loginHome: home, env, runAs }), runAs }),
+        });
+
+        return { loginHome: home, ...found };
+    }
+
+    async function inspect(setup: CliSetup, signal?: AbortSignal) {
+
+        confirm(setup);
+        await enter(setup);
+
+        const { executable, runAs } = setup;
+
+        const env = surroundings(setup);
+
+        // First of all, because a version that does not know the question could take it for a prompt and answer it for money.
+        const version = await readVersion(definition, { executable, env, runAs }, signal);
+
+        const { exit, output, diagnosis, late } = await capture({ executable, args: signIn.args, cwd: tmpdir(), env, runAs }, SIGN_IN_TIME, signal);
+
+        if (late) throw fail('slowStart');
+
+        const failure = startFailure({ exit, diagnosis, heard: output !== '', switched: Boolean(runAs) });
+
+        if (failure) throw failure;
+
+        const signedIn = signIn.read({ exit, output, diagnosis });
+
+        if (signedIn === undefined) throw explain(output + diagnosis) ?? (exit.code === 0 ? fail('unreadable') : crash(exit));
+
+        return { version, signedIn };
+    }
+
+    async function check(setup: CliSetup, signal?: AbortSignal) {
+
+        const { version, signedIn } = await inspect(setup, signal);
+
+        return { version, signedIn, models: signedIn ? [...ownModels] : [] };
+    }
+
+    async function status(setup: CliSetup, signal?: AbortSignal) {
+
+        return { signedIn: (await inspect(setup, signal)).signedIn };
+    }
+
+    function create({ model = definition.model, effort, models, timeoutMs, idleMs, leaveMs, ...setup }: CliRunOptions) {
+
+        confirm(setup);
+
+        const { executable, runAs } = setup;
+
+        const runner = createRunner({
+            executable,
+            problems,
+            model,
+            runAs,
+            timeoutMs,
+            idleMs,
+            leaveMs,
+            explain: (text, chosen) => explain(text, { model: chosen }),
+            reader: definition.reader,
+            async launch(job) {
+
+                await enter(setup);
+
+                const { env, ...launched } = await definition.launch({ ...job, effort });
+
+                return { ...launched, env: { ...surroundings(setup), ...env } };
+            },
+        });
+
+        /** Free of charge: a real request would start a whole agent session. */
+        async function probe(signal?: AbortSignal) {
+
+            if (!(await inspect(setup, signal)).signedIn) throw fail('signedOut');
+        }
+
+        return { models: models ?? (model ? leadWith(model, ownModels) : ownModels), ...runner, probe };
+    }
+
+    return { find, check, status, problem, create };
+}

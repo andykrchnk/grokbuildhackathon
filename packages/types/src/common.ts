@@ -13,13 +13,13 @@ export class NotImplementedError extends Error {
 
 export class DesignFormatError extends Error {}
 
-/** An AI model ID as the provider names it, e.g. claude-opus-5-6. */
-export const ModelIdZod = z.string().regex(/^[a-z0-9][a-z0-9.-]{0,63}$/, 'Expected a model ID');
+/** An AI model ID as the provider names it, e.g. grok-4.7, openai/gpt-6.2-sol or qwen3:8b. */
+export const ModelIdZod = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$/, 'Expected a model ID');
 
 /** One model the user can pick for the design agent; the provider lists its default first. */
 export const AgentModelZod = z.object({
     id: ModelIdZod,
-    label: z.string().min(1).max(40),
+    label: z.string().min(1).max(80),
     /** What the model is for, in a few words. */
     detail: z.string().max(80),
     /** The model to use unless there is a reason not to. */

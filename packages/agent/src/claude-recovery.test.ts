@@ -145,6 +145,94 @@ test('a refused key fails at once with a reason the user can act on', async () =
     expect((error as Error).message).toContain('API key');
 });
 
+const failure = (status: number, type: string, message: string, details?: object) => () =>
+    Response.json(
+        { type: 'error', error: { type, message: message + ' raw provider text', details } },
+        // The SDK repeats some requests by itself; here only the provider's own tries count.
+        { status, headers: { 'x-should-retry': 'false' } },
+    );
+
+for (const [name, code, reply] of [
+    ['a refused key', 'key_refused', failure(401, 'authentication_error', 'invalid x-api-key')],
+    ['a key without permission', 'key_refused', failure(403, 'permission_error', 'Your API key does not have permission')],
+    ['no credit', 'no_credit', failure(400, 'invalid_request_error', 'Your credit balance is too low.')],
+    ['a billing problem', 'no_credit', failure(402, 'billing_error', 'Check your billing')],
+    ['a spending limit', 'no_credit', failure(429, 'rate_limit_error', 'Reached', { error_code: 'enforced_spend_limit_reached' })],
+    ['an unknown model', 'model_unavailable', failure(404, 'not_found_error', 'model: claude-opus-5-6')],
+    ['a prompt that is too long', 'context_too_long', failure(400, 'invalid_request_error', 'prompt is too long: 1100000 tokens > 1000000 maximum')],
+    ['a request that is too large', 'context_too_long', failure(413, 'invalid_request_error', 'Request exceeds the maximum size')],
+    ['another bad request', 'provider_failed', failure(400, 'invalid_request_error', 'messages: text must not be empty')],
+] as const) {
+
+    test(name + ' fails at once with a code and words for whoever owns the key', async () => {
+
+        const { bodies, error } = await converse([reply]);
+
+        expect(bodies).toHaveLength(1);
+        expect(error).toBeInstanceOf(AgentError);
+        expect(error).toMatchObject({ code });
+        expect((error as Error).message).not.toMatch(/server’s|raw provider text/);
+    });
+}
+
+for (const [name, code, reply] of [
+    ['a usage limit', 'rate_limited', failure(429, 'rate_limit_error', 'Slow down')],
+    ['an overload', 'provider_failed', failure(529, 'overloaded_error', 'Overloaded')],
+    ['a server error', 'provider_failed', failure(500, 'api_error', 'Internal')],
+    ['a silent answer', 'timed_out', () => broken([start], 'silent')],
+    ['a connection that keeps breaking', 'unreachable', () => broken([start], 'drop')],
+] as const) {
+
+    test(name + ' that does not pass ends with a code', async () => {
+
+        const { events, error } = await converse(Array(5).fill(reply), { stallMs: name === 'a silent answer' ? 20 : 20_000 });
+
+        expect(events.filter((event) => event.type === 'agent.progress')).toHaveLength(4);
+        expect(error).toBeInstanceOf(AgentError);
+        expect(error).toMatchObject({ code });
+    });
+}
+
+test('a conversation that fills the context says so', async () => {
+
+    const { error } = await converse([() => sse([...text('Half').slice(0, -2), ...end('model_context_window_exceeded')])]);
+
+    expect(error).toMatchObject({ code: 'context_too_long' });
+});
+
+test('the probe is one short question to the chosen model', async () => {
+
+    const bodies: Record<string, any>[] = [];
+
+    const create = (reply: () => Response) =>
+        $$claude.create({
+            apiKey: 'fixture',
+            model: 'claude-sonnet-5-6',
+            fetch: (async (_url: string, init: RequestInit) => {
+
+                bodies.push(JSON.parse(String(init.body)));
+
+                return reply();
+            }) as unknown as typeof globalThis.fetch,
+        });
+
+    await create(() => Response.json({ ...start.message, content: [{ type: 'text', text: 'OK' }], stop_reason: 'end_turn' })).probe!();
+
+    expect(bodies).toHaveLength(1);
+    expect(bodies[0]).toMatchObject({ model: 'claude-sonnet-5-6', max_tokens: 1000, output_config: { effort: 'low' } });
+    expect(bodies[0]!.tools).toBeUndefined();
+
+    await expect(create(failure(401, 'authentication_error', 'invalid x-api-key')).probe!()).rejects.toMatchObject({ code: 'key_refused' });
+
+    const offline = create(() => {
+
+        throw new TypeError('fetch failed');
+    });
+
+    await expect(offline.probe!()).rejects.toMatchObject({ code: 'unreachable' });
+    await expect(offline.probe!(AbortSignal.timeout(20))).rejects.toMatchObject({ code: 'timed_out' });
+});
+
 test('an answer cut off by the output limit is discarded and continued in smaller steps', async () => {
 
     const cut = () => sse([...use('build', { part: 'wheel' }).slice(0, -2), ...end('max_tokens')]);
@@ -248,4 +336,32 @@ test('ask answers one question with structured output and no tools', async () =>
     expect(await $$agent.ask(agent, { system: 'Answer', message: 'Is it?', model: 'claude-sonnet-5-6', schema })).toBe('{"ok":true}');
     expect(body).toMatchObject({ model: 'claude-sonnet-5-6', output_config: { effort: 'low', format: { type: 'json_schema', schema } } });
     expect(body.tools).toBeUndefined();
+});
+
+test('a key goes to Anthropic, whatever address the environment of the server names', async () => {
+
+    const before = process.env.ANTHROPIC_BASE_URL;
+
+    process.env.ANTHROPIC_BASE_URL = 'https://gateway.test';
+
+    const hosts: string[] = [];
+
+    const fetch = (async (url: string) => {
+
+        hosts.push(new URL(url).host);
+
+        return Response.json({ ...start.message, content: [{ type: 'text', text: 'OK' }], stop_reason: 'end_turn' });
+    }) as unknown as typeof globalThis.fetch;
+
+    try {
+
+        await $$claude.create({ apiKey: 'fixture', fetch }).probe!();
+        await $$claude.create({ apiKey: 'fixture', fetch, baseUrl: 'https://chosen.test' }).probe!();
+    } finally {
+
+        if (before === undefined) delete process.env.ANTHROPIC_BASE_URL;
+        else process.env.ANTHROPIC_BASE_URL = before;
+    }
+
+    expect(hosts).toEqual(['api.anthropic.com', 'chosen.test']);
 });

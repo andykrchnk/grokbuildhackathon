@@ -1,0 +1,306 @@
+import { spawn, type ChildProcessByStdio } from 'node:child_process';
+import { lchown, readdir } from 'node:fs/promises';
+import { userInfo } from 'node:os';
+import { dirname, join } from 'node:path';
+import { createInterface } from 'node:readline';
+
+import type { Readable, Writable } from 'node:stream';
+import type { RunAs } from './index.ts';
+
+// Starting a command line tool, reading what it writes and ending it with everything it started.
+
+export type Launch = {
+    executable: string;
+    args: readonly string[];
+    cwd: string;
+    env: Record<string, string>;
+    runAs?: RunAs;
+    /** What the tool reads from its stdin, such as a prompt. The arguments of a program are visible to everybody on the computer. */
+    input?: string;
+    /** Called when a line arrives, even while nobody reads it yet. */
+    onLine?: () => void;
+    /** Called for every line on stderr, where a tool can write its sign-in link. */
+    onErrorLine?: (line: string) => void;
+};
+
+/** How a program ended. `error`: it did not even start. */
+export type Exit = { code: number | null; signal: NodeJS.Signals | null; error?: NodeJS.ErrnoException };
+
+export type Program = {
+    lines(): AsyncGenerator<string>;
+    exited: Promise<Exit>;
+    /** The end of what it wrote to stderr. For finding the cause only, never for the user. */
+    diagnosis(): string;
+    stop(): void;
+};
+
+const DIAGNOSIS_SIZE = 8192;
+
+// SIGTERM lets a tool end its session and its background service. A stuck one is killed.
+const STOP_GRACE = 3000;
+
+// A program that left the group could hold the output open for ever.
+const DRAIN_TIME = 2000;
+
+/** Names that say how the computer is set up. Everything else stays with the server, such as its keys and its database. */
+const HARMLESS = /^(PATH|USER|LOGNAME|LANG|LANGUAGE|TERM|TMPDIR|TZ|SHELL|LC_\w+|XDG_\w+|SSL_CERT_(FILE|DIR)|(HTTPS?|ALL|NO)_PROXY|(https?|all|no)_proxy|SystemRoot)$/;
+
+type Surroundings = {
+    executable: string;
+    home: string;
+    /** The environment of the person the tool belongs to. */
+    env?: Readonly<Record<string, string | undefined>>;
+    /** More names that may pass, such as the one that says where the tool keeps its own files. */
+    keep?: readonly string[];
+    /** Set for the tool, whatever the environment says. */
+    set?: Readonly<Record<string, string>>;
+    runAs?: RunAs;
+};
+
+function accountName() {
+
+    try {
+
+        return userInfo().username;
+    } catch {
+
+        // A container can run as a user without a name.
+        return undefined;
+    }
+}
+
+/** The whole environment of a tool: what a terminal of its user says about the computer, and nothing of the server. */
+export function cleanEnvironment({ executable, home, env = {}, keep = [], set = {}, runAs }: Surroundings): Record<string, string> {
+
+    const passed: Record<string, string> = {};
+
+    for (const [name, value] of Object.entries(env)) if (value !== undefined && (HARMLESS.test(name) || keep.includes(name))) passed[name] = value;
+
+    // The keychain of a Mac finds a sign-in by the name of the account.
+    const user = passed.USER ?? (runAs ? undefined : accountName());
+
+    // Tools that are scripts need their interpreter, which is installed next to them.
+    const folders = (passed.PATH ?? '/usr/local/bin:/usr/bin:/bin').split(':');
+
+    const folder = dirname(executable);
+
+    return {
+        ...passed,
+        ...(user ? { USER: user, LOGNAME: passed.LOGNAME ?? user } : {}),
+        PATH: (folders.includes(folder) ? folders : [...folders, folder]).join(':'),
+        ...set,
+        HOME: home,
+    };
+}
+
+/** The program and arguments to start. Bun's spawn ignores uid and gid, so the switch goes through util-linux setpriv, as for the CAD compiler. */
+export function command({ executable, args, runAs }: Pick<Launch, 'executable' | 'args' | 'runAs'>): [string, ...string[]] {
+
+    if (!runAs) return [executable, ...args];
+
+    return ['setpriv', '--reuid=' + runAs.uid, '--regid=' + runAs.gid, '--clear-groups', '--no-new-privs', executable, ...args];
+}
+
+// A group of its own keeps Ctrl+C in the terminal from reaching a tool, so the server ends what is left.
+const running = new Set<() => void>();
+
+let watching = false;
+
+function endWithServer(kill: () => void) {
+
+    running.add(kill);
+
+    if (watching) return;
+    watching = true;
+
+    const endAll = () => running.forEach((end) => end());
+
+    process.once('exit', endAll);
+
+    // A signal ends Bun without the event above. Without a listener of the server it then does what it always does.
+    for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const)
+        process.once(signal, () => {
+
+            endAll();
+
+            if (!process.listenerCount(signal)) process.kill(process.pid, signal);
+        });
+}
+
+async function* nothing(): AsyncGenerator<string> {}
+
+function notStarted(error: unknown): Program {
+
+    const cause = error instanceof Error ? error : new Error('Unknown start failure');
+
+    return { lines: nothing, exited: Promise.resolve({ code: null, signal: null, error: cause }), diagnosis: () => '', stop: () => {} };
+}
+
+export function start(launch: Launch): Program {
+
+    const [file, ...args] = command(launch);
+
+    let child: ChildProcessByStdio<Writable | null, Readable, Readable>;
+
+    try {
+
+        const options = { cwd: launch.cwd, env: launch.env, detached: true };
+
+        child =
+            launch.input === undefined ? spawn(file, args, { ...options, stdio: ['ignore', 'pipe', 'pipe'] }) : spawn(file, args, { ...options, stdio: ['pipe', 'pipe', 'pipe'] });
+    } catch (error) {
+
+        // Some start failures, such as a program for another processor, are thrown and not sent as an event.
+        return notStarted(error);
+    }
+
+    const { promise: exited, resolve } = Promise.withResolvers<Exit>();
+
+    const reader = createInterface({ input: child.stdout });
+
+    const waiting: string[] = [];
+
+    let wake = () => {};
+
+    let closed = false;
+
+    let finished = false;
+
+    let diagnosis = '';
+
+    let ending: ReturnType<typeof setTimeout> | undefined;
+
+    // A tool can start a background service, so every signal goes to the whole group.
+    function send(signal: NodeJS.Signals) {
+
+        if (child.pid === undefined) return;
+
+        try {
+
+            process.kill(-child.pid, signal);
+        } catch {
+
+            // The group is gone already.
+        }
+    }
+
+    const kill = () => send('SIGKILL');
+
+    function finish(exit: Exit) {
+
+        finished = true;
+        clearTimeout(ending);
+        running.delete(kill);
+        reader.close();
+        resolve(exit);
+    }
+
+    endWithServer(kill);
+
+    reader.on('line', (line) => {
+
+        waiting.push(line);
+        launch.onLine?.();
+        wake();
+    });
+
+    reader.on('close', () => {
+
+        closed = true;
+        wake();
+    });
+
+    child.stderr.setEncoding('utf8').on('data', (text: string) => {
+
+        diagnosis = (diagnosis + text).slice(-DIAGNOSIS_SIZE);
+    });
+
+    if (launch.onErrorLine) createInterface({ input: child.stderr }).on('line', launch.onErrorLine);
+
+    child.once('error', (error) => finish({ code: null, signal: null, error }));
+
+    // A tool that ends early closes its stdin. Why it ended is what counts.
+    child.stdin?.on('error', () => {});
+    child.stdin?.end(launch.input);
+
+    child.once('exit', (code, signal) => {
+
+        // Nothing of a finished run may stay behind, and leftovers would keep the output open.
+        kill();
+        clearTimeout(ending);
+        ending = setTimeout(() => finish({ code, signal }), DRAIN_TIME);
+        child.once('close', () => finish({ code, signal }));
+    });
+
+    async function* lines() {
+
+        while (true) {
+
+            const line = waiting.shift();
+
+            if (line !== undefined) yield line;
+            else if (closed) return;
+            else await new Promise<void>((next) => (wake = next));
+        }
+    }
+
+    function stop() {
+
+        if (finished || ending) return;
+        send('SIGTERM');
+        ending = setTimeout(kill, STOP_GRACE);
+    }
+
+    return { lines, exited, diagnosis: () => diagnosis, stop };
+}
+
+const MAX_OUTPUT = 200_000;
+
+/** Runs a short command to its end. `late`: it took too long and was stopped. */
+export async function capture(launch: Launch, timeoutMs: number, signal?: AbortSignal) {
+
+    signal?.throwIfAborted();
+
+    const program = start(launch);
+
+    let late = false;
+
+    const timer = setTimeout(() => {
+
+        late = true;
+        program.stop();
+    }, timeoutMs);
+
+    signal?.addEventListener('abort', program.stop, { once: true });
+
+    try {
+
+        let output = '';
+
+        for await (const line of program.lines()) if (output.length < MAX_OUTPUT) output += line + '\n';
+
+        const exit = await program.exited;
+
+        signal?.throwIfAborted();
+
+        return { exit, output, diagnosis: program.diagnosis(), late };
+    } finally {
+
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', program.stop);
+    }
+}
+
+/** Hands a folder and everything in it to another user. Links are changed themselves and never followed. */
+export async function give(folder: string, user: RunAs) {
+
+    await lchown(folder, user.uid, user.gid);
+
+    for (const entry of await readdir(folder, { withFileTypes: true })) {
+
+        const path = join(folder, entry.name);
+
+        if (entry.isDirectory()) await give(path, user);
+        else await lchown(path, user.uid, user.gid);
+    }
+}

@@ -1,221 +1,201 @@
-import { spawn } from 'node:child_process';
-import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { realpath, writeFile } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
-import { createInterface } from 'node:readline';
 
-import type { AgentEvent, AgentRequest } from '@repo/types';
+import type { AgentModel, AgentRequest } from '@repo/types';
 
-import { $$grokAuth } from './grok-auth.ts';
+import { createRunner, sessionRules, type CliEvent, type Ending, type Limits, type Reader, type Shown } from './cli-run.ts';
+import { openingMessage } from './files.ts';
+import { closedPaths } from './grok-access.ts';
+import { login, status } from './grok-auth.ts';
+import { check, find, inspect } from './grok-cli.ts';
+import { explain, fail, problem, problems, type FailureName } from './grok-problems.ts';
+import { environment, prepareHome } from './grok-process.ts';
 
-import type { AgentProvider } from './index.ts';
+import type { AgentError } from './agent-error.ts';
+import type { AgentProvider, CliTool, RunAs } from './index.ts';
 
 type GrokOptions = {
     executable: string;
     model?: string;
     effort?: 'low' | 'medium' | 'high' | 'xhigh';
-    timeoutMs?: number;
-} & ({ loginHome: string; apiKey?: never } | { apiKey: string; loginHome?: never });
+    /** What the model switch offers, from `check`. */
+    models?: readonly AgentModel[];
+    runAs?: RunAs;
+} & Limits &
+    ({ loginHome: string; apiKey?: never } | { apiKey: string; loginHome?: never });
 
-function create({ executable, model, effort, loginHome, apiKey, timeoutMs = 300_000 }: GrokOptions): AgentProvider {
+const MAX_TURNS = 18;
 
-    if (!isAbsolute(executable)) throw new Error('Grok requires an absolute executable path');
+// The guide says that more may come; an unknown one is not a success.
+const STOP_REASONS = new Map<string, FailureName>([
+    ['max_tokens', 'cutOff'],
+    ['max_turn_requests', 'stepLimit'],
+    ['refusal', 'declined'],
+    ['cancelled', 'interrupted'],
+    ['hook_blocked', 'hook'],
+    ['hook_stopped', 'hook'],
+]);
 
-    if (loginHome !== undefined && !isAbsolute(loginHome)) throw new Error('GROK_LOGIN_HOME must be absolute');
+type Task = { prompt: string; cwd: string; home: string; model?: string; effort?: string };
 
-    const active = new Map<string, AbortController>();
+function runArguments(request: AgentRequest, { prompt, cwd, home, model, effort }: Task) {
 
-    async function* run(request: AgentRequest): AsyncGenerator<AgentEvent> {
+    const reads = Boolean(request.role);
 
-        const { sessionId, experimentId, workspace, instructions, task, previousIterations, message } = request;
+    return [
+        '--prompt-file',
+        prompt,
+        ...(model ? ['--model', model] : []),
+        ...(effort ? ['--reasoning-effort', effort] : []),
+        '--rules',
+        sessionRules(request, cwd),
+        '--cwd',
+        cwd,
+        '--output-format',
+        'streaming-json',
+        // The rules below keep the file tools in the design folder, and no tool can start a program.
+        // With a sandbox of Grok 2.0.21 on top, the CLI does not start with that many rules, and on
+        // Linux it needs a program that containers rarely allow.
+        '--sandbox',
+        'off',
+        // The IDs from the CLI's guide. A name it does not know, such as `Edit`, would leave every tool available.
+        '--tools',
+        reads ? 'read_file' : 'read_file,write,search_replace',
+        // The tools for MCP servers stay available unless they are named here. The CLI calls them
+        // differently when it is signed in, and skips the names that it does not have.
+        '--disallowed-tools',
+        'search_tool,use_tool,CallMcpTool,GetMcpTools,ListMcpResources,FetchMcpResource,run_terminal_cmd,Execute',
+        ...(reads ? ['--deny', 'Write', '--deny', 'Edit'] : ['--allow', 'Write', '--allow', 'Edit']),
+        // The file tools get no further than the design, whatever the sandbox allows.
+        ...['Bash', 'MCPTool', 'WebFetch', 'WebSearch', ...closedPaths(cwd, home).flatMap((path) => ['Read(' + path + ')', 'Edit(' + path + ')'])].flatMap((rule) => [
+            '--deny',
+            rule,
+        ]),
+        '--permission-mode',
+        'acceptEdits',
+        '--no-memory',
+        '--no-plan',
+        '--no-subagents',
+        '--disable-web-search',
+        '--max-turns',
+        String(MAX_TURNS),
+    ];
+}
 
-        if (active.has(sessionId)) throw new Error('Duplicate Grok session');
+function createReader(explain: (text: string) => AgentError | undefined): Reader {
 
-        const controller = new AbortController();
+    const calls = new Map<string, { callId: string; tool: string }>();
 
-        active.set(sessionId, controller);
+    let stopReason: string | undefined;
 
-        const base = () => ({ sessionId, experimentId, eventId: crypto.randomUUID(), timestamp: new Date().toISOString() });
+    let reported: Ending | undefined;
 
-        let home: string | undefined;
+    // What the model says after a step is a paragraph of its own.
+    let spoken = false;
 
-        try {
+    let isNew = false;
 
-            home = await mkdtemp(join(tmpdir(), 'grok-home-'));
+    function* read(event: CliEvent): Generator<Shown> {
 
-            const cwd = await realpath(workspace);
+        // Never forward reasoning, raw tool arguments, outputs or provider diagnostics.
+        switch (event.type) {
+            case 'text':
+                if (typeof event.data === 'string' && event.data) {
 
-            const prompt = join(home, 'prompt.txt');
+                    yield { type: 'agent.message', message: (isNew ? '\n\n' : '') + event.data };
+                    spoken = true;
+                    isNew = false;
+                }
 
-            await writeFile(
-                prompt,
-                JSON.stringify({
-                    task,
-                    message: message === task.requirements ? undefined : message,
-                    previousIterations: previousIterations.length ? previousIterations : undefined,
-                }),
-                { mode: 0o600 },
-            );
-            controller.signal.throwIfAborted();
+                break;
+            case 'tool_call':
+                if (typeof event.toolCallId === 'string' && typeof event.toolName === 'string' && event.toolName) {
 
-            const child = spawn(
-                executable,
-                [
-                    '--prompt-file',
-                    prompt,
-                    ...(model ? ['--model', model] : []),
-                    ...(effort ? ['--reasoning-effort', effort] : []),
-                    '--rules',
-                    request.role === 'reviewer' || request.role === 'planner' || request.role === 'repair' || request.role === 'sketch'
-                        ? instructions
-                        : request.role === 'observer'
-                          ? instructions + ' Read ' + join(cwd, 'preview.png') + ' first.'
-                          : instructions +
-                            (request.visualReview
-                                ? ' First use Read on ' + join(cwd, 'preview.png') + ' to see the rendered design. Only edit '
-                                : ' Use the built-in write tool directly for edits. Use the requested sketch files if instructed. Final source files are ') +
-                            join(cwd, 'design.ts') +
-                            ' and ' +
-                            join(cwd, 'assembly.json') +
-                            '.',
-                    '--cwd',
-                    cwd,
-                    '--output-format',
-                    'streaming-json',
-                    // Grok 2.0.21's `strict` profile denies every Write in the
-                    // workspace ("Blocked by permissions configuration"), so no
-                    // design file was ever written. `enabled` keeps the sandbox on
-                    // and lets the agent write inside its working directory.
-                    '--sandbox',
-                    'enabled',
-                    '--tools',
-                    request.role ? 'Read' : 'Read,Write,Edit',
-                    '--disallowed-tools',
-                    'search_tool,use_tool',
-                    ...(request.role ? ['--deny', 'Write', '--deny', 'Edit'] : ['--allow', 'Write', '--allow', 'Edit']),
-                    '--deny',
-                    'Bash',
-                    '--permission-mode',
-                    'acceptEdits',
-                    '--no-memory',
-                    '--no-subagents',
-                    '--disable-web-search',
-                    '--max-turns',
-                    '18',
-                ],
-                {
-                    cwd,
-                    env: {
-                        HOME: loginHome ?? home,
-                        PATH: '/usr/bin:/bin',
-                        GROK_DISABLE_AUTOUPDATER: '1',
-                        GROK_MANAGED_MCPS_ENABLED: 'false',
-                        GROK_MANAGED_MCP_GATEWAY_TOOLS_ENABLED: 'false',
-                        GROK_CURSOR_MCPS_ENABLED: 'false',
-                        GROK_CLAUDE_MCPS_ENABLED: 'false',
-                        GROK_CODEX_MCPS_ENABLED: 'false',
-                        ...(apiKey === undefined ? {} : { XAI_API_KEY: apiKey }),
-                    },
-                    stdio: ['ignore', 'pipe', 'ignore'],
-                },
-            );
+                    const call = { callId: crypto.randomUUID(), tool: event.toolName };
 
-            const exited = new Promise<boolean>((resolve) => {
+                    calls.set(event.toolCallId, call);
+                    isNew = spoken;
+                    yield { ...call, type: 'agent.tool.started' };
+                }
 
-                child.once('error', () => resolve(false));
-                child.once('close', (code) => resolve(code === 0));
-            });
+                break;
+            case 'tool_call_update':
+                if (typeof event.toolCallId === 'string' && (event.status === 'completed' || event.status === 'failed')) {
 
-            const stop = () => {
+                    const call = calls.get(event.toolCallId);
 
-                child.kill('SIGKILL');
-            };
+                    if (call) {
 
-            controller.signal.addEventListener('abort', stop, { once: true });
-
-            const timeout = setTimeout(() => controller.abort(new DOMException('Grok timed out', 'TimeoutError')), timeoutMs);
-
-            const calls = new Map<string, { callId: string; tool: string }>();
-
-            let complete = false;
-
-            try {
-
-                const lines = createInterface({ input: child.stdout });
-
-                yield { ...base(), type: 'agent.started' };
-
-                for await (const line of lines) {
-
-                    if (!line.trim()) continue;
-
-                    const event: unknown = JSON.parse(line);
-
-                    if (!event || typeof event !== 'object' || !('type' in event)) throw new Error('Invalid Grok event');
-
-                    // Never forward reasoning, raw tool arguments, outputs or provider diagnostics.
-                    switch (event.type) {
-                        case 'text':
-                            if (!('data' in event) || typeof event.data !== 'string') throw new Error('Invalid Grok message');
-                            yield { ...base(), type: 'agent.message', message: event.data };
-                            break;
-                        case 'tool_call':
-                            if ('toolCallId' in event && typeof event.toolCallId === 'string' && 'toolName' in event && typeof event.toolName === 'string') {
-
-                                const call = { callId: crypto.randomUUID(), tool: event.toolName };
-
-                                calls.set(event.toolCallId, call);
-                                yield { ...base(), ...call, type: 'agent.tool.started' };
-                            }
-
-                            break;
-                        case 'tool_call_update':
-                            if ('toolCallId' in event && typeof event.toolCallId === 'string' && 'status' in event && (event.status === 'completed' || event.status === 'failed')) {
-
-                                const call = calls.get(event.toolCallId);
-
-                                if (call) {
-
-                                    calls.delete(event.toolCallId);
-                                    yield { ...base(), ...call, type: 'agent.tool.completed', success: event.status === 'completed' };
-                                }
-                            }
-
-                            break;
-                        case 'end':
-                            complete = 'stopReason' in event && event.stopReason === 'end_turn';
-                            break;
-                        case 'error':
-                            throw new Error('Grok reported an error');
+                        calls.delete(event.toolCallId);
+                        yield { ...call, type: 'agent.tool.completed', success: event.status === 'completed' };
                     }
                 }
 
-                const success = await exited;
-
-                controller.signal.throwIfAborted();
-
-                if (!success || !complete) throw new Error('Grok session did not finish');
-            } finally {
-
-                clearTimeout(timeout);
-
-                if (child.exitCode === null && !child.signalCode) stop();
-                await exited;
-            }
-        } finally {
-
-            active.delete(sessionId);
-
-            if (home) await rm(home, { recursive: true, force: true });
+                break;
+            case 'max_turns_reached':
+                stopReason = 'max_turn_requests';
+                break;
+            case 'end':
+                stopReason = stopReason === 'max_turn_requests' ? stopReason : String(event.stopReason);
+                break;
+            case 'error':
+                reported = explain(typeof event.message === 'string' ? event.message : '') ?? 'failed';
+                break;
         }
     }
 
-    async function cancel(sessionId: string) {
+    function ending(): Ending | undefined {
 
-        active.get(sessionId)?.abort();
+        if (reported || !stopReason) return reported;
+
+        return stopReason === 'end_turn' ? 'complete' : fail(STOP_REASONS.get(stopReason) ?? 'failed');
     }
 
-    return { run, cancel };
+    return { read, ending };
 }
 
-export const $$grok = { create, status: $$grokAuth.status, login: $$grokAuth.login } as const;
+function create({ executable, model, effort, models, loginHome, apiKey, runAs, ...limits }: GrokOptions): AgentProvider {
+
+    if (!isAbsolute(executable)) throw fail('wrongPath');
+
+    if (loginHome !== undefined && !isAbsolute(loginHome)) throw fail('wrongHome');
+
+    const runner = createRunner({
+        ...limits,
+        executable,
+        problems,
+        model,
+        runAs,
+        explain: (text, chosen) => explain(text, { apiKey, model: chosen }),
+        reader: ({ model: chosen }) => createReader((text) => explain(text, { apiKey, model: chosen })),
+        async launch({ request, cwd, scratch, model: chosen }) {
+
+            const prompt = join(scratch, 'prompt.txt');
+
+            await writeFile(prompt, openingMessage(request), { mode: 0o600 });
+
+            const home = loginHome ?? scratch;
+
+            return { args: runArguments(request, { prompt, cwd, home: await realpath(home), model: chosen, effort }), env: environment(home, apiKey) };
+        },
+        async prepare(user) {
+
+            if (loginHome !== undefined) await prepareHome(loginHome, user).catch(() => Promise.reject(fail('wrongHome')));
+        },
+    });
+
+    // Free of charge: a real request would start a whole agent session.
+    async function probe(signal?: AbortSignal) {
+
+        const { signedIn, ids } = await inspect({ executable, loginHome, apiKey, runAs }, signal);
+
+        if (!signedIn) throw fail(apiKey === undefined ? 'signedOut' : 'keyRefused');
+
+        // The list names a model once, but it can also be chosen with settings, as in grok-4.7-low or grok-4.7[fast=true].
+        if (model && ids.length && !ids.some((id) => model === id || model.startsWith(id + '-') || model.startsWith(id + '['))) throw fail('namedModel', model);
+    }
+
+    return { models, ...runner, probe };
+}
+
+export const $$grok = { find, check, status, login, problem, create } as const satisfies CliTool;

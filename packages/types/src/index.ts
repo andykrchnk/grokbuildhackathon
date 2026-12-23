@@ -1,6 +1,7 @@
 export * from './activity.ts';
 export * from './addition.ts';
 export * from './common.ts';
+export * from './connection.ts';
 export * from './design.ts';
 export * from './environment.ts';
 export * from './evaluation.ts';

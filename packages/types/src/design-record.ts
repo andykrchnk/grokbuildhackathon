@@ -112,7 +112,7 @@ export const AddToRunInputZod = z.object({
 });
 export type AddToRunInput = z.infer<typeof AddToRunInputZod>;
 
-/** Whether the run takes it. One that is about to end does not, so the message becomes the next request. */
+/** Whether the run takes it. One that is about to end or belongs to somebody else does not, so the message becomes the next request. */
 export const AddToRunResultZod = z.object({ accepted: z.boolean() });
 export type AddToRunResult = z.infer<typeof AddToRunResultZod>;
 

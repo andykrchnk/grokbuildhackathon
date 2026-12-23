@@ -1,4 +1,14 @@
-import { AgentRequestZod, AgentEventZod, IdentifierZod, NotImplementedError, type AgentModel, type AgentRequest, type AgentEvent } from '@repo/types';
+import {
+    AgentRequestZod,
+    AgentEventZod,
+    IdentifierZod,
+    NotImplementedError,
+    type AgentEvent,
+    type AgentModel,
+    type AgentProblem,
+    type AgentProblemCode,
+    type AgentRequest,
+} from '@repo/types';
 
 /** What a host tool returns to the model: text, optionally with a PNG image. */
 export interface HostToolResult {
@@ -37,8 +47,7 @@ export interface AskInput {
     signal?: AbortSignal;
 }
 
-/** A failure whose message is written for the user. */
-export class AgentError extends Error {}
+export { AgentError } from './agent-error.ts';
 
 export interface RunOptions {
     /** Text the model reads after each round of tool calls, such as notes from other agents; draining it is the caller's job. */
@@ -60,8 +69,77 @@ export interface AgentProvider {
     run(request: AgentRequest, tools?: readonly HostTool[], options?: RunOptions): AsyncIterable<AgentEvent>;
     /** Providers without it get no writing help, such as suggestions and completions. */
     ask?(input: AskInput): Promise<string>;
+    /** Sends one tiny request to prove that the account and the chosen model work. Throws an AgentError with a code when they do not. */
+    probe?(signal?: AbortSignal): Promise<void>;
     cancel(sessionId: string): Promise<void>;
 }
+
+/** The unprivileged system user a command line tool runs as, on a server that itself runs as root. */
+export type RunAs = { uid: number; gid: number };
+
+type Environment = Readonly<Record<string, string | undefined>>;
+
+/** Where a command line tool is and whose sign-in it uses. */
+export interface CliSetup {
+    executable: string;
+    /** Home folder of the person who signed the tool in. */
+    loginHome: string;
+    /**
+     * The environment of that person, on their own computer. Only names that describe the computer
+     * reach the tool, such as PATH and the proxy, never a key. A server leaves it out.
+     */
+    env?: Environment;
+    /** The owner of the home. A server that runs as root always gives it, because no tool may run as root. */
+    runAs?: RunAs;
+}
+
+export interface CliFindOptions {
+    env: Environment;
+    home: string;
+    /** Folders to search, as in PATH; the PATH of `env` when left out. */
+    path?: string;
+    /** Folders of the system to search at the end; the usual ones when left out. */
+    systemFolders?: readonly string[];
+    runAs?: RunAs;
+}
+
+export interface CliRunOptions extends CliSetup {
+    model?: string;
+    effort?: 'low' | 'medium' | 'high';
+    /** What the model switch offers, from `check`; the tool's own list when left out. */
+    models?: readonly AgentModel[];
+    /** The longest run. */
+    timeoutMs?: number;
+    /** The longest silence. */
+    idleMs?: number;
+    /** How long the tool may take to leave after its last event. */
+    leaveMs?: number;
+}
+
+/** A sign-in that waits for the user in the browser. */
+export interface CliSignIn {
+    url: string;
+    /** Rejects with an AgentError when the sign-in fails, and with an AbortError after `cancel`. */
+    done: Promise<void>;
+    cancel(): void;
+}
+
+/** An AI command line tool that is installed and signed in on the computer the server runs on. Nothing here but a run costs anything. */
+export interface CliTool {
+    /** Looks for the tool. A tool that cannot be used comes back as a problem. */
+    find(options: CliFindOptions): Promise<{ executable?: string; loginHome: string; problem?: AgentProblem }>;
+    /** Asks the tool for its version, its sign-in and its models, the default first. Throws an AgentError when it does not work. */
+    check(setup: CliSetup, signal?: AbortSignal): Promise<{ version: string; signedIn: boolean; models: AgentModel[] }>;
+    /** Whether the tool is signed in. Tools other than Grok Build are started for it, so do not ask at every poll. */
+    status(setup: CliSetup, signal?: AbortSignal): Promise<{ signedIn: boolean }>;
+    /** What to tell the user: the text of an AgentError and the terminal commands that help. */
+    problem(code: AgentProblemCode, details?: { executable?: string; message?: string; loginHome?: string }): AgentProblem;
+    /** A provider that runs the tool in the design folder. Its `probe` is free of charge. */
+    create(options: CliRunOptions): AgentProvider;
+    /** Starts the sign-in, where the app may do that. */
+    login?(setup: CliSetup): Promise<CliSignIn>;
+}
+
 function create(provider: AgentProvider) {
 
     return { provider };
@@ -109,3 +187,4 @@ export const $$agent = { create, run, cancel, ask } as const;
 export { $$grok } from './grok.ts';
 export { $$grokAuth } from './grok-auth.ts';
 export { $$claude, claudeModels } from './claude.ts';
+export { $$openai, type OpenAiOptions } from './openai.ts';

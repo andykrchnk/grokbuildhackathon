@@ -42,6 +42,26 @@ describe('Claude file tools', () => {
         }
     });
 
+    test('return a picture as an image and everything else as text', async () => {
+
+        const { root, cleanup } = await workspace();
+
+        try {
+
+            await writeFile(join(root, 'preview.png'), Uint8Array.from([137, 80, 78, 71]));
+
+            expect(await $$claude.runTool(root, 'Read', { path: 'preview.png' }, true)).toEqual([
+                { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'iVBORw==' } },
+            ]);
+
+            await expect($$claude.runTool(root, 'Read', { path: 'missing.ts' }, true)).rejects.toThrow('File not found');
+            await expect($$claude.runTool(root, 'Bash', { command: 'ls' }, false)).rejects.toThrow('Unknown tool');
+        } finally {
+
+            await cleanup();
+        }
+    });
+
     test('refuse paths and links that leave the workspace', async () => {
 
         const { root, outside, cleanup } = await workspace();

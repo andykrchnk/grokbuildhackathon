@@ -1,28 +1,25 @@
-import { spawn, type ChildProcess } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
-import { createInterface } from 'node:readline';
+import { stripVTControlCharacters } from 'node:util';
+
+import { minutes } from './cli-problems.ts';
+import { start } from './cli-process.ts';
+import { explain, fail, startFailure } from './grok-problems.ts';
+import { environment, prepareHome } from './grok-process.ts';
+
+import type { CliSignIn, RunAs } from './index.ts';
 
 export type GrokAuthOptions = {
     executable: string;
     loginHome: string;
+    runAs?: RunAs;
+    /** How long the user has to finish in the browser. */
+    timeoutMs?: number;
+    /** How long the CLI has to show its link. */
+    linkMs?: number;
 };
 
-export type GrokLoginSession = {
-    url: string;
-    done: Promise<boolean>;
-    cancel: () => void;
-};
-
-function requireAbsolute(path: string, label: string) {
-
-    if (!isAbsolute(path)) throw new Error(label + ' must be absolute');
-}
-
-function authPath(loginHome: string) {
-
-    return join(loginHome, '.grok', 'auth.json');
-}
+export type GrokLoginSession = CliSignIn;
 
 function sessionFromAuth(data: object): object | undefined {
 
@@ -54,13 +51,14 @@ function hasCredential(session: object) {
     return refresh || key;
 }
 
-async function status({ loginHome }: Pick<GrokAuthOptions, 'loginHome'>): Promise<{ signedIn: boolean }> {
+/** Whether a sign-in is stored. Cheap enough for polling; only `check` asks the CLI. */
+export async function status({ loginHome }: Pick<GrokAuthOptions, 'loginHome'>): Promise<{ signedIn: boolean }> {
 
-    requireAbsolute(loginHome, 'GROK_LOGIN_HOME');
+    if (!isAbsolute(loginHome)) throw fail('wrongHome');
 
     try {
 
-        const raw = await readFile(authPath(loginHome), 'utf8');
+        const raw = await readFile(join(loginHome, '.grok', 'auth.json'), 'utf8');
 
         const data: unknown = JSON.parse(raw);
 
@@ -75,114 +73,133 @@ async function status({ loginHome }: Pick<GrokAuthOptions, 'loginHome'>): Promis
     }
 }
 
+const SIGN_IN_HOSTS = ['cursor.com', 'x.ai', 'grok.com'];
+
+/** The sign-in link in a line of the CLI. Any other address is ignored, because the app opens the link for the user. */
 function parseLoginUrl(line: string) {
 
-    const match = line.match(/https:\/\/\S+/);
+    for (const [text] of stripVTControlCharacters(line).matchAll(/https:\/\/[^\s"'<>]+/g)) {
 
-    return match?.[0];
+        const url = URL.parse(text);
+
+        if (!url || url.username || url.password || url.port) continue;
+
+        if (SIGN_IN_HOSTS.some((host) => url.hostname === host || url.hostname.endsWith('.' + host))) return url.href;
+    }
+
+    return undefined;
 }
 
-let active: { child: ChildProcess; url?: string; cancel: () => void; done: Promise<boolean> } | undefined;
+const SIGN_IN_TIME = 5 * 60_000;
 
-async function login({ executable, loginHome }: GrokAuthOptions): Promise<GrokLoginSession> {
+const LINK_TIME = 30_000;
 
-    requireAbsolute(executable, 'GROK_BIN');
-    requireAbsolute(loginHome, 'GROK_LOGIN_HOME');
+async function begin({ executable, loginHome, runAs, timeoutMs = SIGN_IN_TIME, linkMs = LINK_TIME }: GrokAuthOptions, forget: () => void): Promise<GrokLoginSession> {
 
-    if (active?.url) return { url: active.url, done: active.done, cancel: active.cancel };
+    await prepareHome(loginHome, runAs).catch(() => Promise.reject(fail('wrongHome')));
 
-    if (active) throw new Error('A Grok login is already in progress');
+    const link = Promise.withResolvers<string>();
 
-    const child = spawn(executable, ['login', '--oauth'], {
+    // The device flow needs no code and no port on this computer, so it also works on a server.
+    // The CLI writes its link to stderr.
+    const program = start({
+        executable,
+        args: ['login', '--device-code'],
         cwd: loginHome,
-        env: {
-            HOME: loginHome,
-            PATH: '/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin',
-            GROK_MANAGED_MCPS_ENABLED: 'false',
-            GROK_MANAGED_MCP_GATEWAY_TOOLS_ENABLED: 'false',
-            GROK_CURSOR_MCPS_ENABLED: 'false',
-            GROK_CLAUDE_MCPS_ENABLED: 'false',
-            GROK_CODEX_MCPS_ENABLED: 'false',
-        },
-        stdio: ['ignore', 'pipe', 'pipe'],
+        env: environment(loginHome),
+        runAs,
+        onErrorLine: offer,
     });
 
-    const cancel = () => {
+    let reason: Error | undefined;
 
-        if (child.exitCode === null && !child.signalCode) child.kill('SIGKILL');
-    };
+    function offer(line: string) {
 
-    const done = new Promise<boolean>((resolve, reject) => {
+        const url = parseLoginUrl(line);
 
-        child.once('error', (error) => {
-
-            if (active?.child === child) active = undefined;
-            reject(error);
-        });
-
-        child.once('close', (code) => {
-
-            if (active?.child === child) active = undefined;
-            resolve(code === 0);
-        });
-    });
-
-    active = { child, cancel, done };
-
-    const stdout = createInterface({ input: child.stdout });
-
-    const stderr = createInterface({ input: child.stderr });
-
-    const timeout = setTimeout(cancel, 300_000);
-
-    void done.finally(() => {
-
-        clearTimeout(timeout);
-        stdout.close();
-        stderr.close();
-    });
-
-    try {
-
-        const url = await new Promise<string>((resolve, reject) => {
-
-            let settled = false;
-
-            const finish = (fn: () => void) => {
-
-                if (settled) return;
-                settled = true;
-                stdout.off('line', onLine);
-                stderr.off('line', onLine);
-                fn();
-            };
-
-            const onLine = (line: string) => {
-
-                const found = parseLoginUrl(line);
-
-                if (found) finish(() => resolve(found));
-            };
-
-            stdout.on('line', onLine);
-            stderr.on('line', onLine);
-
-            void done.then(
-                () => finish(() => reject(new Error('Grok login did not provide a sign-in URL'))),
-                (error) => finish(() => reject(error instanceof Error ? error : new Error('Grok login did not finish'))),
-            );
-        });
-
-        if (active?.child === child) active.url = url;
-
-        return { url, done, cancel };
-    } catch (error) {
-
-        cancel();
-
-        if (active?.child === child) active = undefined;
-        throw error;
+        if (url) link.resolve(url);
     }
+
+    function end(cause: Error) {
+
+        reason ??= cause;
+        // A new sign-in may start right away, while the old one is still ending.
+        forget();
+        link.reject(reason);
+        program.stop();
+    }
+
+    const linkTimer = setTimeout(() => end(fail('noLink')), linkMs);
+
+    const timer = setTimeout(() => end(fail('slowSignIn', minutes(timeoutMs))), timeoutMs);
+
+    async function finish() {
+
+        for await (const line of program.lines()) offer(line);
+
+        const exit = await program.exited;
+
+        clearTimeout(linkTimer);
+        clearTimeout(timer);
+        forget();
+
+        if (reason) throw reason;
+
+        const failure = startFailure({ exit, diagnosis: program.diagnosis(), heard: program.diagnosis() !== '', switched: Boolean(runAs) });
+
+        if (failure) throw failure;
+
+        if (exit.code === 0) return;
+
+        const known = explain(program.diagnosis());
+
+        // A lost connection has its own text. Everything else is one failed sign-in to the user.
+        throw known?.code === 'cli_outdated' || known?.code === 'cli_broken' ? known : fail(known?.code === 'unreachable' ? 'signInOffline' : 'signInFailed');
+    }
+
+    const done = finish();
+
+    done.then(
+        () => link.reject(fail('noLink')),
+        (error: unknown) => link.reject(error),
+    );
+
+    const url = await link.promise;
+
+    clearTimeout(linkTimer);
+
+    return { url, done, cancel: () => end(new DOMException('The sign-in was cancelled', 'AbortError')) };
+}
+
+const active = new Map<string, Promise<GrokLoginSession>>();
+
+/** Starts a sign-in, or returns the one that already waits for the user in this home. */
+export function login(options: GrokAuthOptions): Promise<GrokLoginSession> {
+
+    const { executable, loginHome } = options;
+
+    if (!isAbsolute(executable)) return Promise.reject(fail('wrongPath'));
+
+    if (!isAbsolute(loginHome)) return Promise.reject(fail('wrongHome'));
+
+    const waiting = active.get(loginHome);
+
+    if (waiting) return waiting;
+
+    const session: Promise<GrokLoginSession> = begin(options, () => {
+
+        if (active.get(loginHome) === session) active.delete(loginHome);
+    });
+
+    active.set(loginHome, session);
+
+    // Covers a home that cannot be used, which fails before the CLI starts.
+    session.catch(() => {
+
+        if (active.get(loginHome) === session) active.delete(loginHome);
+    });
+
+    return session;
 }
 
 export const $$grokAuth = { status, login } as const;
