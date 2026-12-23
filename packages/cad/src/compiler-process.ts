@@ -11,6 +11,9 @@ export const PACKAGE_ROOT = fileURLToPath(new URL('../', import.meta.url));
 
 const RUNNER = join(PACKAGE_ROOT, 'runner', 'run.mjs');
 
+/** The file that the runner imports to measure solids. */
+const EXTENT = join(PACKAGE_ROOT, 'runner', 'extent.mjs');
+
 const PROBE = join(PACKAGE_ROOT, 'runner', 'probe.mjs');
 
 const MODULES = sep + 'node_modules' + sep;
@@ -105,7 +108,7 @@ export function nodeRules(work: string) {
 
     libraries ??= libraryFolders();
 
-    return ['--permission', ...[RUNNER, ...libraries, work].map((path) => '--allow-fs-read=' + path), '--allow-fs-write=' + work, '--max-old-space-size=320'];
+    return ['--permission', ...[RUNNER, EXTENT, ...libraries, work].map((path) => '--allow-fs-read=' + path), '--allow-fs-write=' + work, '--max-old-space-size=320'];
 }
 
 // Node's heap limit does not cover buffers. When the container runs out of memory, Linux

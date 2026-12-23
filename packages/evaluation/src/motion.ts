@@ -1,4 +1,4 @@
-import { DesignFormatError, meshMiddle, placePoint, testUnits, type CompiledDesign, type SimulationResult, type TestPlan, type Metrics } from '@repo/types';
+import { DesignFormatError, meshMiddle, partBox, placePoint, testUnits, type CompiledDesign, type SimulationResult, type TestPlan, type Metrics } from '@repo/types';
 
 function angles({ frames }: SimulationResult, id: string, axis: TestPlan['axis']) {
 
@@ -31,25 +31,11 @@ export function measure(design: CompiledDesign, result: SimulationResult, plan: 
 
     const values: Partial<Record<keyof typeof testUnits, number>> = { partCount: design.parts.length };
 
-    for (const [key, dimension] of [
-        ['x', 'width'],
-        ['y', 'height'],
-        ['z', 'depth'],
-    ] as const) {
+    const { min, max } = partBox(body, 'turned');
 
-        let low = Infinity,
-            high = -Infinity;
-
-        for (const vertex of body.mesh.vertices) {
-
-            const value = placePoint(body.transform, vertex)[key];
-
-            low = Math.min(low, value);
-            high = Math.max(high, value);
-        }
-
-        values[dimension] = (high - low) * 1000;
-    }
+    values.width = (max.x - min.x) * 1000;
+    values.height = (max.y - min.y) * 1000;
+    values.depth = (max.z - min.z) * 1000;
 
     // A part drawn in place has its origin elsewhere, where turning on the spot looks like travel.
     const middle = meshMiddle(body.mesh);

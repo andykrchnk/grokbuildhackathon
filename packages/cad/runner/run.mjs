@@ -5,6 +5,7 @@ import net from 'node:net';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import * as replicad from 'replicad';
+import { measureExtent } from './extent.mjs';
 
 const init = createRequire(import.meta.url)('replicad-opencascadejs');
 // OpenCascade prints STEP writer statistics to stdout, which carries only the JSON result.
@@ -13,7 +14,7 @@ replicad.setOC(oc);
 const chunks = [];
 for await (const chunk of process.stdin) chunks.push(chunk);
 if (!chunks.length) process.exit(0);
-const { design, keys, step } = JSON.parse(Buffer.concat(chunks).toString());
+const { design, keys, rotations, step } = JSON.parse(Buffer.concat(chunks).toString());
 // The Docker runner uses its tmpfs ./work; the process runner passes a fresh directory.
 const file = resolve(join(process.env.CAD_WORK_DIR ?? './work', 'design.ts'));
 await writeFile(file, design, { flag: 'wx' });
@@ -149,15 +150,25 @@ function check(shape, key) {
     if (Math.abs(replicad.measureVolume(shape)) < 1e-6) throw new Error(label + 'has no volume. Check for a zero dimension or a profile that crosses itself');
 }
 
-function mesh(shape, key) {
+/** The box around the exact solid in each rotation. Without it, the host measures the mesh. */
+function measure(shape, result, tolerance, turns) {
+    try {
+        return turns.map(measureExtent(oc, shape.wrapped, result, tolerance));
+    } catch {
+        return undefined;
+    }
+}
+
+function mesh(shape, key, turns = []) {
     // The host names this part if the build runs out of time.
     progress.write('meshing ' + key + '\n');
     try {
         const { width, height, depth } = shape.boundingBox;
         // 0.1 mm is finer than anyone sees on a part of several metres, and makes millions of triangles.
         const tolerance = Math.max(0.1, Math.max(width, height, depth) / 10000);
-        const { vertices, triangles } = shape.mesh({ tolerance, angularTolerance: 0.18 });
-        if (triangles.length) return { vertices, triangles };
+        const result = shape.mesh({ tolerance, angularTolerance: 0.18 });
+        const { vertices, triangles } = result;
+        if (triangles.length) return { vertices, triangles, boxes: measure(shape, result, tolerance, turns) };
     } catch (error) {
         throw new Error('"' + key + '" could not be meshed: ' + describe(error).text, { cause: error });
     }
@@ -173,7 +184,7 @@ async function build() {
         throw new Error('design() returned no "' + key + '"' + (present.length ? ' (it returned ' + present.join(', ') + ')' : ''));
     }
     for (const key of keys) check(solids[key], key);
-    if (!step) return keys.map((key) => mesh(solids[key], key));
+    if (!step) return keys.map((key, i) => mesh(solids[key], key, rotations?.[i]));
     // STEP export: place every part where the assembly puts it (mm) and write one named, coloured assembly.
     const shapes = step.map(({ geometry, name, color, position, rotation }) => {
         let shape = solids[geometry].clone();

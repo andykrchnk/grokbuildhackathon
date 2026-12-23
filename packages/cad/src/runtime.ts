@@ -2,7 +2,7 @@ import { execFile, type ExecFileException } from 'node:child_process';
 import { rmSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { DesignFormatError, MeshDataZod, type MeshData, type DesignSource, type CompiledDesign } from '@repo/types';
+import { BoxZod, DesignFormatError, MeshDataZod, partBox, type Box, type MeshData, type DesignSource, type CompiledDesign, type Quaternion } from '@repo/types';
 
 import { buildCommand, createWorkFolder, guardOf, isolationProblems, notGuarded, PACKAGE_ROOT, probeCommand, type Guard } from './compiler-process.ts';
 import { memoryOfServer } from './memory.ts';
@@ -18,9 +18,16 @@ export interface StepPart {
     rotation: { x: number; y: number; z: number; w: number };
 }
 
+export interface RunOptions {
+    /** For each key the rotations to measure its solid in. */
+    rotations?: Quaternion[][];
+    /** Export these parts as a STEP file instead of meshing the solids. */
+    step?: StepPart[];
+}
+
 export interface CadRuntime {
     prewarm?(signal: AbortSignal): void;
-    run(design: string, keys: string[], signal?: AbortSignal, step?: StepPart[]): Promise<unknown>;
+    run(design: string, keys: string[], signal?: AbortSignal, options?: RunOptions): Promise<unknown>;
     /** For child processes: what a design could reach if Node's own rules failed. Empty when the system itself keeps it away. */
     findIsolationProblems?(signal?: AbortSignal): Promise<string[]>;
 }
@@ -331,7 +338,7 @@ export function initialize(): CadRuntime {
         void runner.result.then(cleanup, cleanup);
     }
 
-    async function run(design: string, keys: string[], signal?: AbortSignal, step?: StepPart[]) {
+    async function run(design: string, keys: string[], signal?: AbortSignal, options?: RunOptions) {
 
         signal?.throwIfAborted();
 
@@ -340,7 +347,7 @@ export function initialize(): CadRuntime {
         if (signal) waiting.delete(signal);
 
         runner ??= usesProcess() ? startProcessRunner(await slots.wait(signal), signal) : startContainer(signal);
-        runner.input?.end(JSON.stringify({ design, keys, step }));
+        runner.input?.end(JSON.stringify({ design, keys, ...options }));
 
         return runner.result;
     }
@@ -380,42 +387,97 @@ export function generateMesh(raw: unknown): MeshData {
     return result.data;
 }
 
+const UNTURNED: Quaternion = { x: 0, y: 0, z: 0, w: 1 };
+
+/**
+ * The runner's box around the exact solid, in metres. The solid holds every corner of its mesh and bulges out
+ * between them by less than the tolerance of the mesh. A box that says otherwise is left out, because the
+ * runner also runs generated code.
+ */
+function readBox(raw: unknown, mesh: MeshData, rotation: Quaternion): Box | undefined {
+
+    const parsed = BoxZod.safeParse(raw);
+
+    if (!parsed.success) return undefined;
+
+    const metres = ({ x, y, z }: Box['min']) => ({ x: x * 0.001, y: y * 0.001, z: z * 0.001 });
+
+    const box = { min: metres(parsed.data.min), max: metres(parsed.data.max) };
+
+    const rough = partBox({ mesh, transform: { position: { x: 0, y: 0, z: 0 }, rotation } }, 'turned');
+
+    const axes = ['x', 'y', 'z'] as const;
+
+    const size = Math.max(...axes.map((axis) => rough.max[axis] - rough.min[axis]));
+
+    // The mesh has a tolerance of 0.1 mm or a ten thousandth of the part, and coordinates of seven digits.
+    const bulge = 2 * Math.max(0.0001, size / 10000);
+
+    const rounding = 1e-5 * Math.max(...axes.flatMap((axis) => [Math.abs(rough.min[axis]), Math.abs(rough.max[axis])]));
+
+    const fits = (beyond: number) => beyond >= -rounding && beyond <= bulge;
+
+    return axes.every((axis) => fits(rough.min[axis] - box.min[axis]) && fits(box.max[axis] - rough.max[axis])) ? box : undefined;
+}
+
 export async function compileDesign(runtime: CadRuntime, input: DesignSource, signal?: AbortSignal): Promise<CompiledDesign> {
 
     const { assembly, design } = validateSource(input);
 
     if (assembly.parts.length > 256) throw new DesignFormatError('CAD preview supports up to 256 parts.');
 
-    const keys: string[] = [];
+    // The rotations of every solid, first the one it is drawn in.
+    const turns = new Map<string, Quaternion[]>();
 
-    for (const { geometry } of assembly.parts) {
+    const sameTurn = (a: Quaternion) => (b: Quaternion) => a.x === b.x && a.y === b.y && a.z === b.z && a.w === b.w;
 
-        if (!keys.includes(geometry)) keys.push(geometry);
+    for (const { geometry, transform } of assembly.parts) {
+
+        const known = turns.get(geometry) ?? [UNTURNED];
+
+        if (!known.some(sameTurn(transform.rotation))) known.push(transform.rotation);
+        turns.set(geometry, known);
     }
 
-    const raw = await runtime.run(design, keys, signal);
+    const keys = [...turns.keys()];
+
+    const raw = await runtime.run(design, keys, signal, { rotations: [...turns.values()] });
 
     if (!Array.isArray(raw) || raw.length !== keys.length) throw new DesignFormatError('Missing CAD geometry.');
 
-    const meshes = new Map<string, MeshData>();
+    const solids = new Map<string, { mesh: MeshData; boxes: (Box | undefined)[] }>();
 
     let count = 0;
 
     const parts = assembly.parts.map(({ geometry, ...part }) => {
 
-        let mesh = meshes.get(geometry);
+        const rotations = turns.get(geometry)!;
 
-        if (!mesh) {
+        let solid = solids.get(geometry);
 
-            mesh = generateMesh(raw[keys.indexOf(geometry)]);
-            meshes.set(geometry, mesh);
+        if (!solid) {
+
+            const result: unknown = raw[keys.indexOf(geometry)];
+
+            const mesh = generateMesh(result);
+
+            const boxes = result && typeof result === 'object' && 'boxes' in result && Array.isArray(result.boxes) ? result.boxes : [];
+
+            solid = { mesh, boxes: rotations.map((rotation, i) => readBox(boxes[i], mesh, rotation)) };
+            solids.set(geometry, solid);
         }
+
+        const { mesh, boxes } = solid;
+
+        const [own] = boxes;
+
+        const turned = boxes[rotations.findIndex(sameTurn(part.transform.rotation))];
 
         count += mesh.vertices.length + mesh.triangles.length;
 
         if (count > 300000) throw new DesignFormatError('Design too detailed. Simplify the geometry.');
 
-        return { ...part, mesh, colliders: [{ type: 'mesh' as const, mesh }] };
+        return { ...part, mesh, colliders: [{ type: 'mesh' as const, mesh }], ...(own && turned && { extent: { own, turned } }) };
     });
 
     const components = parts.map(({ id, name, material }) => ({ id, name, material: material.name }));
