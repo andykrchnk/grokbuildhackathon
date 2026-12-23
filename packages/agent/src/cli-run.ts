@@ -288,7 +288,7 @@ export function createRunner({
 
             if (exit.error || (failure && !heard)) throw failure;
 
-            if (ending === 'failed') throw explain(diagnosis, chosen) ?? fail('failed');
+            if (ending === 'failed') throw explain(diagnosis, chosen) ?? (exit.outOfMemory ? crash(exit) : fail('failed'));
 
             if (ending && ending !== 'complete') throw ending;
 

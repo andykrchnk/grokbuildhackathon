@@ -189,6 +189,12 @@ function commonFailures({ name, service, command, install, update, signIn }: Cli
             title: name + ' had a problem',
             message: name + ' could not finish this request. Try again in a moment.',
         },
+        // Whoever uses a server cannot close its other programs, and nothing has to be repaired.
+        serverOutOfMemory: {
+            code: 'provider_failed',
+            title: 'The server ran out of memory',
+            message: 'The server ran out of memory and had to stop ' + name + '. Try again in a few minutes.',
+        },
         service: {
             code: 'provider_failed',
             title: service + ' has a problem right now',
@@ -380,7 +386,7 @@ export function describeProblems<Extra extends Failures = Record<never, Failure>
     /** Why a program did not start or was killed right away. Nothing when it ran. `switched`: setpriv started it as another user. */
     function startFailure({ exit, diagnosis, heard, switched }: Ending): AgentError | undefined {
 
-        const { error, signal, code } = exit;
+        const { error, signal, code, outOfMemory } = exit;
 
         if (error) {
 
@@ -402,15 +408,20 @@ export function describeProblems<Extra extends Failures = Record<never, Failure>
             return fail(code === 126 ? 'notExecutable' : 'userSwitch');
         }
 
+        // The shell in front of setpriv found none.
+        if (switched && code && /^sh: .*\bsetpriv: /m.test(diagnosis)) return fail('userSwitch');
+
         if (signal === 'SIGILL') return fail('wrongProcessor');
 
-        if (signal === 'SIGKILL') return fail(!heard && process.platform === 'darwin' ? 'stoppedAtStart' : 'outOfMemory');
+        if (signal === 'SIGKILL') return fail(switched || outOfMemory ? 'serverOutOfMemory' : !heard && process.platform === 'darwin' ? 'stoppedAtStart' : 'outOfMemory');
 
         return undefined;
     }
 
     /** Why a program ended with a failure that it did not explain. */
-    function crash({ code, signal }: Exit): AgentError {
+    function crash({ code, signal, outOfMemory }: Exit): AgentError {
+
+        if (outOfMemory) return fail('serverOutOfMemory');
 
         return fail('crashed', signal ? 'signal ' + signal : 'exit code ' + code);
     }

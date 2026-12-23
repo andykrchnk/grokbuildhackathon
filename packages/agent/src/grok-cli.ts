@@ -28,6 +28,8 @@ export type CheckOptions = {
     executable: string;
     loginHome: string;
     apiKey?: string;
+    /** From `shareRuntime`. */
+    runtime?: string;
     runAs?: RunAs;
 };
 
@@ -100,7 +102,7 @@ function choice({ ids, preferred }: ReturnType<typeof readModels>): AgentModel[]
 }
 
 /** Asks the CLI for its version, its sign-in and its models. Free of charge. */
-export async function inspect({ executable, loginHome, apiKey, runAs }: Omit<CheckOptions, 'loginHome'> & { loginHome?: string }, signal?: AbortSignal) {
+export async function inspect({ executable, loginHome, apiKey, runtime, runAs }: Omit<CheckOptions, 'loginHome'> & { loginHome?: string }, signal?: AbortSignal) {
 
     if (!isAbsolute(executable)) throw fail('wrongPath');
 
@@ -119,7 +121,7 @@ export async function inspect({ executable, loginHome, apiKey, runAs }: Omit<Che
 
         const version = await readVersion(MARKS, { executable, env: environment(home), runAs }, signal);
 
-        const { exit, output, diagnosis, late } = await capture({ executable, args: ['models'], env: environment(home, apiKey), runAs }, MODELS_TIME, signal);
+        const { exit, output, diagnosis, late } = await capture({ executable, args: ['models'], env: environment(home, { apiKey, runtime }), runAs }, MODELS_TIME, signal);
 
         if (late) throw fail('slowStart');
 

@@ -126,6 +126,23 @@ test('tells a missing CLI from a missing setpriv', () => {
         'not allowed to run',
     );
     expect(startFailure({ ...switched, exit: { code: 1, signal: null }, diagnosis: 'setpriv: setresuid failed: Operation not permitted' })?.message).toContain('setpriv');
+
+    // On Linux a shell starts setpriv. Debian and Fedora say it in other words.
+    for (const said of ['sh: 1: exec: setpriv: not found', 'sh: line 1: exec: setpriv: not found'])
+        expect(startFailure({ ...switched, exit: { code: 127, signal: null }, diagnosis: said })?.message).toContain('setpriv');
+});
+
+test('on a server a full memory has a text of its own, which is no fault of the CLI', () => {
+
+    const killed = startFailure({ ...exit({ signal: 'SIGKILL' }), heard: true, switched: true });
+
+    expect(killed).toMatchObject({ code: 'provider_failed', message: 'The server ran out of memory and had to stop Grok Build. Try again in a few minutes.' });
+    expect(startFailure(exit({ signal: 'SIGKILL', outOfMemory: true }))?.message).toBe(killed!.message);
+    expect(problem('provider_failed', { message: killed!.message })).toMatchObject({ title: 'The server ran out of memory', steps: [] });
+
+    // The kernel stopped what the CLI had started, so the CLI only says that it ended.
+    expect(crash({ code: 1, signal: null, outOfMemory: true }).message).toBe(killed!.message);
+    expect(problem('provider_failed').title).toBe('Grok Build had a problem');
 });
 
 test('a crash names its exit code or signal', () => {

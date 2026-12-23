@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 
 import { makeFolder, removeFolder, removeFolders } from './cli-folder.ts';
+import { $$memory } from './cli-memory.ts';
 
 import type { Readable, Writable } from 'node:stream';
 import type { RunAs } from './index.ts';
@@ -25,8 +26,11 @@ export type Launch = {
     onErrorLine?: (line: string) => void;
 };
 
-/** How a program ended. `error`: it did not even start. */
-export type Exit = { code: number | null; signal: NodeJS.Signals | null; error?: NodeJS.ErrnoException };
+/**
+ * How a program ended. `error`: it did not even start. `outOfMemory`: meanwhile the memory of this server was full
+ * and Linux stopped a program for it. That can be one the tool started and depended on, so the tool says something else.
+ */
+export type Exit = { code: number | null; signal: NodeJS.Signals | null; error?: NodeJS.ErrnoException; outOfMemory?: boolean };
 
 export type Program = {
     lines(): AsyncGenerator<string>;
@@ -100,12 +104,19 @@ export function cleanEnvironment({ executable, home, env = {}, keep = [], set = 
     };
 }
 
-/** The program and arguments to start. Bun's spawn ignores uid and gid, so the switch goes through util-linux setpriv, as for the CAD compiler. */
-export function command({ executable, args, runAs }: Pick<Launch, 'executable' | 'args' | 'runAs'>): [string, ...string[]] {
+// When the memory of the server is full, Linux should stop a tool and not the server with everybody's work. Whatever
+// the tool starts inherits this. A system without the setting carries on.
+const EXPENDABLE = ['/bin/sh', '-c', '{ echo 1000 > /proc/self/oom_score_adj; } 2>/dev/null; exec "$@"', 'sh'] as const;
 
+/** The program and arguments to start. Bun's spawn ignores uid and gid, so the switch goes through util-linux setpriv, as for the CAD compiler. */
+export function command({ executable, args, runAs }: Pick<Launch, 'executable' | 'args' | 'runAs'>, platform = process.platform): [string, ...string[]] {
+
+    // On somebody's own computer.
     if (!runAs) return [executable, ...args];
 
-    return ['setpriv', '--reuid=' + runAs.uid, '--regid=' + runAs.gid, '--clear-groups', '--no-new-privs', executable, ...args];
+    const switched = ['setpriv', '--reuid=' + runAs.uid, '--regid=' + runAs.gid, '--clear-groups', '--no-new-privs', executable, ...args] as const;
+
+    return platform === 'linux' ? [...EXPENDABLE, ...switched] : [...switched];
 }
 
 // A group of its own keeps Ctrl+C in the terminal from reaching a tool, so the server ends what is left.
@@ -176,6 +187,8 @@ export function start(launch: Launch): Program {
     const [file, ...args] = command(launch);
 
     let child: ChildProcessByStdio<Writable | null, Readable, Readable>;
+
+    const killsBefore = $$memory.kills();
 
     try {
 
@@ -249,7 +262,7 @@ export function start(launch: Launch): Program {
         clearTimeout(ending);
         running.delete(killAll);
         reader.close();
-        resolve(exit);
+        resolve($$memory.kills() > killsBefore ? { ...exit, outOfMemory: true } : exit);
     }
 
     endWithServer(killAll);

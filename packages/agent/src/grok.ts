@@ -10,6 +10,7 @@ import { login, status } from './grok-auth.ts';
 import { check, find, inspect } from './grok-cli.ts';
 import { explain, fail, problem, problems, type FailureName } from './grok-problems.ts';
 import { environment, prepareHome } from './grok-process.ts';
+import { shareRuntime } from './grok-runtime.ts';
 
 import type { AgentError } from './agent-error.ts';
 import type { AgentProvider, CliTool, RunAs } from './index.ts';
@@ -20,6 +21,8 @@ type GrokOptions = {
     effort?: 'low' | 'medium' | 'high' | 'xhigh';
     /** What the model switch offers, from `check`. */
     models?: readonly AgentModel[];
+    /** From `shareRuntime`. */
+    runtime?: string;
     runAs?: RunAs;
 } & Limits &
     ({ loginHome: string; apiKey?: never } | { apiKey: string; loginHome?: never });
@@ -165,7 +168,7 @@ function createReader(explain: (text: string) => AgentError | undefined): Reader
     return { read, answer: () => answer, ending };
 }
 
-function create({ executable, model, effort, models, loginHome, apiKey, runAs, ...limits }: GrokOptions): AgentProvider {
+function create({ executable, model, effort, models, loginHome, apiKey, runtime, runAs, ...limits }: GrokOptions): AgentProvider {
 
     if (!isAbsolute(executable)) throw fail('wrongPath');
 
@@ -187,7 +190,7 @@ function create({ executable, model, effort, models, loginHome, apiKey, runAs, .
 
             const home = loginHome ?? scratch;
 
-            return { args: runArguments(request, { prompt, cwd, home: await realpath(home), model: chosen, effort }), env: environment(home, apiKey) };
+            return { args: runArguments(request, { prompt, cwd, home: await realpath(home), model: chosen, effort }), env: environment(home, { apiKey, runtime }) };
         },
         async prepare(user) {
 
@@ -198,7 +201,7 @@ function create({ executable, model, effort, models, loginHome, apiKey, runAs, .
     // Free of charge: a real request would start a whole agent session.
     async function probe(signal?: AbortSignal) {
 
-        const { signedIn, ids } = await inspect({ executable, loginHome, apiKey, runAs }, signal);
+        const { signedIn, ids } = await inspect({ executable, loginHome, apiKey, runtime, runAs }, signal);
 
         if (!signedIn) throw fail(apiKey === undefined ? 'signedOut' : 'keyRefused');
 
@@ -209,4 +212,6 @@ function create({ executable, model, effort, models, loginHome, apiKey, runAs, .
     return { models, ...runner, probe };
 }
 
-export const $$grok = { find, check, status, login, problem, create } as const satisfies CliTool;
+const tool = { find, check, status, login, problem, create } as const satisfies CliTool;
+
+export const $$grok = { ...tool, shareRuntime } as const;

@@ -1,4 +1,5 @@
-import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { spawnSync } from 'node:child_process';
+import { mkdir, readFile, stat, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { expect, test } from 'bun:test';
@@ -8,6 +9,7 @@ import { AgentModelZod } from '@repo/types';
 import { capture, command } from './cli-process.ts';
 import { check, find } from './grok-cli.ts';
 import { alive, computer, failure, say, script, SIGNED_OUT } from './grok-fixture.ts';
+import { startFailure } from './grok-problems.ts';
 import { environment, prepareHome } from './grok-process.ts';
 
 const OWN = '.local/share/grokbuildhackathon';
@@ -223,16 +225,39 @@ test('the environment holds nothing of the server', async () => {
 
 test('another user is reached through setpriv', () => {
 
-    expect(command({ executable: '/x/grok', args: ['models'], runAs: { uid: 2001, gid: 2002 } })).toEqual([
-        'setpriv',
-        '--reuid=2001',
-        '--regid=2002',
-        '--clear-groups',
-        '--no-new-privs',
-        '/x/grok',
-        'models',
-    ]);
-    expect(command({ executable: '/x/grok', args: ['models'] })).toEqual(['/x/grok', 'models']);
+    const switched: [string, ...string[]] = ['setpriv', '--reuid=2001', '--regid=2002', '--clear-groups', '--no-new-privs', '/x/grok', 'models'];
+
+    expect(command({ executable: '/x/grok', args: ['models'], runAs: { uid: 2001, gid: 2002 } }, 'darwin')).toEqual(switched);
+
+    for (const platform of ['darwin', 'linux'] as const) expect(command({ executable: '/x/grok', args: ['models'] }, platform)).toEqual(['/x/grok', 'models']);
+});
+
+test('on a Linux server a tool gives way to the server when the memory is full', async () => {
+
+    await using machine = await computer();
+
+    // Stands for the program that only root can use.
+    await machine.install('bin/setpriv', '#!/bin/sh\nwhile [ "${1#--}" != "$1" ]; do shift; done\nexec "$@"\n');
+
+    const run = (path: string, executable: string, ...args: string[]) => {
+
+        const [file, ...rest] = command({ executable, args, runAs: { uid: 2001, gid: 2002 } }, 'linux');
+
+        const { status, stdout, stderr } = spawnSync(file, rest, { encoding: 'utf8', env: { PATH: path } });
+
+        return { code: status, output: stdout, diagnosis: stderr };
+    };
+
+    const path = join(machine.root, 'bin') + ':/usr/bin:/bin';
+
+    // The shell in between changes neither the arguments nor the exit code, also where the setting is missing.
+    expect(run(path, '/bin/sh', '-c', 'echo "$1"; exit 7', 'sh', 'a "b" $HOME  c')).toEqual({ code: 7, output: 'a "b" $HOME  c\n', diagnosis: '' });
+
+    if (process.platform === 'linux') expect(run(path, '/bin/cat', '/proc/self/oom_score_adj').output).toBe('1000\n');
+
+    const { code, diagnosis } = run(join(machine.root, 'nothing'), '/x/grok');
+
+    expect(startFailure({ exit: { code, signal: null }, diagnosis, heard: false, switched: true })?.message).toContain('setpriv');
 });
 
 test('the sign-in folder is made private', async () => {
@@ -249,4 +274,9 @@ test('the sign-in folder is made private', async () => {
     await writeFile(join(machine.root, '.grok/auth.json'), '{}');
     await prepareHome(machine.root, { uid: process.getuid!(), gid: process.getgid!() });
     expect(await readFile(join(machine.root, '.grok/auth.json'), 'utf8')).toBe('{}');
+
+    // A link could lead to the sign-in of somebody else, which would then change its owner.
+    await mkdir(join(machine.root, 'other'));
+    await symlink(join(machine.root, '.grok'), join(machine.root, 'other/.grok'));
+    await expect(prepareHome(join(machine.root, 'other'), { uid: process.getuid!(), gid: process.getgid!() })).rejects.toThrow('not a real folder');
 });

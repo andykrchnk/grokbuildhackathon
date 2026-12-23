@@ -4,7 +4,7 @@ import { stripVTControlCharacters } from 'node:util';
 
 import { minutes } from './cli-problems.ts';
 import { start } from './cli-process.ts';
-import { explain, fail, startFailure } from './grok-problems.ts';
+import { crash, explain, fail, startFailure } from './grok-problems.ts';
 import { environment, prepareHome } from './grok-process.ts';
 
 import type { CliSignIn, RunAs } from './index.ts';
@@ -12,6 +12,8 @@ import type { CliSignIn, RunAs } from './index.ts';
 export type GrokAuthOptions = {
     executable: string;
     loginHome: string;
+    /** From `shareRuntime`. */
+    runtime?: string;
     runAs?: RunAs;
     /** How long the user has to finish in the browser. */
     timeoutMs?: number;
@@ -85,7 +87,7 @@ const SIGN_IN_TIME = 5 * 60_000;
 
 const LINK_TIME = 30_000;
 
-async function begin({ executable, loginHome, runAs, timeoutMs = SIGN_IN_TIME, linkMs = LINK_TIME }: GrokAuthOptions, forget: () => void): Promise<GrokLoginSession> {
+async function begin({ executable, loginHome, runtime, runAs, timeoutMs = SIGN_IN_TIME, linkMs = LINK_TIME }: GrokAuthOptions, forget: () => void): Promise<GrokLoginSession> {
 
     await prepareHome(loginHome, runAs).catch(() => Promise.reject(fail('wrongHome')));
 
@@ -97,7 +99,7 @@ async function begin({ executable, loginHome, runAs, timeoutMs = SIGN_IN_TIME, l
         executable,
         args: ['login', '--device-code'],
         cwd: loginHome,
-        env: environment(loginHome),
+        env: environment(loginHome, { runtime }),
         runAs,
         onErrorLine: offer,
     });
@@ -149,6 +151,8 @@ async function begin({ executable, loginHome, runAs, timeoutMs = SIGN_IN_TIME, l
         }
 
         const known = explain(program.diagnosis());
+
+        if (!known && exit.outOfMemory) throw crash(exit);
 
         // A lost connection has its own text. Everything else is one failed sign-in to the user.
         throw known?.code === 'cli_outdated' || known?.code === 'cli_broken' ? known : fail(known?.code === 'unreachable' ? 'signInOffline' : 'signInFailed');
