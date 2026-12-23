@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { $$stress } from '@repo/physics';
 import { type DesignPreview, gradeFor, gradeOf, judgeStress, type Load, type MeshData, type StressTest, type Vector3 } from '@repo/types';
 
-import { $$stressTest } from './index.ts';
+import { $$stressTest, BusyError } from './index.ts';
 import { suggestStress } from './stress-setup.ts';
 
 type Point = readonly [number, number, number];
@@ -1348,4 +1348,34 @@ test('a test can be called off, and a missing grade is asked for', async (t) => 
 
     assert.equal(report.figures.strength.name, gradeOf('pla')!.name);
     near(report.figures.strength.limitMPa, gradeOf('pla')!.limitMPa / 2, 1e-6);
+});
+
+test('a full queue of tests still has places for the team', async (t) => {
+
+    const target = await project(t);
+
+    const { needsGrade: _, ...setup } = await $$stressTest.suggest(target, 'arm');
+
+    const controller = new AbortController();
+
+    // Each asks for something else, because equal tests share one answer.
+    const run = (index: number, isTeam: boolean) =>
+        $$stressTest.run(target, { id: 'test-' + index, ...setup, allowance: 0.5 + index / 1000 }, { signal: controller.signal, isTeam });
+
+    // Two work at most and six wait, so this is more than the others may have.
+    const others = Array.from({ length: 9 }, (_, index) => run(index, false));
+
+    await assert.rejects(Promise.race(others), BusyError);
+
+    const team = run(20, true).then(
+        () => 'tested',
+        (error: Error) => error.message,
+    );
+
+    // Whoever asks later is told at once that there is no room. After two of them the team has its place, so nobody has to wait for a whole test.
+    for (const index of [21, 22]) await Promise.race([team, run(index, false).catch(() => undefined)]);
+
+    controller.abort(new Error('enough'));
+    assert.match(await team, /^(tested|enough)$/);
+    await Promise.allSettled(others);
 });

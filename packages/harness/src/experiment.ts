@@ -345,10 +345,11 @@ async function saveIteration(workspace: Workspace, input: IterationSnapshot): Pr
         await writeFile(join(staging, 'source/design.ts'), source.design, options);
         await writeFile(join(staging, 'source/assembly.json'), JSON.stringify(source.assembly, null, 2), options);
 
-        for (const [name, value] of Object.entries({ iteration: metadata, assembly: design, simulation, evaluation })) {
+        for (const [name, value] of Object.entries({ iteration: metadata, evaluation })) await writeFile(join(staging, name + '.json'), JSON.stringify(value), options);
 
-            await writeFile(join(staging, name + '.json'), JSON.stringify(value), options);
-        }
+        // Shapes and motion take several megabytes, a fifth of it compressed.
+        for (const [name, value] of Object.entries({ assembly: design, simulation }))
+            await writeFile(join(staging, name + '.json.gz'), await compress(JSON.stringify(value)), options);
 
         // Same filesystem: rename publishes all files at once and cannot replace a non-empty snapshot.
         await rename(staging, join(history, metadata.id));
@@ -595,7 +596,20 @@ async function iterationFile(workspace: Workspace, id: string, file: 'assembly.j
 
     await ensureDirectory(dir);
 
-    return readJson(join(dir, file));
+    const packed = join(dir, file + '.gz');
+
+    const info = await lstat(packed).catch((error: NodeJS.ErrnoException) => {
+
+        if (error.code === 'ENOENT') return undefined;
+        throw error;
+    });
+
+    // Older iterations are not compressed.
+    if (!info) return readJson(join(dir, file));
+
+    if (!info.isFile()) throw new Error('Expected a regular iteration file');
+
+    return JSON.parse((await decompress(await readFile(packed))).toString());
 }
 
 async function replay(workspace: Workspace, id: string) {

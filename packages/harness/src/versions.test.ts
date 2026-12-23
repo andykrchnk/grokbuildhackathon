@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { $$cad } from '@repo/cad';
 import { ExperimentInputZod, type DesignSource } from '@repo/types';
 
-import { $$experiment, $$harness } from './index.ts';
+import { $$experiment, $$harness, BusyError } from './index.ts';
 
 const input = ExperimentInputZod.parse({
     task: { requirements: 'A wheel on an axle' },
@@ -164,4 +164,30 @@ test('a simulation nobody waits for any more ends and makes room for the next on
     for (const result of await Promise.allSettled(stopped)) assert.equal(result.status, 'rejected');
 
     assert.equal((await run(120)).frames.length, 121);
+});
+
+test('a full queue of simulations still has places for the team', async (t) => {
+
+    const { target, build } = await project(t);
+
+    await build('');
+
+    const { revision } = await $$experiment.preview(target);
+
+    assert.ok(revision);
+
+    const controller = new AbortController();
+
+    const context = { ...target, runtime: null };
+
+    // Two work at most and forty wait, so this is more than the others may have.
+    const others = Array.from({ length: 43 }, () => $$harness.simulate(context, { timeStep: 1 / 120, steps: 2400 }, { revision }, controller.signal));
+
+    await assert.rejects(Promise.race(others), BusyError);
+
+    const { frames } = await $$harness.simulate({ ...context, isTeam: true }, { timeStep: 1 / 120, steps: 12 }, { revision });
+
+    assert.equal(frames.length, 13);
+    controller.abort(new Error('enough'));
+    await Promise.allSettled(others);
 });

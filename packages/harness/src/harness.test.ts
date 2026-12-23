@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile, readdir, rm, writeFile, mkdir, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { gunzipSync } from 'node:zlib';
 
 import { $$cad, $$cadExport, $$geometry } from '@repo/cad';
 import { $$world, $$body, $$joint } from '@repo/physics';
@@ -260,6 +261,25 @@ test('only one concurrent publisher can commit an iteration ID', async (t) => {
     await assert.rejects($$experiment.saveIteration(workspace, snapshot));
     assert.equal(await readFile(join(root, 'lift/iterations/v1/source/design.ts'), 'utf8'), original);
     assert.deepEqual(JSON.parse(await readFile(join(root, 'lift/iterations/v1/source/assembly.json'), 'utf8')), snapshot.source.assembly);
+
+    // The large files are stored compressed. Those of older iterations are not, and open as well.
+    const folder = join(root, 'lift/iterations/v1');
+
+    assert.deepEqual((await readdir(folder)).sort(), ['artifacts', 'assembly.json.gz', 'evaluation.json', 'iteration.json', 'simulation.json.gz', 'source']);
+
+    const read = (target: typeof workspace) => Promise.all([$$experiment.preview(target, 'v1'), $$experiment.replay(target, 'v1')]);
+
+    const stored = await read(workspace);
+
+    assert.deepEqual(stored[1], snapshot.simulation);
+
+    const older = { ...workspace, root: join(root, '.older') };
+
+    await mkdir(join(older.root, 'lift/iterations/v1'), { recursive: true });
+
+    for (const name of ['assembly.json', 'simulation.json']) await writeFile(join(older.root, 'lift/iterations/v1', name), gunzipSync(await readFile(join(folder, name + '.gz'))));
+
+    assert.deepEqual(await read(older), stored);
     assert.deepEqual(await $$experiment.getIterations(workspace), [snapshot.iteration]);
 });
 
@@ -1274,6 +1294,54 @@ test('only the final edit is scored if a live simulation starts on an earlier dr
         iterations.map((item) => item.evaluation.passed),
         [true],
     );
+});
+
+test('a watched simulation shows its frames in order and keeps all of them', async (t) => {
+
+    const root = await mkdtemp(join(tmpdir(), 'live-'));
+
+    t.after(() => rm(root, { recursive: true, force: true }));
+
+    const target = { root, experimentId: 'watched', runtime: null };
+
+    await $$experiment.create(target, input);
+
+    const example = new URL('../../../examples/wheel/', import.meta.url);
+
+    const source = $$cad.validateSource({
+        design: await readFile(new URL('design.ts', example), 'utf8'),
+        assembly: JSON.parse(await readFile(new URL('assembly.json', example), 'utf8')),
+    });
+
+    const box = { vertices: [0, 0, 0, 40, 0, 0, 0, 12, 0, 0, 0, 12], triangles: [0, 2, 1, 0, 1, 3, 0, 3, 2, 1, 2, 3] };
+
+    const design = await $$cad.compileDesign({ run: async () => [box, box] }, source);
+
+    const shown: number[] = [];
+
+    // Each frame takes a moment to show, so the calculation is done long before the last one.
+    const watch = (last: number) => () => async (frame: { step: number }) => {
+
+        await new Promise((resolve) => setTimeout(resolve, 1));
+
+        if (frame.step > last) throw new Error('closed');
+        shown.push(frame.step);
+    };
+
+    const config = { timeStep: 1 / 120, steps: 118 };
+
+    const { id } = await $$harness.runIteration(target, config, { source, design, live: watch(Infinity) });
+
+    assert.deepEqual(shown, [...Array.from({ length: 30 }, (_, i) => i * 4), 118]);
+    assert.deepEqual(
+        (await $$experiment.replay(target, id)).frames.map(({ step }) => step),
+        Array.from({ length: 119 }, (_, i) => i),
+    );
+
+    // When nobody can watch any more, the rest is not computed.
+    shown.length = 0;
+    await assert.rejects($$harness.runIteration(target, config, { source, design, live: watch(8) }), /closed/);
+    assert.deepEqual(shown, [0, 4, 8]);
 });
 
 test('review bindings must cover every frozen check and cannot edit targets or invent parts', () => {

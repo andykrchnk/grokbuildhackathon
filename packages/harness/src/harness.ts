@@ -1,5 +1,3 @@
-import { setImmediate } from 'node:timers/promises';
-
 import {
     TestBindingZod,
     NotImplementedError,
@@ -24,12 +22,14 @@ import {
     type Quaternion,
     type Vector3,
 } from '@repo/types';
-import { $$cad, $$cadExport, $$cadReference, $$measure, $$render, createSlots, type DesignInspection } from '@repo/cad';
-import { $$world, type WorldConfig } from '@repo/physics';
+import { $$cad, $$cadExport, $$cadReference, $$measure, $$render, type DesignInspection } from '@repo/cad';
 import { $$evaluation, $$metrics } from '@repo/evaluation';
 
+import { createCalculation } from './calculation.ts';
 import { fourBarProblems, plan, platformTravel, validateVehicle } from './requirements.ts';
 import { $$experiment, type InitialDraft, type Workspace } from './experiment.ts';
+
+import type { SimulationProblem } from './simulation-worker.ts';
 
 // Only serializable inputs cross this boundary. Never import design files into the host.
 export interface DesignSandbox {
@@ -42,11 +42,12 @@ export interface DesignSandbox {
 }
 export interface EngineeringRuntime {
     sandbox: DesignSandbox;
-    physics: WorldConfig['runtime'];
     evaluation: typeof $$evaluation;
 }
 export interface HarnessContext extends Workspace {
     runtime: EngineeringRuntime | null;
+    /** Work of the team, which goes before that of accounts anybody can create. */
+    isTeam?: boolean;
 }
 export type ExportFormat = 'step' | 'stl';
 /** A downloadable file of the current design. */
@@ -95,9 +96,6 @@ function poses({ frames }: SimulationResult, count = 8, last = frames.length - 1
 
 export class StalePreviewError extends Error {}
 
-/** There is no place for more work of a kind right now. */
-export class BusyError extends DesignFormatError {}
-
 async function simulate(
     context: HarnessContext,
     config: SimulationConfig,
@@ -133,12 +131,16 @@ function fitFrames(config: SimulationConfig, parts: number): SimulationConfig {
     return { ...config, timeStep, steps };
 }
 
-// A simulation works on the thread that answers everybody, so only a few go on at once and the others wait.
-const turns = createSlots({
-    places: 2,
+const calculate = createCalculation<SimulationProblem, SimulationResult, SimulationFrame>({
+    worker: new URL('./simulation-worker.ts', import.meta.url),
+    // Ten simulated seconds of an ordinary design take about one.
+    timeLimit: 60_000,
+    // The longest replay of the most detailed design needs less than 150.
+    heap: 256,
     maxWaiting: 40,
-    maxWait: 120_000,
-    busy: () => new BusyError('Other simulations are still running. Try again in a moment.'),
+    busy: 'Other simulations are still running. Try again in a moment.',
+    tooSlow: 'This design takes too long to simulate. Simplify detailed parts that touch each other.',
+    outOfMemory: 'The server ran out of memory during this simulation. Try again in a moment, or simplify detailed parts.',
 });
 
 interface PhysicsOptions {
@@ -155,32 +157,39 @@ async function runPhysics(context: HarnessContext, design: CompiledDesign, envir
     if (config.steps > 12000 || config.steps * config.timeStep > 120 || (config.steps + 1) * design.parts.length > MAX_POSES || design.joints.length > 256)
         throw new DesignFormatError('This simulation is too large. Simulate a shorter time or use fewer parts.');
 
-    const runtime = context.runtime?.physics ?? (await $$world.initialize());
+    const watching = new AbortController();
 
-    const turn = await turns.wait(signal);
+    const ending = signal ? AbortSignal.any([signal, watching.signal]) : watching.signal;
+
+    let shown = Promise.resolve();
+
+    // Frames come faster than they are played. The calculation does not wait for that, so the next one can start.
+    function show(frame: SimulationFrame) {
+
+        shown = shown.then(() => {
+
+            ending.throwIfAborted();
+
+            return onFrame?.(frame);
+        });
+
+        // Without anybody to watch, the rest is not needed either.
+        shown.catch((error: unknown) => watching.abort(error));
+    }
 
     try {
 
-        const world = $$world.create({ runtime, environment, design, config });
+        const answer = await calculate({ design, environment, config, isLive: Boolean(onFrame) }, { signal: ending, isTeam: context.isTeam, onPiece: show });
 
-        // Ten simulated seconds take about one real second. Pausing between batches keeps
-        // every other request on this thread moving meanwhile.
-        const pause = async () => {
+        const result = SimulationResultZod.parse(answer);
 
-            await setImmediate();
-            signal?.throwIfAborted();
-        };
+        await shown;
 
-        try {
+        return result;
+    } catch (error) {
 
-            return SimulationResultZod.parse(await $$world.stream(world, onFrame ?? pause));
-        } finally {
-
-            $$world.dispose(world);
-        }
-    } finally {
-
-        turns.release(turn);
+        watching.abort(error);
+        throw error;
     }
 }
 
@@ -289,7 +298,7 @@ function summarizeMotion(design: CompiledDesign, { frames }: SimulationResult): 
  * a change before it finishes. Frozen tests are measured and judged when the
  * caller does not ask about another part.
  */
-async function probe(context: HarnessContext, design: CompiledDesign, input: Probe = {}): Promise<ProbeResult> {
+async function probe(context: HarnessContext, design: CompiledDesign, input: Probe = {}, signal?: AbortSignal): Promise<ProbeResult> {
 
     const { environment, tests, task, objectives } = await $$experiment.get(context);
 
@@ -309,7 +318,7 @@ async function probe(context: HarnessContext, design: CompiledDesign, input: Pro
     const config: SimulationConfig =
         official && task.simulation ? task.simulation : { timeStep: 1 / 120, steps: Math.round(seconds * 120), trackPartId: input.part ?? task.simulation?.trackPartId };
 
-    const simulation = await runPhysics(context, design, environment, config);
+    const simulation = await runPhysics(context, design, environment, config, { signal });
 
     if (measured) simulation.frames[simulation.frames.length - 1].measurements.push(...$$metrics.measure(design, simulation, measured));
 
@@ -391,7 +400,14 @@ function validateBinding(plan: TestPlan, design: { parts: readonly { id: string 
     return parsed.data;
 }
 
-type Candidate = { review?: Optimization['review']; source: DesignSource; design: CompiledDesign; simulation?: Promise<SimulationResult>; live?: Optimization['live'] };
+type Candidate = {
+    review?: Optimization['review'];
+    source: DesignSource;
+    design: CompiledDesign;
+    simulation?: Promise<SimulationResult>;
+    live?: Optimization['live'];
+    signal?: AbortSignal;
+};
 async function runIteration(context: HarnessContext, config: SimulationConfig, input?: DesignSandbox | Candidate): Promise<Iteration> {
 
     const experiment = await $$experiment.get(context);
@@ -430,7 +446,7 @@ async function runIteration(context: HarnessContext, config: SimulationConfig, i
 
     const onFrame = early ? undefined : candidate?.live?.(DesignPreviewZod.parse(design), settings);
 
-    const simulation = await (early ?? runPhysics(context, design, environment, settings, { onFrame }));
+    const simulation = await (early ?? runPhysics(context, design, environment, settings, { onFrame, signal: candidate?.signal }));
 
     if (binding) simulation.binding = binding;
 
@@ -549,7 +565,7 @@ async function optimize(context: HarnessContext, options: Optimization) {
             const saved = await $$experiment.preview(context);
 
             if (saved.revision && saved.iterationId === failed.id && task.simulation)
-                contactPairs = (await simulate(context, task.simulation, { revision: saved.revision })).contactPairs;
+                contactPairs = (await simulate(context, task.simulation, { revision: saved.revision }, options.signal)).contactPairs;
         }
 
         const evidence =
@@ -609,7 +625,10 @@ async function optimize(context: HarnessContext, options: Optimization) {
 
                       const settings = fitFrames(config, design.parts.length);
 
-                      const simulation = runPhysics(context, design, environment, settings, { onFrame: live(DesignPreviewZod.parse(design), settings) });
+                      const simulation = runPhysics(context, design, environment, settings, {
+                          onFrame: live(DesignPreviewZod.parse(design), settings),
+                          signal: options.signal,
+                      });
 
                       early = { design, simulation };
                       // Observe a rejected draft immediately. A matching final draft rethrows it below.
@@ -647,6 +666,7 @@ async function optimize(context: HarnessContext, options: Optimization) {
                         design,
                         review: options.review,
                         live: options.live,
+                        signal: options.signal,
                         simulation: early?.design === design ? early.simulation : undefined,
                     });
 

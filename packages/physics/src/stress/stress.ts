@@ -122,7 +122,12 @@ export function listFaces(mesh: MeshData): StressFace[] {
 
     const surface = readPart(mesh);
 
-    return surface.faces.map((face, i) => showFace(face, pointOn(surface, i)));
+    // A part can have thousands of faces, so none of them looks through the triangles of all others.
+    const members = surface.faces.map((): number[] => []);
+
+    surface.faceOf.forEach((face, t) => void members[face].push(t));
+
+    return surface.faces.map((face, i) => showFace(face, pointOn(surface, i, members[i])));
 }
 
 function readPart(mesh: MeshData) {
@@ -134,21 +139,23 @@ function readPart(mesh: MeshData) {
     return surface;
 }
 
-function pointOn({ points, triangles, areas, faceOf, faces }: Surface, face: number): Point {
+function pointOn({ points, triangles, areas, faceOf, faces }: Surface, face: number, members: Iterable<number> = areas.keys()): Point {
 
     const { center, kind } = faces[face];
 
     let best = -1,
         nearest = Infinity;
 
-    const largest = areas.reduce((most, area, t) => (faceOf[t] === face ? Math.max(most, area) : most), 0);
+    const own = [...members].filter((t) => faceOf[t] === face);
+
+    const largest = own.reduce((most, t) => Math.max(most, areas[t]), 0);
 
     const middle = (t: number) =>
         [0, 1, 2].map((k) => (points[triangles[t * 3] * 3 + k] + points[triangles[t * 3 + 1] * 3 + k] + points[triangles[t * 3 + 2] * 3 + k]) / 3) as Point;
 
-    for (let t = 0; t < areas.length; t++) {
+    for (const t of own) {
 
-        if (faceOf[t] !== face || areas[t] < largest * 0.05) continue;
+        if (areas[t] < largest * 0.05) continue;
 
         const d = kind === 'flat' ? Math.hypot(...middle(t).map((v, k) => v - center[k])) : -areas[t];
 

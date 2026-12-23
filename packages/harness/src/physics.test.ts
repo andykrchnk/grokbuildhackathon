@@ -1,10 +1,15 @@
 import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 
 import { $$cad } from '@repo/cad';
 import { $$metrics } from '@repo/evaluation';
 import { $$world } from '@repo/physics';
-import type { CompiledDesign, Environment, Joint, MeshData, Part, Vector3 } from '@repo/types';
+import { NotImplementedError, type CompiledDesign, type Environment, type Joint, type MeshData, type Part, type Vector3 } from '@repo/types';
+
+import { $$experiment, $$harness } from './index.ts';
 
 const origin = { x: 0, y: 0, z: 0 };
 
@@ -162,16 +167,16 @@ test('a hollow part weighs what its real shape weighs', async () => {
     assert.ok(expected < Math.PI && Math.abs(turned - expected) < expected * 0.02, `turned ${turned}, expected ${expected}`);
 });
 
-test('two hollow parts around each other pass through and are named', async () => {
+/** A square ring standing in another one, like two links of a chain. */
+const link = (x: number, upright: boolean) =>
+    blocks(
+        ...[-1, 1].flatMap((side) => [
+            { size: [0.05, 0.005, 0.005] as [number, number, number], centre: { x, y: upright ? side * 0.0225 : 0, z: upright ? 0 : side * 0.0225 } },
+            { size: (upright ? [0.005, 0.05, 0.005] : [0.005, 0.005, 0.05]) as [number, number, number], centre: { x: x + side * 0.0225, y: 0, z: 0 } },
+        ]),
+    );
 
-    // A square ring standing in another one, like two links of a chain.
-    const link = (x: number, upright: boolean) =>
-        blocks(
-            ...[-1, 1].flatMap((side) => [
-                { size: [0.05, 0.005, 0.005] as [number, number, number], centre: { x, y: upright ? side * 0.0225 : 0, z: upright ? 0 : side * 0.0225 } },
-                { size: (upright ? [0.005, 0.05, 0.005] : [0.005, 0.005, 0.05]) as [number, number, number], centre: { x: x + side * 0.0225, y: 0, z: 0 } },
-            ]),
-        );
+test('two hollow parts around each other pass through and are named', async () => {
 
     const { passThrough, contactPairs, movedMm } = await simulate({
         parts: [part('first', link(0, true)), part('second', link(0.03, false))],
@@ -294,4 +299,58 @@ test('a moving joint with a rotated frame is reported before the simulation refu
     const { warnings } = $$cad.inspectDesign({ assembly: { name: 'Test', groups: [] }, parts: [part('a', block), part('b', block)], joints });
 
     assert.match(warnings.join(' '), /slide.*unrotated frames/);
+});
+
+test('a simulation in a process of its own gives the same numbers as one in this process', async (t) => {
+
+    const root = await mkdtemp(join(tmpdir(), 'process-'));
+
+    t.after(() => rm(root, { recursive: true, force: true }));
+
+    const cube = blocks({ size: [0.04, 0.04, 0.04] });
+
+    const hinge = { type: 'revolute', partA: 'stand', axis: { x: 0, y: 0, z: 1 }, frameB: at(0, 0) } as const;
+
+    // Everything a result can hold: contacts, hollow parts, a part in the ground, motors and rigid groups.
+    const parts = [
+        part('tray', tray),
+        part('load', blocks({ size: [0.03, 0.03, 0.03] }), { x: 0.003, y: 0.024, z: 0 }),
+        part('first', link(0, true), { x: 1, y: 0.2, z: 0 }),
+        part('second', link(0.03, false), { x: 1, y: 0.2, z: 0 }),
+        part('sunk', cube, { x: 2, y: -0.01, z: 0 }),
+        part('stand', cube, { x: 3, y: 0.3, z: 0.1 }, 'fixed'),
+        part('crank', cube, { x: 3, y: 0.3, z: 0 }),
+        part('tip', cube, { x: 3.1, y: 0.3, z: 0 }),
+    ];
+
+    const joints: Joint[] = [
+        { ...hinge, id: 'drive', partB: 'crank', frameA: at(0, 0, -0.1), motor: { targetVelocity: 7, maxTorque: 2 } },
+        { id: 'glue', type: 'fixed', partA: 'crank', partB: 'tip', frameA: at(0.1, 0), frameB: at(0, 0) },
+    ];
+
+    const design: CompiledDesign = { assembly: { name: 'Test', groups: [] }, parts, joints };
+
+    const config = { timeStep: 1 / 120, steps: 180, trackPartId: 'load' };
+
+    const target = { root, experimentId: 'one', runtime: null };
+
+    await $$experiment.create(target, { task: { requirements: 'Move', simulation: config }, environment: ground, objectives: [] });
+
+    const { simulation } = await $$harness.probe(target, design);
+
+    const world = $$world.create({ runtime: await $$world.initialize(), design, environment: ground, config });
+
+    t.after(() => $$world.dispose(world));
+
+    const expected = $$world.simulate(world);
+
+    assert.deepEqual(simulation, expected);
+    assert.deepEqual([expected.passThrough, expected.buried, expected.frames.length], [[['first', 'second']], ['sunk'], 181]);
+    assert.ok(expected.contactPairs?.length && expected.trackedMiddle && expected.frames.at(-1)?.environmentContacts?.length);
+
+    // What the engine cannot do and what is wrong with the design stay two different errors.
+    const turned = { position: origin, rotation: { x: 0, y: Math.SQRT1_2, z: 0, w: Math.SQRT1_2 } };
+
+    await assert.rejects($$harness.probe(target, { ...design, joints: [{ ...joints[0], frameB: turned }] }), NotImplementedError);
+    await assert.rejects($$harness.probe(target, { ...design, joints: [...joints, { ...hinge, id: 'slip', partA: 'crank', partB: 'tip', frameA: at(0, 0) }] }), /slip cannot move/);
 });

@@ -1,5 +1,6 @@
 export * from './experiment.ts';
 export * from './environment.ts';
+export { BusyError } from './calculation.ts';
 export * from './harness.ts';
 export * from './summary.ts';
 export * from './benchmark.ts';

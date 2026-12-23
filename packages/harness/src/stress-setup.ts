@@ -387,16 +387,39 @@ function endsOf(faces: StressFace[], broad: StressFace, loaded: Set<StressFace>)
 
     const sides = faces.filter((face) => face.normal && Math.abs(dot(face.normal, normal)) < 0.05);
 
-    const pairs = sides
-        .flatMap((a, i) => sides.slice(i + 1).flatMap((b) => (dot(a.normal!, b.normal!) < -0.98 ? [{ a, b, apart: Math.abs(dot(minus(a.at, b.at), a.normal!)) }] : [])))
-        .sort((one, two) => two.apart - one.apart);
-
-    if (!pairs.length || broad.areaMm2 < 8 * thick * pairs[0].apart) return undefined;
-
     // An end that something hangs on cannot be held as well.
-    const free = pairs.find(({ a, b }) => !loaded.has(a) && !loaded.has(b) && Math.min(a.areaMm2, b.areaMm2) > 0.004 * broad.areaMm2);
+    const isFree = (face: StressFace) => !loaded.has(face) && face.areaMm2 > 0.004 * broad.areaMm2;
 
-    return free && [free.a, free.b];
+    let longest = 0,
+        reach = -1;
+
+    let ends: [StressFace, StressFace] | undefined;
+
+    // A heat sink has millions of such pairs, far too many to keep.
+    sides.forEach((a, i) => {
+
+        const { x, y, z } = a.normal!;
+
+        const from = dot(a.at, a.normal!),
+            isEnd = isFree(a);
+
+        for (let j = i + 1; j < sides.length; j++) {
+
+            const { normal: other, at } = sides[j];
+
+            if (x * other!.x + y * other!.y + z * other!.z >= -0.98) continue;
+
+            const apart = Math.abs(from - (x * at.x + y * at.y + z * at.z));
+
+            longest = Math.max(longest, apart);
+
+            if (apart <= reach || !isEnd || !isFree(sides[j])) continue;
+            reach = apart;
+            ends = [a, sides[j]];
+        }
+    });
+
+    return broad.areaMm2 < 8 * thick * longest ? undefined : ends;
 }
 
 /** The level direction along which the part is thinnest. */

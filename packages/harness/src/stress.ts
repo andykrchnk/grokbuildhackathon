@@ -1,9 +1,6 @@
-import { execFile, type ExecFileException } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { lstat, readFile, rename, rm, writeFile } from 'node:fs/promises';
-import { totalmem } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 import type { StressAnswer, StressProblem } from '@repo/physics';
 import {
@@ -20,21 +17,13 @@ import {
     StressTestZod,
 } from '@repo/types';
 
+import { createCalculation } from './calculation.ts';
 import { $$experiment, type Workspace } from './experiment.ts';
 import { readFaces, suggestStress } from './stress-setup.ts';
 
 const FILE = 'stress.json';
 
 const MAX_TESTS = 24;
-
-/** One test takes up to 750 MB for a few seconds, so a small server runs them one after another. */
-const RUNNING = Math.min(process.constrainedMemory() || Infinity, totalmem()) > 6e9 ? 2 : 1;
-
-/** Tests that may wait for their turn. */
-const WAITING = 6;
-
-/** The slowest real parts take up to a minute on a busy laptop. */
-const TIME_LIMIT = 120_000;
 
 /** Pictures of the last tests, so that opening one again takes no calculation. */
 const KEPT = 16;
@@ -45,13 +34,23 @@ interface Options {
     /** The design to test; the saved one when absent. */
     model?: Model;
     signal?: AbortSignal;
+    /** A test of the team goes before those of accounts anybody can create. */
+    isTeam?: boolean;
 }
 
+const calculate = createCalculation<StressProblem, StressAnswer>({
+    worker: new URL('./stress-worker.ts', import.meta.url),
+    // The slowest real parts take up to a minute on a busy laptop.
+    timeLimit: 120_000,
+    // The most detailed part a design may have needs more than 256.
+    heap: 384,
+    maxWaiting: 6,
+    busy: 'Other stress tests are still running. Try again in a moment.',
+    tooSlow: 'This part takes too long to test. Very large thin sheets and parts full of narrow gaps need the most time.',
+    outOfMemory: 'The server ran out of memory during this test. Try again in a moment, or test a part with fewer small details.',
+});
+
 const answers = new Map<string, Promise<StressAnswer>>();
-
-let running = 0;
-
-const queue: (() => void)[] = [];
 
 const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, 32);
 
@@ -100,110 +99,8 @@ function report(record: StressRecord, model: Model): StressReport {
     return { ...record, stale: !part || fingerprintOf(part, record) !== record.fingerprint };
 }
 
-async function wait(signal?: AbortSignal) {
-
-    signal?.throwIfAborted();
-
-    if (running < RUNNING) return void running++;
-
-    if (queue.length >= WAITING) throw new DesignFormatError('Other stress tests are still running. Try again in a moment.');
-
-    await new Promise<void>((resolve, reject) => {
-
-        const start = () => {
-
-            signal?.removeEventListener('abort', leave);
-            resolve();
-        };
-
-        const leave = () => {
-
-            queue.splice(queue.indexOf(start), 1);
-            reject(signal!.reason);
-        };
-
-        queue.push(start);
-        signal?.addEventListener('abort', leave, { once: true });
-    });
-}
-
-/** Hands the free place straight to the next one waiting, so nobody can jump the queue. */
-function release() {
-
-    const next = queue.shift();
-
-    if (next) next();
-    else running--;
-}
-
-/** An answer takes a few megabytes. */
-const MOST_OUTPUT = 64 * 1024 * 1024;
-
-const WORKER = fileURLToPath(new URL('./stress-worker.ts', import.meta.url));
-
-// When the container runs out of memory, Linux should stop the calculation and not the server.
-const EXPENDABLE = ['-c', '{ echo 1000 > /proc/self/oom_score_adj; } 2>/dev/null; exec "$@"', 'sh'];
-
-/**
- * Runs the calculation in a process of its own. It cannot hold up the server,
- * and all of its memory is free again as soon as it ends.
- */
-async function calculate(problem: StressProblem, signal?: AbortSignal): Promise<StressAnswer> {
-
-    await wait(signal);
-
-    try {
-
-        const limit = AbortSignal.timeout(TIME_LIMIT);
-
-        const node = process.execPath.endsWith('node') ? process.execPath : 'node';
-
-        const command = [node, '--disable-warning=ExperimentalWarning', '--max-old-space-size=512', WORKER];
-
-        const [file, ...args] = process.platform === 'linux' ? ['sh', ...EXPENDABLE, ...command] : command;
-
-        const { error, output, log } = await new Promise<{ error: ExecFileException | null; output: string; log: string }>((resolve) => {
-
-            const child = execFile(
-                file,
-                args,
-                {
-                    // It needs none of the server's settings, let alone its keys.
-                    env: { PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin' },
-                    signal: signal ? AbortSignal.any([signal, limit]) : limit,
-                    killSignal: 'SIGKILL',
-                    maxBuffer: MOST_OUTPUT,
-                },
-                (error, output, log) => resolve({ error, output, log }),
-            );
-
-            // A process that ends early closes its input. How it ended says what happened.
-            child.stdin?.on('error', () => undefined);
-            child.stdin?.end(JSON.stringify(problem));
-        });
-
-        signal?.throwIfAborted();
-
-        if (limit.aborted) throw new DesignFormatError('This part takes too long to test. Very large thin sheets and parts full of narrow gaps need the most time.');
-
-        if (error?.signal) throw new DesignFormatError('The server ran out of memory during this test. Try again in a moment, or test a part with fewer small details.');
-
-        // Passed on as it is, a missing program would look like a missing design.
-        if (error) throw new Error('The stress test could not run: ' + (log.trim() || error.message).slice(-500));
-
-        const { answer, refusal } = JSON.parse(output) as { answer?: StressAnswer; refusal?: string };
-
-        if (!answer) throw new DesignFormatError(refusal ?? 'This part could not be tested.');
-
-        return answer;
-    } finally {
-
-        release();
-    }
-}
-
 /** The answer to a test, from memory when nothing that matters has changed. */
-async function solve(part: ModelPart, test: StressTest, signal?: AbortSignal): Promise<StressAnswer> {
+async function solve(part: ModelPart, test: StressTest, options: Pick<Options, 'signal' | 'isTeam'>): Promise<StressAnswer> {
 
     const strength = strengthOf(part, test);
 
@@ -221,13 +118,13 @@ async function solve(part: ModelPart, test: StressTest, signal?: AbortSignal): P
         // Whoever started it may have walked away. That does not stop anybody else who wants the answer.
         return known.catch((error: unknown) => {
 
-            if (error instanceof DesignFormatError || signal?.aborted) throw error;
+            if (error instanceof DesignFormatError || options.signal?.aborted) throw error;
 
-            return solve(part, test, signal);
+            return solve(part, test, options);
         });
     }
 
-    const answer = calculate({ mesh: part.mesh, density: part.material.density, strength, test: { holds, loads, gravity } }, signal);
+    const answer = calculate({ mesh: part.mesh, density: part.material.density, strength, test: { holds, loads, gravity } }, options);
 
     answers.set(key, answer);
     answer.catch(() => answers.get(key) === answer && answers.delete(key));
@@ -353,7 +250,7 @@ async function list(workspace: Workspace, { model }: Options = {}): Promise<Stre
 }
 
 /** Calculates a test and saves it, in place of the one with the same ID. */
-async function run(workspace: Workspace, input: StressTest, { model, signal, author = 'user' }: Options & { author?: StressRecord['author'] } = {}): Promise<StressRun> {
+async function run(workspace: Workspace, input: StressTest, { model, signal, isTeam, author = 'user' }: Options & { author?: StressRecord['author'] } = {}): Promise<StressRun> {
 
     const test = StressTestZod.parse(input);
 
@@ -364,7 +261,7 @@ async function run(workspace: Workspace, input: StressTest, { model, signal, aut
     // Without room for it, nobody should have to wait for the answer first.
     makeRoom((await read(workspace)).tests, test.id, author, current);
 
-    const { figures, field } = await solve(part, test, signal);
+    const { figures, field } = await solve(part, test, { signal, isTeam });
 
     signal?.throwIfAborted();
 
@@ -384,7 +281,7 @@ async function run(workspace: Workspace, input: StressTest, { model, signal, aut
 }
 
 /** The picture of a saved test. It is calculated again when it is no longer in memory, on the part as it is now. */
-async function open(workspace: Workspace, id: string, { model, signal }: Options = {}): Promise<StressRun> {
+async function open(workspace: Workspace, id: string, { model, signal, isTeam }: Options = {}): Promise<StressRun> {
 
     const record = (await read(workspace)).tests.find((test) => test.id === id);
 
@@ -397,7 +294,7 @@ async function open(workspace: Workspace, id: string, { model, signal }: Options
     // The part that was tested is gone, so its colours cannot be drawn on the new one.
     if (saved.stale) throw new DesignFormatError('The part has changed since this test. Run it again.');
 
-    const { field } = await solve(findPart(current, record.partId), record, signal);
+    const { field } = await solve(findPart(current, record.partId), record, { signal, isTeam });
 
     return { report: saved, field };
 }
