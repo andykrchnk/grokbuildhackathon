@@ -9,7 +9,7 @@ flowchart TD
     G -->|design.ts and assembly.json| H[Engineering harness]
     CLI[Engineering CLI] --> H
     API -->|frozen test plan| H
-    H -->|validated source| C[Replicad in Docker]
+    H -->|validated source| C[Replicad in isolation]
     C -->|compiled design| P[Rapier world]
     P -->|frames| E[Deterministic evaluation]
     E -->|metrics and failures| H
@@ -22,14 +22,14 @@ These arrows show data flow. The [import checker](scripts/check-boundaries.mjs) 
 
 ## From brief to bodies
 
-| Boundary              | Contract and implementation                                                                                                                                                                                                                                                                 |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Browser → server      | [Routes](apps/server/src/router.ts) expose tRPC procedures and SSE subscriptions. [Events](packages/types/src/events.ts) carry experiment and session identifiers. The browser requests previews and replays separately.                                                                    |
-| Server → provider     | [Sessions](apps/server/src/sessions.ts) coordinate planning, editing, cancellation and observation. [AgentProvider](packages/agent/src/index.ts) streams typed events and supports cancellation.                                                                                            |
-| Source → CAD          | [Source validation](packages/cad/src/source.ts) checks TypeScript and assembly references. [The runner](packages/cad/src/runtime.ts) executes generated geometry in Docker and validates its output. [Inspection](packages/cad/src/inspection.ts) catches assembly problems before scoring. |
-| CAD → physics         | [Design schemas](packages/types/src/design.ts) separate part definitions from changing [simulation state](packages/types/src/simulation.ts). CAD millimetres become metres once. Transforms use right-handed coordinates, +Y up, and quaternions.                                           |
-| Physics → evaluation  | [Rapier](packages/physics/src/index.ts) owns one world per run. [Metrics](packages/evaluation/src/index.ts) check frame completeness and compute displacement, drift and tilt. [Motion analysis](packages/evaluation/src/motion.ts) handles rotary and dimensional checks.                  |
-| Evaluation → revision | [The harness](packages/harness/src/harness.ts) records the trial, compares it with the best previous result and feeds failures back. [The experiment store](packages/harness/src/experiment.ts) separates scratch edits from published source and iteration history.                        |
+| Boundary              | Contract and implementation                                                                                                                                                                                                                                                                                                                            |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Browser → server      | [Routes](apps/server/src/router.ts) expose tRPC procedures and SSE subscriptions. [Access](apps/server/src/access.ts) checks first whether the person may reach the design. [Events](packages/types/src/events.ts) carry experiment and session identifiers. The browser requests previews and replays separately.                                     |
+| Server → provider     | [Sessions](apps/server/src/sessions.ts) coordinate planning, editing, cancellation and observation. [AgentProvider](packages/agent/src/index.ts) streams typed events and supports cancellation.                                                                                                                                                       |
+| Source → CAD          | [Source validation](packages/cad/src/source.ts) checks TypeScript and assembly references. [The runner](packages/cad/src/runtime.ts) executes generated geometry in Docker, or in a guarded child process on a server without Docker, and validates its output. [Inspection](packages/cad/src/inspection.ts) catches assembly problems before scoring. |
+| CAD → physics         | [Design schemas](packages/types/src/design.ts) separate part definitions from changing [simulation state](packages/types/src/simulation.ts). CAD millimetres become metres once. Transforms use right-handed coordinates, +Y up, and quaternions.                                                                                                      |
+| Physics → evaluation  | [Rapier](packages/physics/src/index.ts) owns one world per run. [Metrics](packages/evaluation/src/index.ts) check frame completeness and compute displacement, drift and tilt. [Motion analysis](packages/evaluation/src/motion.ts) handles rotary and dimensional checks.                                                                             |
+| Evaluation → revision | [The harness](packages/harness/src/harness.ts) records the trial, compares it with the best previous result and feeds failures back. [The experiment store](packages/harness/src/experiment.ts) separates scratch edits from published source and iteration history.                                                                                   |
 
 ## Why the test survives a redesign
 
@@ -45,7 +45,11 @@ The render mesh can show holes that a moving convex collider fills. [Cylinder de
 
 The [stress test](docs/engineering.md#stress-test) is separate from this. It estimates the strength of one part at a time with a [finite element solver](packages/physics/src/stress/stress.ts) in its own process, and it never decides whether a run passes.
 
-The CAD container runs as an unprivileged user with a read-only root, no network, limited memory and a timeout. The Grok CLI runs separately on the host. Keep this unauthenticated prototype on loopback. Docker isolation of CAD does not isolate the whole server.
+The CAD container runs as an unprivileged user with a read-only root, no network, limited memory and a timeout. A hosted server runs in a container without Docker of its own. There each build is a child process with [a system user of its own and a kernel filter](docs/engineering.md#isolation-without-docker). The Grok CLI runs separately on the host. A server that runs as root gives the CLI of each person a system user of its own too. None of this isolates the whole server.
+
+## Accounts
+
+`pnpm demo` has no sign-in and answers only to the computer it runs on. On a hosted server the team signs in with passwords and shares its projects. Other people sign in with Google or GitHub, get private projects and bring their own AI provider. They have limits, because everybody shares one server and one volume. A server without settings for sign-in lets everybody in, so keep that one on loopback. See [sign-in](docs/engineering.md#sign-in).
 
 ## Storage
 

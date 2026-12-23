@@ -39,16 +39,18 @@ Every run counts against the plan or key you signed the tool in with, and its te
 ## Where your key is kept
 
 - **On your computer** in `connections.json` inside the git-ignored `.local/` folder, readable by your user only.
-- **On a hosted server** encrypted with `SESSION_SECRET` and tied to your account, so a copied record is useless for anybody else.
+- **On a hosted server** encrypted with `SESSION_SECRET` and tied to your account, so a copied record is useless for anybody else. It is deleted when you disconnect the provider or delete your account.
 - The browser sends the key once and does not store it. The app shows only its last four characters. Keys never appear in logs, chats or exports.
 
 Requests go directly from the server to the provider you picked. They contain your prompts, the design source, pictures of the model and earlier messages of the chat. The provider charges you for them.
 
 ## Host it yourself
 
-`AGENT_PROVIDER` with its key in the server environment sets what everybody uses who has not connected anything. Users can connect their own provider on top and never see the key of the server. Leave `AGENT_PROVIDER` out and everybody has to bring their own. [.env.example](../.env.example) lists all settings.
+`AGENT_PROVIDER` with its key in the server environment is for the admins of the server: the accounts in `ALLOWED_USERS` and the GitHub accounts in `ADMIN_GITHUB_IDS`. It is what they use until they connect a provider of their own, and they never see its key. Everybody else who [signs in with Google or GitHub](SIGN_IN.md) brings their own provider. Nothing they do runs on yours, and the app does not mention it to them. Leave `AGENT_PROVIDER` out and the admins bring their own too. [.env.example](../.env.example) lists all settings.
 
 The Docker image includes the Grok Build CLI, so that people can sign in with their own Grok account. Each of them gets a private folder and a separate system user, which needs a container that runs as root. Without that, the choice is shown as unavailable and the log says why. Build with `INSTALL_GROK=0` to leave the CLI out. `GROK_VERSION` names the public version it installs.
+
+Such a folder can take hundreds of megabytes, so there are limits for people who are not admins. They can sign in to Grok Build while fewer than 40 folders of Google and GitHub accounts are in use and fewer than five sign-ins to it are open. They can check a connection five times a minute. A folder of a Google or GitHub account that nobody used for 14 days is emptied, and its owner signs in to Grok Build again. The numbers are in [limits.ts](../apps/server/src/limits.ts).
 
 ### Your own tools on your own server
 
@@ -56,10 +58,10 @@ If you host TendonAI for yourself, your account can use Claude Code, Codex or An
 
 1. Install the tool on the server and sign it in there with its own command, in a terminal, as a normal user and not as root. A server has no browser, so sign Codex in with `codex login --device-auth`.
 2. Set `OWNER_TOOLS` to the tools, for example `claude-code,codex`.
-3. Set `OWNER_TOOLS_USER` to your username, unless you are the only user in `ALLOWED_USERS`.
+3. Set `OWNER_TOOLS_USER` to your username, unless you are the only user in `ALLOWED_USERS`. An account of Google or GitHub cannot have these tools, not even as an admin.
 4. Set `OWNER_TOOLS_HOME` to the home folder of the user from step 1.
 
-In production the server has to run as root, as it does in the Docker image, because it starts the tools as the user from step 1, away from its own settings. In that image, take another user than `node`, who runs the CAD compiler, and keep the home folder on a volume. Switching users this way was only tested with simulated programs so far.
+In production the server has to run as root, as it does in the Docker image, because it starts the tools as the user from step 1, away from its own settings. In that image, take a user with another number than 1000 to 1003, because those run the CAD compiler, and keep the home folder on a volume. Switching users this way was only tested with simulated programs so far.
 
 Nobody else gets to use your sign-in. Other accounts do not see these tools, and the server refuses them, also in projects they share with you. When a setting is missing or unclear the tools stay off, and the log says why.
 

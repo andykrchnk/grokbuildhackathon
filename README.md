@@ -79,6 +79,16 @@ Your key stays on your computer, in a file that only your user can read, and goe
 
 Designs run as code on your computer in this mode, without the Docker sandbox. Use it for your own designs only.
 
+## Host it for others
+
+People sign in with Google or GitHub, get private projects and bring their own AI: Grok Build with their own account first of all, or their own API key. The server needs no key of its own.
+
+1. Deploy the [Dockerfile](Dockerfile) with a MongoDB and a volume at `/data`. The container has to run as root, because it gives the CAD compiler and the Grok Build of each person a system user of their own.
+2. [Register TendonAI at Google, GitHub or both](docs/SIGN_IN.md). That page has every step.
+3. Set `PUBLIC_URL`, `SESSION_SECRET`, `MONGODB_URI`, `MONGODB_DB_NAME` and the two values of each service. [.env.example](.env.example) explains all settings.
+
+GitHub accounts in `ADMIN_GITHUB_IDS` and usernames in `ALLOWED_USERS` share the projects of the team. Everybody else has [limits](docs/engineering.md#limits-for-members), so that nobody can fill the server.
+
 ## What happens after a prompt?
 
 1. **Define the test.** The harness extracts vehicle targets or asks a read-only planner to select supported measurements. It stores the validated criteria outside the editable design. [Planning](packages/harness/src/requirements.ts) · [Terrain](apps/server/src/terrain.ts)
@@ -101,7 +111,7 @@ This runs two physics tests with scripted motor settings, prints the scores and 
 
 ### View the replay
 
-In the same terminal, start local MongoDB and the API. Use a separate database for development. Every page needs a sign-in, see [user accounts](docs/engineering.md#sign-in).
+In the same terminal, start local MongoDB and the API. Use a separate database for development. Without settings for [sign-in](docs/engineering.md#sign-in) the server lets everybody in, so it listens only on this computer.
 
 ```sh
 docker compose up -d --wait mongo
@@ -153,6 +163,7 @@ The current prototype tests rigid-body motion, contact and selected dimensions. 
 | [Experiments](docs/EXPERIMENTS.md)           | Measured results, failures, and repeatable checks  |
 | [Grok Build](docs/GROK.md)                   | Agent roles, tools, permissions and login          |
 | [AI providers](docs/PROVIDERS.md)            | Own keys, local models and hosting it yourself     |
+| [Sign-in](docs/SIGN_IN.md)                   | Turning on Google and GitHub on your own server    |
 | [Architecture](ARCHITECTURE.md)              | Execution boundaries and data flow                 |
 | [Engineering contracts](docs/engineering.md) | File formats, units and API details                |
 | [Contributor instructions](AGENTS.md)        | Package ownership and extension rules              |

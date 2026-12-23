@@ -8,7 +8,7 @@ TendonAI is built around the **Grok Build CLI**. It launches the tool as a local
 
 TendonAI looks for the CLI in `GROK_BIN`, in its own folder `~/.local/share/grokbuildhackathon`, in your `PATH` and in the usual install folders. It uses the sign-in that the CLI keeps itself and never reads it. Every run gets a clean environment without the MCP servers, rules, skills and hooks of other tools on your computer.
 
-To run the full server with Grok Build for everybody who signs in, follow the [quickstart](../README.md#quickstart) and set the provider:
+To run the full server with one Grok Build sign-in for its admins, follow the [quickstart](../README.md#quickstart) and set the provider. Other people who sign in with Google or GitHub never use this sign-in: they [connect their own](PROVIDERS.md#host-it-yourself).
 
 ```sh
 export GROK_LOGIN_HOME="$HOME/.local/share/grokbuildhackathon"
