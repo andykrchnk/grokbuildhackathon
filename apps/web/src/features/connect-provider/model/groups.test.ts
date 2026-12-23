@@ -40,3 +40,13 @@ test('on a server the tools are not on the computer of the user', () => {
     assert.equal(groupProviders({ place: 'computer', options }).tools.title, 'Tools on your computer');
     assert.equal(groupProviders({ place: 'server', options }).tools.title, 'Tools on this server');
 });
+
+test('a server that offers only Grok Build says where the other tools work', () => {
+
+    const hosted = options.filter(({ id }) => id !== 'claude-code' && id !== 'codex');
+
+    assert.equal(groupProviders({ place: 'server', options: hosted }).hasToolsElsewhere, true);
+    // The operator of a server can have them there.
+    assert.equal(groupProviders({ place: 'server', options }).hasToolsElsewhere, false);
+    assert.equal(groupProviders({ place: 'computer', options: hosted }).hasToolsElsewhere, false);
+});

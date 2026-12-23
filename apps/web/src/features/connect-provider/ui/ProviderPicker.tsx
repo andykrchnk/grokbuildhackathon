@@ -3,6 +3,7 @@ import { ChevronRight } from 'lucide-react';
 
 import type { ConnectionStatus, ProviderId, ProviderOption } from '@repo/types';
 import { FluidHoverHighlight } from '@/shared/components/fluid-hover-highlight';
+import { env } from '@/shared/config/env';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/shared/hooks/use-fluid-hover';
 import { fontWeights } from '@/shared/lib/font-weight';
 import { typeClass } from '@/shared/lib/size-context';
@@ -17,6 +18,8 @@ import { leadTool, toolBadge, toolState } from '../model/problems';
 
 import { ProviderProblem } from './ProviderProblem';
 import { ToolPanel } from './ToolPanel';
+
+const TRY_IT = 'https://github.com/andykrchnk/grokbuildhackathon#try-it';
 
 function badgeFor(status: ConnectionStatus, option: ProviderOption): { label: string; color: BadgeColor } | undefined {
 
@@ -168,20 +171,36 @@ export function ProviderPicker({ status, from, onOpen, onConnected }: ProviderPi
     // Once it is in use and well, what stands above the list says the same.
     const settled = lead && status.source === 'own' && status.provider === lead.id && toolState(status, lead).state === 'ready';
 
-    const { tools, keys, servers } = groupProviders(status);
+    const { tools, keys, servers, hasToolsElsewhere } = groupProviders(status);
 
     const demo = status.options.find((option) => option.id === 'demo');
 
     return (
         <div ref={root} className="@container flex min-w-0 flex-col gap-6">
             <div className="grid min-w-0 gap-x-10 gap-y-6 @2xl:grid-cols-2">
-                <Group title={tools.title} options={tools.options.filter((option) => option !== lead)} status={status} onOpen={onOpen}>
-                    {lead && !settled && (
-                        <div className="my-1 rounded-xl p-4 shadow-[0_0_0_1px_var(--border)]">
-                            <ToolPanel status={status} option={lead} onConnected={onConnected} />
-                        </div>
+                <div className="flex min-w-0 flex-col gap-3">
+                    <Group title={tools.title} options={tools.options.filter((option) => option !== lead)} status={status} onOpen={onOpen}>
+                        {lead && !settled && (
+                            <div className="my-1 rounded-xl p-4 shadow-[0_0_0_1px_var(--border)]">
+                                <ToolPanel status={status} option={lead} onConnected={onConnected} />
+                            </div>
+                        )}
+                    </Group>
+                    {hasToolsElsewhere && (
+                        <p className={cn('text-pretty text-muted-foreground', typeClass('caption'))}>
+                            Claude Code, Codex and Antigravity work when you{' '}
+                            <a
+                                href={TRY_IT}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="rounded-sm text-foreground underline decoration-border underline-offset-4 outline-none hover:decoration-current focus-visible:ring-1 focus-visible:ring-(--focus-ring)"
+                            >
+                                run {env.VITE_APP_NAME} on your own computer
+                            </a>
+                            . Here, use an API key of theirs.
+                        </p>
                     )}
-                </Group>
+                </div>
                 <div className="flex min-w-0 flex-col gap-6">
                     <Group {...keys} status={status} onOpen={onOpen} />
                     <Group {...servers} status={status} onOpen={onOpen} />
