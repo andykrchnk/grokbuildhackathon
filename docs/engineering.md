@@ -182,6 +182,8 @@ For scored designs, the browser renders eight chronological poses from an immuta
 
 The harness supplies a flat floor and gravity and tracks the dynamic `chassis` at 120 Hz. Distance is final displacement along +X. Tilt is the largest deviation from +Y (default limit 30 degrees). An explicit drift limit checks peak absolute Z displacement. Results describe the simulated model only.
 
+`maximumTilt` is the largest angle, at any recorded frame, between the tracked part's own +Y axis and +Y of the world. Only the rotation of the part's transform counts. A turn about the part's own +Y axis adds nothing. A plate drawn leaning 15° in `design.ts` and placed with an identity rotation measures 0°, because the mesh does not show which way it was meant to stand. Draw such a part upright and lean it with its transform. Whenever a test checks `maximumTilt`, `testBrief` in [harness.ts](../packages/harness/src/harness.ts) tells the designer so with every attempt. A designer without host tools can start its first draft before the test is planned and reads this only with its first correction.
+
 Generated tests and the existing vehicle test allow three design attempts. One session, with all its attempts, may take up to 45 minutes. Planning and final observation run separately. Validation failures consume attempts. Each simulated design gets an immutable snapshot. The agent receives the measured failures and edits the best published source. A passing result stops retries. Use the timeline menu to replay any saved attempt. To compare two scripted motor settings without an agent, run `bun apps/server/src/seed-vehicle.ts` from the root with Docker and the same experiment root as the server. Open the printed path in the web app.
 
 ## Stress test
