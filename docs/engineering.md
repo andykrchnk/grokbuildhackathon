@@ -73,7 +73,7 @@ For scored designs, the browser renders eight chronological poses from an immuta
 
 The harness supplies a flat floor and gravity and tracks the dynamic `chassis` at 120 Hz. Distance is final displacement along +X. Tilt is the largest deviation from +Y (default limit 30 degrees). An explicit drift limit checks peak absolute Z displacement. Results describe the simulated model only.
 
-Generated tests allow three design attempts with up to five minutes each. The existing vehicle test retains its shared five-minute budget. Planning and final observation run separately. Validation failures consume attempts. Each simulated design gets an immutable snapshot. The agent receives the measured failures and edits the best published source. A passing result stops retries. Use the timeline menu to replay any saved attempt. To compare two scripted motor settings without an agent, run `bun apps/server/src/seed-vehicle.ts` from the root with Docker and the same experiment root as the server. Open the printed path in the web app.
+Generated tests and the existing vehicle test allow three design attempts. One session, with all its attempts, may take up to 45 minutes. Planning and final observation run separately. Validation failures consume attempts. Each simulated design gets an immutable snapshot. The agent receives the measured failures and edits the best published source. A passing result stops retries. Use the timeline menu to replay any saved attempt. To compare two scripted motor settings without an agent, run `bun apps/server/src/seed-vehicle.ts` from the root with Docker and the same experiment root as the server. Open the printed path in the web app.
 
 ## Stress test
 
@@ -266,7 +266,7 @@ curl -N -G --data-urlencode 'input={"experimentId":"EXPERIMENT_ID","sessionId":"
 
 To stop a run, POST the experiment ID and session ID as JSON to `/trpc/agent.cancel`. Wait for `agent.completed`, `agent.cancelled` or `agent.failed`. One run per experiment per server is allowed. Use one server per root. Each design pass starts a fresh CLI process with the current source, task and iteration history. The server stores user prompts and assistant replies in MongoDB. The CLI may retain local session data in its login home.
 
-Grok receives a temporary prompt, a copy of the two source files, an optional review image, a file tool allowlist and a five-minute deadline. Only successful runs can publish regular source files back to the workspace. The host supplies history directly. The agent cannot run shell commands. The harness runs the generated design separately in Docker. The CLI's strict sandbox does not enforce network isolation on macOS. Keep this unauthenticated server on loopback for trusted local use.
+Grok receives a temporary prompt, a copy of the two source files, an optional review image, a file tool allowlist and a deadline: a run ends after six minutes without a sign of life or 30 minutes in total. Only successful runs can publish regular source files back to the workspace. The host supplies history directly. The agent cannot run shell commands. Permission rules keep its file tools in the design folder; the sandbox of the CLI stays off, because it does not start with that many rules. The harness runs the generated design separately in Docker. Keep this unauthenticated server on loopback for trusted local use.
 
 ## Claude runs
 

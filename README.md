@@ -4,6 +4,8 @@
 
 ![Rover designed by Grok climbing the ramp and crossing the green 5 m line, next to its three passed checks](docs/showcase/rover.webp)
 
+**New: bring your own AI provider.** Grok Build runs the show, and you can now also connect your own key for Grok, OpenAI, Anthropic, Google Gemini or OpenRouter, or a model on your own computer. [Try it without an account](#try-it).
+
 ## A design has to pass its test
 
 > Design a four-wheel electric rover that travels 5 metres within 10 seconds, climbs a 15-degree ramp and reaches the elevated platform without tipping over.
@@ -28,7 +30,7 @@ The lead splits the work, specialists build and review at the same time, and tag
 
 ![The desk crane turns around its tower while its hook swings out](docs/showcase/crane.webp)
 
-Motors, joints, gravity and contacts come from [Rapier](packages/physics/src/index.ts). The crane turns on its own motor and the hook swings along. A team of agents designed it, here with a Claude model. The prompt was in Slovak, so its parts have Slovak names.
+Motors, joints, gravity and contacts come from [Rapier](packages/physics/src/index.ts). The crane turns on its own motor and the hook swings along. A team of agents designed it, here with a Claude model as an example of an own provider. The prompt was in Slovak, so its parts have Slovak names.
 
 ### See where a part gives way
 
@@ -49,6 +51,30 @@ The [stress test](docs/engineering.md#stress-test) proposes how the part is held
 | ![Desk crane in the light theme with the material editor of its boom](docs/showcase/materials.webp) | ![Map of the four agents with the number of notes between them](docs/showcase/team-map.webp) |
 
 Export the design as STL for 3D printing or as STEP for other CAD programs. Dictate a prompt or talk to the agents.
+
+## Try it
+
+You need [Node 24](https://nodejs.org), [Bun](https://bun.sh) and pnpm. There is no account to create, and neither Docker nor a database to set up.
+
+```sh
+git clone https://github.com/andykrchnk/grokbuildhackathon.git
+cd grokbuildhackathon
+pnpm install
+pnpm demo
+```
+
+The terminal prints the address when everything is ready. The app then asks what the design agent should run on:
+
+| Choice                                                    | What you need                                                                                    |
+| --------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| **Grok Build** (recommended)                              | The [command line tool](https://docs.grok.com/build/cli/headless-scripting) and your own sign-in |
+| **Grok, OpenAI, Claude, Google Gemini or OpenRouter**     | Your own API key                                                                                 |
+| **A model on your computer**, such as Ollama or LM Studio | The address of its server. The model has to support tools                                        |
+| **Scripted demo**                                         | Nothing. It plays a prepared design without an AI model                                          |
+
+Your key stays on your computer, in a file that only your user can read, and goes to nobody but the provider you picked. You can switch or remove the provider in the app at any time. [More about providers](docs/PROVIDERS.md), including your own server.
+
+Designs run as code on your computer in this mode, without the Docker sandbox. Use it for your own designs only.
 
 ## What happens after a prompt?
 
@@ -123,6 +149,7 @@ The current prototype tests rigid-body motion, contact and selected dimensions. 
 | [Demo](docs/DEMO.md)                         | Rerun a recorded design or start a live experiment |
 | [Experiments](docs/EXPERIMENTS.md)           | Measured results, failures, and repeatable checks  |
 | [Grok Build](docs/GROK.md)                   | Agent roles, tools, permissions and login          |
+| [AI providers](docs/PROVIDERS.md)            | Own keys, local models and hosting it yourself     |
 | [Architecture](ARCHITECTURE.md)              | Execution boundaries and data flow                 |
 | [Engineering contracts](docs/engineering.md) | File formats, units and API details                |
 | [Contributor instructions](AGENTS.md)        | Package ownership and extension rules              |

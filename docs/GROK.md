@@ -1,10 +1,14 @@
 # Grok Build in TendonAI
 
-TendonAI launches the **Grok Build CLI** as a local child process. The model service receives request content. The repository has no separate Grok Bot integration. [Provider selection](../apps/server/src/agent-provider.ts) supports `disabled` and `grok`.
+TendonAI is built around the **Grok Build CLI**. It launches the tool as a local child process, with your own sign-in. The model service receives request content. You can also connect [another AI provider](PROVIDERS.md); the roles and boundaries below are the same for all of them.
 
 ## Start a live session
 
-Follow the [quickstart](../README.md#quickstart) to install dependencies and build the CAD worker. Start local MongoDB. Stop any previous API on port 3001 before using this command. Install the CLI separately using the [Grok Build guide](https://docs.grok.com/build/cli/headless-scripting).
+`pnpm demo` finds an installed CLI by itself and offers it first. When it is missing, too old, broken or signed out, the app says so and shows the command that fixes it. Install the CLI with the [Grok Build guide](https://docs.grok.com/build/cli/headless-scripting). Versions from 2.0.21 on are tested.
+
+TendonAI looks for the CLI in `GROK_BIN`, in its own folder `~/.local/share/grokbuildhackathon`, in your `PATH` and in the usual install folders. It uses the sign-in that the CLI keeps itself and never reads it. Every run gets a clean environment without the MCP servers, rules, skills and hooks of other tools on your computer.
+
+To run the full server with Grok Build for everybody who signs in, follow the [quickstart](../README.md#quickstart) and set the provider:
 
 ```sh
 export GROK_LOGIN_HOME="$HOME/.local/share/grokbuildhackathon"
@@ -20,7 +24,7 @@ AGENT_PROVIDER=grok EXPERIMENTS_ROOT="$PWD/experiments" PORT=3001 \
 
 Run `pnpm --filter @repo/web dev` in another terminal. Create a project and submit the [rover prompt](DEMO.md#live-design). A request can incur charges. Use synthetic designs and keep credentials outside the checkout.
 
-The server selects local OAuth when `GROK_LOGIN_HOME` is set. For API access, omit it from the server environment and root `.env`, and supply `XAI_API_KEY` privately. Optional `GROK_MODEL` and `GROK_REASONING_EFFORT` are forwarded to the CLI. [Auth status](../apps/server/src/agent-auth.ts) and [login handling](../packages/agent/src/grok-auth.ts) run server-side.
+The server selects local OAuth when `GROK_LOGIN_HOME` is set. For API access, omit it from the server environment and root `.env`, and supply `XAI_API_KEY` privately. Optional `GROK_MODEL` and `GROK_REASONING_EFFORT` are forwarded to the CLI.
 
 ## Who makes each decision?
 
@@ -35,7 +39,9 @@ The server selects local OAuth when `GROK_LOGIN_HOME` is set. For API access, om
 
 For generated test plans, the reviewer sees the frozen checks, part metadata and joints in a separate session. The host records the accepted mapping in the simulation replay. Unsupported requirements remain unverified. Vehicle courses with explicit objectives use their existing chassis checks. The scripted session test below changes the measured part ID between revisions while keeping the same width target.
 
-These are roles within the [session coordinator](../apps/server/src/sessions.ts). A request can skip roles. The [provider](../packages/agent/src/grok.ts) uses streaming JSON, strict CLI sandbox mode, a file-tool allowlist, a default five-minute process timeout and an 18-turn limit. It denies Bash and disables web search, subagents and managed MCP integrations. The host calls the engineering harness directly. Grok does not need shell access to run a simulation.
+These are roles within the [session coordinator](../apps/server/src/sessions.ts). A request can skip roles. The [provider](../packages/agent/src/grok.ts) uses streaming JSON, a file-tool allowlist and an 18-turn limit. It stops a run after six minutes of silence or 30 minutes in total. It denies Bash and disables web search, subagents and MCP servers.
+
+[Permission rules](../packages/agent/src/grok-access.ts) keep the file tools inside the design folder: everything next to the path that leads there is closed for reading and writing, including the home folder and the sign-in. The sandbox of the CLI stays off, because version 2.0.21 does not start with rules of that size. A hosted server runs the CLI of each person as a separate system user as well. The host calls the engineering harness directly. Grok does not need shell access to run a simulation.
 
 ## Feedback and stopping
 
