@@ -119,6 +119,47 @@ test('a removed experiment leaves the store whole and comes back unchanged', asy
     await assert.rejects($$experiment.remove({ root, experimentId: '../two' }));
     await assert.rejects($$experiment.restore({ root, experimentId: '../two' }));
 });
+test('an erased experiment is gone wherever it was, and the others stay', async (t) => {
+
+    const root = await mkdtemp(join(tmpdir(), 'engineering-'));
+
+    t.after(() => rm(root, { recursive: true, force: true }));
+
+    const target = { root, experimentId: 'one' };
+
+    assert.equal(await $$experiment.sizeOf(target), 0);
+    await $$experiment.create({ root, experimentId: 'two' }, input);
+
+    for (const isRemoved of [false, true]) {
+
+        await $$experiment.create(target, input);
+        await writeFile(join(root, 'one/workspace/design.ts'), 'x'.repeat(5000));
+
+        const size = await $$experiment.sizeOf(target);
+
+        assert.ok(size > 5000 && size < 10_000);
+
+        if (isRemoved) await $$experiment.remove(target);
+
+        assert.equal(await $$experiment.sizeOf(target), size);
+        await $$experiment.erase(target);
+        await $$experiment.erase(target);
+        assert.equal(await $$experiment.sizeOf(target), 0);
+        assert.equal(await $$experiment.restore(target), false);
+    }
+
+    assert.deepEqual(
+        (await $$experiment.list({ root })).map(({ id }) => id),
+        ['two'],
+    );
+    await assert.rejects($$experiment.erase({ root, experimentId: '../two' }));
+    await assert.rejects($$experiment.erase({ root, experimentId: '' }));
+
+    // What a server left that stopped while it made an experiment.
+    await mkdir(join(root, 'staged-' + crypto.randomUUID()));
+    await $$experiment.recoverDrafts({ root });
+    assert.deepEqual((await readdir(root)).sort(), ['.trash', 'two']);
+});
 test('viewport commands are serializable and screenshots can be unavailable', async () => {
 
     const events: ExperimentEvent[] = [];

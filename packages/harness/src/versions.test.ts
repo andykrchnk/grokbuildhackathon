@@ -139,3 +139,29 @@ test('the history keeps a bounded number of versions and drops the oldest', asyn
     assert.equal(versions.at(-1)?.id, (await $$experiment.preview(target)).revision);
     assert.ok((await readdir(join(target.root, 'wheel/versions'))).every((name) => /^\d{13}-[0-9a-f-]{36}\.json\.gz$/.test(name)));
 });
+
+test('a simulation nobody waits for any more ends and makes room for the next one', { timeout: 60_000 }, async (t) => {
+
+    const { target, build } = await project(t);
+
+    await build('');
+
+    const { revision } = await $$experiment.preview(target);
+
+    assert.ok(revision);
+
+    const context = { ...target, runtime: null };
+
+    const run = (steps: number, signal?: AbortSignal) => $$harness.simulate(context, { timeStep: 1 / 120, steps }, { revision }, signal);
+
+    // More of them than can go on at once, so that some are still waiting.
+    const controller = new AbortController();
+
+    const stopped = Array.from({ length: 5 }, () => run(7200, controller.signal));
+
+    setTimeout(() => controller.abort(), 50);
+
+    for (const result of await Promise.allSettled(stopped)) assert.equal(result.status, 'rejected');
+
+    assert.equal((await run(120)).frames.length, 121);
+});

@@ -1,5 +1,7 @@
 # Single-service deployment (Railway): the Bun server serves the API and the built web app.
-FROM node:24-bookworm-slim
+# The CAD compiler runs behind a kernel filter, which setpriv can load since Debian 13 (trixie).
+FROM node:24-trixie-slim
+RUN setpriv --help | grep -q -- --seccomp-filter
 
 ENV HUSKY=0 PNPM_HOME=/pnpm PATH=/pnpm:$PATH
 RUN npm install -g bun@1.3.2 && corepack enable
@@ -30,9 +32,11 @@ WORKDIR /app
 COPY . .
 RUN corepack pnpm@9.0.2 install --frozen-lockfile && corepack pnpm@9.0.2 --filter @repo/web build
 
-# No Docker inside the platform container, so the CAD compiler runs as a child process,
-# sandboxed by Node's permission model and switched to the image's unprivileged node user.
-ENV NODE_ENV=production REQUIRE_AUTH=1 HOST=0.0.0.0 CAD_RUNTIME=process AGENT_PROVIDER=claude \
+# No Docker inside the platform container, so the CAD compiler runs as a child process behind Node's
+# permission model, a kernel filter without network and a system user of its own: CAD_UID and the three
+# numbers after it, one for each build that runs at the same time. Without them no design builds.
+# The server brings no AI of its own. Everybody connects theirs, and AGENT_PROVIDER can still set one.
+ENV NODE_ENV=production REQUIRE_AUTH=1 HOST=0.0.0.0 CAD_RUNTIME=process AGENT_PROVIDER=disabled \
     WEB_DIST=/app/apps/web/dist/client EXPERIMENTS_ROOT=/data/experiments CAD_UID=1000 CAD_GID=1000
 RUN mkdir -p /data/experiments
 

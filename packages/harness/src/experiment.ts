@@ -68,6 +68,11 @@ const decompress = promisify(gunzip);
 // Where removed experiments wait in the store. The dot keeps it from being an experiment ID.
 const TRASH = '.trash';
 
+// The throwaway name of an experiment until its files are complete.
+const STAGED = 'staged-';
+
+const stagedName = /^staged-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+
 export interface ExperimentStore {
     root: string;
     emit?: (event: ExperimentEvent) => void;
@@ -142,7 +147,7 @@ async function ensure(workspace: Workspace, input: ExperimentInput): Promise<boo
 
     if (exists) return false;
 
-    const staged = { root: workspace.root, experimentId: 'staged-' + crypto.randomUUID() };
+    const staged = { root: workspace.root, experimentId: STAGED + crypto.randomUUID() };
 
     try {
 
@@ -160,6 +165,16 @@ async function ensure(workspace: Workspace, input: ExperimentInput): Promise<boo
     workspace.emit?.({ type: 'experiment.created', eventId: crypto.randomUUID(), timestamp: new Date().toISOString(), experimentId: workspace.experimentId });
 
     return true;
+}
+
+/** Takes the place of an answer when there is no such file. */
+function ifMissing<T>(value: T) {
+
+    return (error: NodeJS.ErrnoException) => {
+
+        if (error.code === 'ENOENT') return value;
+        throw error;
+    };
 }
 
 /** Renames a directory; false when it does not exist. */
@@ -189,6 +204,33 @@ async function remove(workspace: Workspace): Promise<boolean> {
 async function restore(workspace: Workspace): Promise<boolean> {
 
     return move(join(workspace.root, TRASH, IdentifierZod.parse(workspace.experimentId)), directory(workspace));
+}
+
+/** The folders that hold the files of an experiment, wherever it is. */
+const placesOf = (workspace: Workspace) => [join(workspace.root, TRASH, IdentifierZod.parse(workspace.experimentId)), directory(workspace)];
+
+/** Deletes the files of an experiment for good, a removed one too. Nothing to delete is fine, so it can be repeated. */
+async function erase(workspace: Workspace) {
+
+    // The removed one goes first: it could be on its way back to the other place.
+    for (const path of placesOf(workspace)) await rm(path, { recursive: true, force: true });
+}
+
+/** How many bytes the files of an experiment take, a removed one too. */
+async function sizeOf(workspace: Workspace): Promise<number> {
+
+    let bytes = 0;
+
+    for (const path of placesOf(workspace)) {
+
+        // Files come and go while somebody works on the design.
+        for (const entry of await readdir(path, { recursive: true, withFileTypes: true }).catch(ifMissing([]))) {
+
+            if (entry.isFile()) bytes += (await lstat(join(entry.parentPath, entry.name)).catch(ifMissing({ size: 0 }))).size;
+        }
+    }
+
+    return bytes;
 }
 
 async function freeze(workspace: Workspace, tests: TestPlan) {
@@ -943,6 +985,13 @@ async function recoverDrafts(store: ExperimentStore): Promise<string[]> {
 
         if (!entry.isDirectory() || !IdentifierZod.safeParse(entry.name).success) continue;
 
+        // The server stopped while it made this one, and no design will ever know it.
+        if (stagedName.test(entry.name)) {
+
+            await rm(join(store.root, entry.name), { recursive: true, force: true });
+            continue;
+        }
+
         if (!(await hasDraft(join(store.root, entry.name)))) continue;
 
         const workspace = { ...store, experimentId: entry.name };
@@ -1094,6 +1143,8 @@ export const $$experiment = {
     ensure,
     remove,
     restore,
+    erase,
+    sizeOf,
     get,
     list,
     preview,

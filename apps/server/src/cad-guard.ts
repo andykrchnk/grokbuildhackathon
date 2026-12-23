@@ -1,34 +1,81 @@
-import { execFileSync } from 'node:child_process';
+import { $$harness, type DesignSandbox } from '@repo/harness';
+import type { DesignSource } from '@repo/types';
+
+// The server waits for the answer before it lets anybody in.
+const TIME_LIMIT = 14000;
+
+const TINY: DesignSource = {
+    design: "import { makeBox } from 'replicad';\nexport function design() {\n    const box = makeBox([0, 0, 0], [10, 10, 10]);\n    return { box };\n}\n",
+    assembly: {
+        version: 1,
+        name: 'Start-up check',
+        joints: [],
+        parts: [
+            {
+                id: 'box',
+                name: 'Box',
+                geometry: 'box',
+                motion: 'fixed',
+                material: { name: 'Steel', density: 7850, friction: 0.3 },
+                transform: { position: { x: 0, y: 0, z: 0 }, rotation: { x: 0, y: 0, z: 0, w: 1 } },
+            },
+        ],
+    },
+};
+
+/** Tries out what a design could reach, and that a design still builds. Throws with the reason when either is wrong. */
+async function tryOut(sandbox: DesignSandbox, signal: AbortSignal) {
+
+    const problems = await sandbox.findIsolationProblems?.(signal);
+
+    if (!problems) throw new Error('this sandbox cannot be checked');
+
+    if (problems.length) throw new Error(problems.join(', '));
+
+    await sandbox.compile(TINY, signal);
+}
+
+function reasonOf(error: unknown) {
+
+    if (!(error instanceof Error)) return 'unknown error';
+
+    return typeof error.cause === 'string' ? error.cause : error.message;
+}
+
+export interface CadCheckOptions {
+    sandbox?: DesignSandbox;
+    root?: boolean;
+}
 
 /**
- * Proves at startup that the CAD compiler runs as a user of its own, away from what the server knows.
- * True when that holds, so that the server can take designs of people nobody knows; undefined where the
- * compiler does not run as a child process of a server started as root.
+ * Proves at startup that the CAD compiler keeps a design away from this server: it is a system user of its own,
+ * cannot read the settings of the server, gets no network and still builds. True only then, so that the server
+ * can take designs of people nobody knows. Undefined where nothing has to be proved, because the compiler runs
+ * in Docker or on somebody's own computer.
  */
-export function checkCadIsolation(env: Readonly<Record<string, string | undefined>>): boolean | undefined {
+export async function checkCadIsolation(
+    env: Readonly<Record<string, string | undefined>>,
+    { sandbox = $$harness.createSandbox(), root = process.getuid?.() === 0 }: CadCheckOptions = {},
+): Promise<boolean | undefined> {
 
-    const uid = env.CAD_UID;
+    if (env.CAD_RUNTIME !== 'process' || (!root && env.NODE_ENV !== 'production')) return undefined;
 
-    if (env.CAD_RUNTIME !== 'process' || !uid || process.getuid?.() !== 0) return undefined;
+    const signal = AbortSignal.timeout(TIME_LIMIT);
 
     try {
 
-        const probe = "let r='readable';try{require('fs').readFileSync('/proc/1/environ')}catch{r='protected'}console.log(process.getuid()+' '+r)";
+        if (!root) throw new Error('only a server that runs as root can give it a system user of its own');
 
-        const [user, environment] = execFileSync('setpriv', ['--reuid=' + uid, '--regid=' + (env.CAD_GID ?? uid), '--clear-groups', '--no-new-privs', 'node', '-e', probe], {
-            encoding: 'utf8',
-            timeout: 10000,
-            env: { PATH: env.PATH },
-        })
-            .trim()
-            .split(' ');
+        await tryOut(sandbox, signal);
 
-        console.log(`CAD compiler runs as uid ${user}; server environment ${environment}.`);
+        console.log('The CAD compiler is isolated: a system user of its own, no access to the settings of this server, no network.');
 
-        return user === uid && environment === 'protected';
-    } catch {
+        return true;
+    } catch (error) {
 
-        console.error('CAD compiler user switch failed; designs will not build.');
+        console.error(
+            'The CAD compiler is not isolated, so designs of people nobody knows are not safe here: ' + (signal.aborted ? 'the check took too long' : reasonOf(error)) + '.',
+        );
 
         return false;
     }

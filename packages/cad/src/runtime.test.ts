@@ -1,5 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 import { DesignFormatError } from '@repo/types';
 
@@ -16,6 +19,53 @@ const crank = (body: string, before = '') => source(before + "import * as r from
 const build = (body: string, before?: string) => $$cad.compileDesign(runtime, crank(body, before));
 
 const box = 'r.makeBox([0, 0, 0], [10, 10, 10])';
+
+// The first test, because the user of the first compiler place is this one, whom its folder can be given to.
+test('a server that runs as root builds nothing without the guard', { skip: process.getuid?.() === 0 }, async () => {
+
+    const { TMPDIR, CAD_UID, CAD_GID } = process.env;
+
+    const { getuid } = process;
+
+    const folder = mkdtempSync(join(tmpdir(), 'tendon-guard-test-'));
+
+    const ids = { CAD_UID: String(process.getuid?.()), CAD_GID: String(process.getgid?.()) };
+
+    const compile = () => build('const crank = ' + box + ';');
+
+    process.getuid = () => 0;
+
+    try {
+
+        // This process has no right to switch users, which only shows once setpriv tries.
+        Object.assign(process.env, ids, { TMPDIR: folder });
+
+        await assert.rejects(compile(), (error: Error) => {
+
+            assert.match(error.message, /could not start the CAD compiler safely/);
+            assert.match(String(error.cause), /setpriv/);
+
+            return true;
+        });
+
+        delete process.env.CAD_UID;
+        await assert.rejects(compile(), /Set CAD_UID and CAD_GID/);
+
+        // No folder of a build stays behind, only the one with the filter.
+        assert.equal(readdirSync(folder).length, 1);
+    } finally {
+
+        process.getuid = getuid;
+
+        for (const [name, value] of Object.entries({ TMPDIR, CAD_UID, CAD_GID })) {
+
+            if (value === undefined) delete process.env[name];
+            else process.env[name] = value;
+        }
+
+        rmSync(folder, { recursive: true, force: true });
+    }
+});
 
 test('a broken design names the line, the call and a way out', { timeout: 60_000 }, async () => {
 
@@ -75,6 +125,14 @@ test('the sandbox gives a design no process, files or network modules', async ()
 
     // Logging must not mix with the mesh on stdout.
     assert.equal((await build("console.log('hello');\nconst crank = " + box + ';')).parts[0].mesh.triangles.length, 12);
+});
+
+test('the check for a server finds what a computer without a guard does not keep away', { skip: process.getuid?.() === 0 }, async () => {
+
+    // Without root there is no other system user and no kernel filter, and the check has to say so.
+    const problems = await runtime.findIsolationProblems?.();
+
+    assert.match(problems?.join() ?? '', /shares the system user of the server.*network \(open\)/);
 });
 
 test('builds wait for a free compiler and can give up while waiting', { timeout: 60_000 }, async () => {

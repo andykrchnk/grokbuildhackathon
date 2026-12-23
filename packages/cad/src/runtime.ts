@@ -1,10 +1,11 @@
 import { execFile, type ExecFileException } from 'node:child_process';
-import { chownSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
-import { dirname, join, sep } from 'node:path';
+import { rmSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { DesignFormatError, MeshDataZod, type MeshData, type DesignSource, type CompiledDesign } from '@repo/types';
 
+import { buildCommand, createWorkFolder, guardOf, isolationProblems, notGuarded, PACKAGE_ROOT, probeCommand, type Guard } from './compiler-process.ts';
+import { createSlots } from './slots.ts';
 import { validateSource } from './source.ts';
 
 /** One placed part of a STEP export: position in mm, rotation as a unit quaternion. */
@@ -19,99 +20,22 @@ export interface StepPart {
 export interface CadRuntime {
     prewarm?(signal: AbortSignal): void;
     run(design: string, keys: string[], signal?: AbortSignal, step?: StepPart[]): Promise<unknown>;
+    /** For child processes: what a design could reach if Node's own rules failed. Empty when the system itself keeps it away. */
+    findIsolationProblems?(signal?: AbortSignal): Promise<string[]>;
 }
-
-const RUNNER = fileURLToPath(new URL('../runner/run.mjs', import.meta.url));
-
-const WORK_ROOT = fileURLToPath(new URL('../', import.meta.url));
 
 const REPOSITORY = fileURLToPath(new URL('../../../', import.meta.url));
 
-// Hosts without Docker (a container platform) run the compiler as a child process that cannot
-// read secrets or touch the host: Node's permission model limits it to the CAD package, its two
-// libraries and a fresh work directory, with no child processes, workers or addons. Where
-// the server runs as root, CAD_UID/CAD_GID also move it to an unprivileged user. Docker stays the
-// default because it also removes network access.
-let libraries: string[] | undefined;
-
-// pnpm links every library from its store, so replicad's own dependencies resolve there.
-// The store holds published package code only; secrets, experiments and /proc stay unreadable.
-function readable() {
-
-    libraries ??= ['replicad', 'replicad-opencascadejs'].map((name) => {
-
-        const real = realpathSync(join(WORK_ROOT, 'node_modules', name));
-
-        const store = real.lastIndexOf(sep + '.pnpm' + sep);
-
-        return store < 0 ? dirname(real) : real.slice(0, store + 6);
-    });
-
-    return [WORK_ROOT, ...libraries].map((path) => '--allow-fs-read=' + path);
-}
-
-// Each compiler holds a few hundred MB; more at once would exhaust a small container.
-const MAX_PROCESSES = 4;
-
-// A build that finds every compiler taken waits this long for one of them.
-const MAX_WAIT = 60000;
-
 const TIME_LIMIT = 35000;
 
-let running = 0;
-
-const waitingBuilds: (() => void)[] = [];
-
-function release() {
-
-    // Hand the slot straight to the oldest waiting build, so a warmup can't take it in between.
-    const next = waitingBuilds.shift();
-
-    if (next) next();
-    else running--;
-}
-
-function takeSlot() {
-
-    if (running >= MAX_PROCESSES) return false;
-    running++;
-
-    return true;
-}
-
-/** Resolves once this build owns a compiler slot. */
-async function waitForSlot(signal?: AbortSignal) {
-
-    signal?.throwIfAborted();
-
-    if (takeSlot()) return;
-
-    const { promise, resolve, reject } = Promise.withResolvers<void>();
-
-    function leave(reason: unknown) {
-
-        const place = waitingBuilds.indexOf(resolve);
-
-        if (place >= 0) waitingBuilds.splice(place, 1);
-        reject(reason);
-    }
-
-    const cancel = () => leave(signal?.reason);
-
-    const timer = setTimeout(() => leave(new DesignFormatError('The CAD compiler is busy. Try again in a moment.')), MAX_WAIT);
-
-    waitingBuilds.push(resolve);
-    signal?.addEventListener('abort', cancel, { once: true });
-
-    try {
-
-        await promise;
-    } finally {
-
-        clearTimeout(timer);
-        signal?.removeEventListener('abort', cancel);
-    }
-}
+const slots = createSlots({
+    // Each compiler holds a few hundred MB; more at once would exhaust a small container.
+    places: 4,
+    // Enough for a busy moment. A longer queue would only keep people waiting for a build that gives up.
+    maxWaiting: 24,
+    maxWait: 60000,
+    busy: () => new DesignFormatError('The CAD compiler is busy. Try again in a moment.'),
+});
 
 const MAX_MESSAGE = 500;
 
@@ -120,7 +44,7 @@ function plainText(text: string) {
 
     let line = text.slice(0, MAX_MESSAGE * 20);
 
-    for (const root of [WORK_ROOT, REPOSITORY]) line = line.replaceAll(pathToFileURL(root).href, '').replaceAll(root, '');
+    for (const root of [PACKAGE_ROOT, REPOSITORY]) line = line.replaceAll(pathToFileURL(root).href, '').replaceAll(root, '');
 
     line = line
         .replace(/(?:file:\/\/)?(?<![\w.)])(?:\/[^\s/'"`:;,()]+)+\/([^\s/'"`:;,()]+)/g, '$1')
@@ -181,51 +105,51 @@ function describeExit({ error, stderr, seconds, limit }: RunnerExit) {
     return 'Replicad could not build the design. Check the solids and dimensions.';
 }
 
-// Bun's child_process ignores uid/gid, so the switch goes through util-linux setpriv, which
-// also clears supplementary groups and blocks privilege gain. A missing setpriv fails closed.
-function unprivileged() {
+// Printed by the shell and setpriv, which stop before the compiler starts. A design cannot write there.
+const NOT_GUARDED = /^(?:sh|setpriv): .*/m;
 
-    const uid = Number(process.env.CAD_UID);
+type Command = (work: string, guard?: Guard) => string[];
 
-    const gid = Number(process.env.CAD_GID);
+function prepare(slot: number, command: Command) {
 
-    if (process.getuid?.() !== 0 || !Number.isSafeInteger(uid) || uid <= 0 || !Number.isSafeInteger(gid) || gid <= 0) return undefined;
+    const guard = guardOf(slot);
 
-    return { uid, gid, wrap: ['--reuid=' + uid, '--regid=' + gid, '--clear-groups', '--no-new-privs'] };
+    const work = createWorkFolder(guard);
+
+    const [file, ...args] = command(work, guard);
+
+    return { guard, work, file, args };
 }
 
-// Node's heap limit does not cover buffers. When the container runs out of memory, Linux
-// should stop the compiler and not the server. A system without this setting carries on.
-const EXPENDABLE = ['-c', '{ echo 1000 > /proc/self/oom_score_adj; } 2>/dev/null; exec "$@"', 'sh', 'setpriv'];
+/**
+ * Hosts without Docker (a container platform) run the compiler as a child process. Node's permission rules
+ * limit it to the runner, its libraries and a fresh folder. Where the server runs as root, the guard adds a
+ * system user of its own and a kernel filter that knows no network, and nothing starts without them.
+ * The caller owns the slot; it is free again when the process ends.
+ */
+function startProcess(slot: number, command: Command, signal?: AbortSignal) {
 
-// The caller owns a compiler slot; it is free again when the process ends.
-function startProcessRunner(signal?: AbortSignal) {
-
-    let work: string;
-
-    const user = unprivileged();
+    let prepared: ReturnType<typeof prepare>;
 
     try {
 
         signal?.throwIfAborted();
-        work = mkdtempSync(WORK_ROOT + '.work-');
-
-        if (user) chownSync(work, user.uid, user.gid);
+        prepared = prepare(slot, command);
     } catch (error) {
 
-        release();
+        slots.release(slot);
         throw error;
     }
 
+    const { guard, work, file, args } = prepared;
+
     const started = performance.now();
 
-    const { promise, resolve, reject } = Promise.withResolvers<unknown>();
-
-    const node = process.execPath.endsWith('node') ? process.execPath : 'node';
+    const { promise, resolve, reject } = Promise.withResolvers<string>();
 
     const child = execFile(
-        user ? 'sh' : node,
-        [...(user ? [...EXPENDABLE, ...user.wrap, node] : []), '--permission', ...readable(), '--allow-fs-write=' + work, '--max-old-space-size=320', RUNNER],
+        file,
+        args,
         {
             signal,
             timeout: TIME_LIMIT,
@@ -237,35 +161,39 @@ function startProcessRunner(signal?: AbortSignal) {
         },
         (error, stdout, stderr) => {
 
-            release();
+            slots.release(slot);
             rmSync(work, { recursive: true, force: true });
 
-            if (error) {
+            if (!error) return resolve(stdout);
 
-                const seconds = (performance.now() - started) / 1000;
+            const seconds = (performance.now() - started) / 1000;
 
-                reject(
-                    new DesignFormatError(
-                        error.code === 'ENOENT' ? 'CAD runner unavailable. Install Node.js 24.' : describeExit({ error, stderr, seconds, limit: TIME_LIMIT / 1000 }),
-                    ),
-                );
+            const cause = guard && NOT_GUARDED.exec(stderr)?.[0];
 
-                return;
-            }
-
-            try {
-
-                resolve(parseResult(stdout));
-            } catch (failure) {
-
-                reject(failure);
-            }
+            if (cause) reject(notGuarded(cause));
+            else if (error.code === 'ENOENT') reject(new DesignFormatError('CAD runner unavailable. Install Node.js 24.'));
+            else reject(new DesignFormatError(describeExit({ error, stderr, seconds, limit: TIME_LIMIT / 1000 })));
         },
     );
 
-    child.stdin?.on('error', () => reject(new DesignFormatError('Could not send this design to the CAD runner.')));
+    // The process ended before it read the design. The callback above knows why.
+    child.stdin?.on('error', () => {});
 
-    return { input: child.stdin, result: promise };
+    return { guard, input: child.stdin, result: promise };
+}
+
+function startProcessRunner(slot: number, signal?: AbortSignal) {
+
+    const { input, result } = startProcess(slot, buildCommand, signal);
+
+    return { input, result: result.then(parseResult) };
+}
+
+async function findIsolationProblems(signal?: AbortSignal) {
+
+    const { guard, result } = startProcess(await slots.wait(signal), (_, own) => probeCommand(own), signal);
+
+    return isolationProblems(await result, guard);
 }
 
 // The image stops itself first (see the entry point in runner/Dockerfile).
@@ -363,14 +291,16 @@ export function initialize(): CadRuntime {
 
         if (signal.aborted || waiting.has(signal)) return;
 
+        const slot = usesProcess() ? slots.take() : undefined;
+
         // A busy compiler skips the warmup; the real build waits for its turn.
-        if (usesProcess() && !takeSlot()) return;
+        if (usesProcess() && slot === undefined) return;
 
         let runner: Runner;
 
         try {
 
-            runner = usesProcess() ? startProcessRunner(signal) : startContainer(signal);
+            runner = slot === undefined ? startContainer(signal) : startProcessRunner(slot, signal);
         } catch {
 
             return;
@@ -406,19 +336,13 @@ export function initialize(): CadRuntime {
 
         if (signal) waiting.delete(signal);
 
-        if (!runner && usesProcess()) {
-
-            await waitForSlot(signal);
-            runner = startProcessRunner(signal);
-        }
-
-        runner ??= startContainer(signal);
+        runner ??= usesProcess() ? startProcessRunner(await slots.wait(signal), signal) : startContainer(signal);
         runner.input?.end(JSON.stringify({ design, keys, step }));
 
         return runner.result;
     }
 
-    return { run, prewarm };
+    return { run, prewarm, findIsolationProblems };
 }
 
 export function generateMesh(raw: unknown): MeshData {

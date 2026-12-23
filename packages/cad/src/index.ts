@@ -9,6 +9,7 @@ export { $$measure, type Clearance, type ClearanceOptions, type PartDistance } f
 export { recipes, type Recipe } from './recipes.ts';
 export { $$cadReference } from './reference.ts';
 export { $$render, type RenderedSheet, type RenderOptions, type RenderView } from './render.ts';
+export { createSlots } from './slots.ts';
 export interface CadShape {
     readonly handle: unique symbol;
 }

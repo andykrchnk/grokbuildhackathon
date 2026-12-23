@@ -24,7 +24,7 @@ import {
     type Quaternion,
     type Vector3,
 } from '@repo/types';
-import { $$cad, $$cadExport, $$cadReference, $$measure, $$render, type DesignInspection } from '@repo/cad';
+import { $$cad, $$cadExport, $$cadReference, $$measure, $$render, createSlots, type DesignInspection } from '@repo/cad';
 import { $$world, type WorldConfig } from '@repo/physics';
 import { $$evaluation, $$metrics } from '@repo/evaluation';
 
@@ -37,6 +37,8 @@ export interface DesignSandbox {
     compile(source: DesignSource, signal?: AbortSignal): Promise<CompiledDesign>;
     /** Builds the source and returns one STEP assembly in millimetres. */
     exportStep?(source: DesignSource, signal?: AbortSignal): Promise<Uint8Array<ArrayBuffer>>;
+    /** For compilers that run as child processes: what does not keep a design away from the server. Empty when all is well. */
+    findIsolationProblems?(signal?: AbortSignal): Promise<string[]>;
 }
 export interface EngineeringRuntime {
     sandbox: DesignSandbox;
@@ -61,6 +63,7 @@ function createSandbox(): DesignSandbox {
         prewarm: runtime.prewarm,
         compile: (source, signal) => $$cad.compileDesign(runtime, source, signal),
         exportStep: (source, signal) => $$cadExport.toSTEP(runtime, source, signal),
+        findIsolationProblems: runtime.findIsolationProblems,
     };
 }
 
@@ -92,13 +95,21 @@ function poses({ frames }: SimulationResult, count = 8, last = frames.length - 1
 
 export class StalePreviewError extends Error {}
 
-async function simulate(context: HarnessContext, config: SimulationConfig, source: { sandbox?: DesignSandbox } | { revision: string } = {}): Promise<SimulationResult> {
+/** There is no place for more work of a kind right now. */
+export class BusyError extends DesignFormatError {}
+
+async function simulate(
+    context: HarnessContext,
+    config: SimulationConfig,
+    source: { sandbox?: DesignSandbox } | { revision: string } = {},
+    signal?: AbortSignal,
+): Promise<SimulationResult> {
 
     const { environment } = await $$experiment.get(context);
 
     const design = 'revision' in source ? await savedDesign(context, source.revision) : await build(context, source.sandbox);
 
-    return runPhysics(context, design, environment, config);
+    return runPhysics(context, design, environment, config, { signal });
 }
 
 // Poses one result may hold: a longer run of a larger design keeps every second or fourth one.
@@ -122,13 +133,20 @@ function fitFrames(config: SimulationConfig, parts: number): SimulationConfig {
     return { ...config, timeStep, steps };
 }
 
-async function runPhysics(
-    context: HarnessContext,
-    design: CompiledDesign,
-    environment: Environment,
-    requested: SimulationConfig,
-    onFrame?: (frame: SimulationFrame) => Promise<void>,
-) {
+// A simulation works on the thread that answers everybody, so only a few go on at once and the others wait.
+const turns = createSlots({
+    places: 2,
+    maxWaiting: 40,
+    maxWait: 120_000,
+    busy: () => new BusyError('Other simulations are still running. Try again in a moment.'),
+});
+
+interface PhysicsOptions {
+    onFrame?: (frame: SimulationFrame) => Promise<void>;
+    signal?: AbortSignal;
+}
+
+async function runPhysics(context: HarnessContext, design: CompiledDesign, environment: Environment, requested: SimulationConfig, { onFrame, signal }: PhysicsOptions = {}) {
 
     const config = fitFrames(requested, design.parts.length);
 
@@ -139,16 +157,30 @@ async function runPhysics(
 
     const runtime = context.runtime?.physics ?? (await $$world.initialize());
 
-    const world = $$world.create({ runtime, environment, design, config });
+    const turn = await turns.wait(signal);
 
     try {
 
+        const world = $$world.create({ runtime, environment, design, config });
+
         // Ten simulated seconds take about one real second. Pausing between batches keeps
         // every other request on this thread moving meanwhile.
-        return SimulationResultZod.parse(await $$world.stream(world, onFrame ?? (() => setImmediate())));
+        const pause = async () => {
+
+            await setImmediate();
+            signal?.throwIfAborted();
+        };
+
+        try {
+
+            return SimulationResultZod.parse(await $$world.stream(world, onFrame ?? pause));
+        } finally {
+
+            $$world.dispose(world);
+        }
     } finally {
 
-        $$world.dispose(world);
+        turns.release(turn);
     }
 }
 
@@ -398,7 +430,7 @@ async function runIteration(context: HarnessContext, config: SimulationConfig, i
 
     const onFrame = early ? undefined : candidate?.live?.(DesignPreviewZod.parse(design), settings);
 
-    const simulation = await (early ?? runPhysics(context, design, environment, settings, onFrame));
+    const simulation = await (early ?? runPhysics(context, design, environment, settings, { onFrame }));
 
     if (binding) simulation.binding = binding;
 
@@ -577,7 +609,7 @@ async function optimize(context: HarnessContext, options: Optimization) {
 
                       const settings = fitFrames(config, design.parts.length);
 
-                      const simulation = runPhysics(context, design, environment, settings, live(DesignPreviewZod.parse(design), settings));
+                      const simulation = runPhysics(context, design, environment, settings, { onFrame: live(DesignPreviewZod.parse(design), settings) });
 
                       early = { design, simulation };
                       // Observe a rejected draft immediately. A matching final draft rethrows it below.
