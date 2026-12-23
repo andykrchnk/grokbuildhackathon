@@ -519,6 +519,31 @@ describe('the large program of Grok Build', () => {
         expect(await grok.find('ana', { prepare: true })).toMatchObject({ runtime: RUNTIME });
     });
 
+    test('is not needed on Linux, where the CLI is a single program and takes no room', async () => {
+
+        const homes = await newHomes();
+
+        const share = async () => undefined;
+
+        const { grok } = rootServer(homes, { share, space: async () => ({ free: 218e6, total: 500e6 }) });
+
+        for (const owner of ['acct:' + crypto.randomUUID(), 'ana']) {
+
+            const setup = await grok.find(owner, { prepare: true, limited: true });
+
+            expect(setup).toHaveProperty('loginHome');
+            expect('runtime' in setup && setup.runtime).toBeFalsy();
+        }
+
+        expect(await grok.runtime()).toBeUndefined();
+
+        // A copy from another version of the CLI goes.
+        await leaveChat(join(homes, 'u-ana'));
+        await grok.tidy!(() => false);
+        expect(await hasCopy(join(homes, 'u-ana'))).toBe(false);
+        expect(log.filter((line) => line.includes('copy'))).toEqual(['Grok Build is a single program here, so no user gets a copy of it.']);
+    });
+
     test('needs room on the volume where it cannot be shared', async () => {
 
         const total = 500e6;
@@ -598,7 +623,7 @@ describe('the large program of Grok Build', () => {
 
         const signal = AbortSignal.abort();
 
-        expect(await shareGrok({ executable, firstUid: 20_000, share: () => Promise.reject(signal.reason) }, signal)).toBeUndefined();
+        expect(await shareGrok({ executable, firstUid: 20_000, share: () => Promise.reject(signal.reason) }, signal)).toEqual({ isCopied: true });
         expect(log).toEqual([expect.stringContaining('on the volume: it took too long.')]);
     });
 });

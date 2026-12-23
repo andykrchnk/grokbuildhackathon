@@ -138,7 +138,7 @@ The server asks for its memory at start and needs no setting for it:
 
 The volume holds the files of all projects and the sign-ins to Grok Build. Count up to 25 MB for each member, about 15 MB more for one who uses Grok Build, the projects of the team, which have no limit, and the 15% that stay free. MongoDB needs a disk of its own for the accounts, the conversations and compressed copies of all projects.
 
-The large program of Grok Build, about 350 MB, is unpacked once for everybody. It lies in the temporary folder of the container, outside the volume, and goes away with the server. When that does not work, each person gets a copy on the volume. The log says at start which of both it is.
+Grok Build for Linux is a single program. Everybody runs the one in the image, and nobody gets a copy. The build for macOS unpacks another program of about 350 MB. If a version for Linux ever does the same, the server unpacks it once for everybody into the temporary folder of the container, outside the volume. When that does not work, each person gets a copy on the volume. The log says at start which of the three it is.
 
 The image uses Bun 1.3.14. Do not run a server that others can reach with a Bun before 1.3.11. A stranger could stop it: it hangs for ever when an upload that is sent in pieces is cut in the middle of a line end.
 

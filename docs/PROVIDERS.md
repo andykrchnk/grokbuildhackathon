@@ -51,7 +51,7 @@ Requests go directly from the server to the provider you picked. They contain yo
 
 The Docker image includes the Grok Build CLI, so that people can sign in with their own Grok account. Each of them gets a private folder and a separate system user, which needs a container that runs as root. Without that, the choice is shown as unavailable and the log says why. Build with `INSTALL_GROK=0` to leave the CLI out. `GROK_VERSION` names the public version it installs.
 
-The large program of the CLI, about 350 MB, is unpacked once for everybody, outside the volume. Such a folder then takes about 15 MB. When they cannot share the program, each folder gets a copy of its own, and the log says so at start.
+Everybody runs the same program from the image, and such a folder takes only a few megabytes. The log says so at start. [What a server needs](engineering.md#what-a-server-needs) explains the other cases.
 
 People who are not admins have limits. They can sign in to Grok Build while fewer than 40 folders of Google and GitHub accounts are in use, the [volume has room](engineering.md#limits-for-members) and fewer than five sign-ins to it are open. They can check a connection five times a minute. A folder of a Google or GitHub account that nobody used for 14 days is emptied, and its owner signs in to Grok Build again. The numbers are in [limits.ts](../apps/server/src/limits.ts).
 

@@ -49,7 +49,7 @@ const install = (models: string) => machine.install('opt/grok', script({ models 
 
 test('unpacks the program once, for everybody to read and nobody to change', async () => {
 
-    const runtime = await shareRuntime({ executable: await install(UNPACKS + say(SIGNED_OUT)) });
+    const runtime = (await shareRuntime({ executable: await install(UNPACKS + say(SIGNED_OUT)) }))!;
 
     expect(dirname(runtime)).toBe(tmpdir());
     expect(await readdir(runtime)).toEqual(['1d9e']);
@@ -61,8 +61,15 @@ test('unpacks the program once, for everybody to read and nobody to change', asy
     expect(await left()).toHaveLength(1);
 });
 
+test('is not needed when the CLI is a single program, as on Linux', async () => {
+
+    expect(await shareRuntime({ executable: await install(say(SIGNED_OUT)) })).toBeUndefined();
+    expect(await left()).toEqual([]);
+});
+
 test.each([
-    ['unpacks nothing', 'mkdir -p "$GROK_AGENT_HOST_RUNTIME_DIR/1d9e"\n', 'the CLI unpacked nothing'],
+    ['unpacks something else', 'mkdir -p "$GROK_AGENT_HOST_RUNTIME_DIR/1d9e"\n', 'did not unpack its program'],
+    ['unpacks into the home', 'mkdir -p "$HOME/.grok/runtime"\n', 'did not unpack its program'],
     ['cannot unpack', 'echo "grok: No space left on device" >&2\nexit 1\n', 'the CLI ended with code 1: grok: No space left on device'],
     ['does not work with what is there', UNPACKS + 'if [ ! -f "$r/.host-1d9e" ]; then\necho "grok: Permission denied" >&2\nexit 1\nfi\n', 'code 1: grok: Permission denied'],
     ['still makes a copy of its own', UNPACKS + 'if [ ! -f "$r/.host-1d9e" ]; then mkdir -p "$HOME/.grok/runtime"; fi\n', 'a copy of its own'],
@@ -107,7 +114,7 @@ test.skipIf(!canSwitch)('root lets one system user unpack it and keeps the files
     await chmod(executable, 0o755);
     await chmod(log, 0o666);
 
-    const runtime = await shareRuntime({ executable, runAs: { uid: 29_998, gid: 29_998 }, tryAs: { uid: 29_999, gid: 29_999 } });
+    const runtime = (await shareRuntime({ executable, runAs: { uid: 29_998, gid: 29_998 }, tryAs: { uid: 29_999, gid: 29_999 } }))!;
 
     expect(await readFile(log, 'utf8')).toBe('29998 1000 program changeable\n29999 1000 program locked\n');
 

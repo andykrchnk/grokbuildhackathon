@@ -5,7 +5,7 @@ import { DEMO_LIMITS } from '@repo/types';
 // How much of this server the accounts that anybody can create with Google or GitHub may take. Everybody
 // shares one container and one volume, so one stranger must not be able to fill them.
 
-/** Grok folders that hold something, of all accounts together. Each one takes about 15 MB of the volume with everybody's projects, as long as all users share one unpacked CLI. */
+/** Grok folders that hold something, of all accounts together. Each one takes up to about 15 MB of the volume with everybody's projects, as long as no home gets a copy of the CLI. */
 export const MAX_GROK_FOLDERS = 40;
 
 /** After this long without use, the Grok folder of an account is emptied. Its owner only has to sign in again. */

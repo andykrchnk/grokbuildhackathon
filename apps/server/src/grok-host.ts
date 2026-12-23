@@ -141,12 +141,19 @@ export interface ShareGrokOptions {
     share?: typeof SYSTEM.share;
 }
 
+/** How the users of a server get the large program of the CLI. */
+type Program = {
+    /** The one that everybody shares; absent when there is none to share. */
+    runtime?: string;
+    /** Whether each home gets a copy of its own, which takes room on the volume. */
+    isCopied: boolean;
+};
+
 /**
  * Unpacks the large program of the CLI once for all users of a server that runs as root, outside the volume with
- * their folders. Returns undefined when that does not work, and each home then gets a copy of its own. The log says
- * which of both it is. Never rejects.
+ * their folders. When that does not work, each home gets a copy of its own. The log says which of both it is. Never rejects.
  */
-export async function shareGrok({ executable, firstUid, share = SYSTEM.share }: ShareGrokOptions, signal?: AbortSignal) {
+export async function shareGrok({ executable, firstUid, share = SYSTEM.share }: ShareGrokOptions, signal?: AbortSignal): Promise<Program> {
 
     // The last ones of these numbers, so nobody who uses this server is one of the two.
     const systemUser = (place: number) => ({ uid: firstUid + GROK_UIDS - place, gid: firstUid + GROK_UIDS - place });
@@ -155,16 +162,16 @@ export async function shareGrok({ executable, firstUid, share = SYSTEM.share }: 
 
         const runtime = await share({ executable, runAs: systemUser(1), tryAs: systemUser(2) }, signal);
 
-        console.log('All users share one unpacked copy of Grok Build.');
+        console.log(runtime ? 'All users share one unpacked copy of Grok Build.' : 'Grok Build is a single program here, so no user gets a copy of it.');
 
-        return runtime;
+        return { runtime, isCopied: false };
     } catch (error) {
 
         const reason = signal?.aborted ? 'it took too long' : error instanceof Error ? error.message : 'unknown error';
 
         console.error('Users cannot share one unpacked copy of Grok Build, so each of them gets a copy of about 350 MB on the volume: ' + reason + '.');
 
-        return undefined;
+        return { isCopied: true };
     }
 }
 
@@ -214,7 +221,7 @@ export interface ServerGrok extends GrokHost {
      * that need not separate it. Throws with the reason for the operator when there can be none.
      */
     operatorUser(loginHome?: string): Promise<GrokSetup['runAs']>;
-    /** The large program that everybody shares, also for the CLI of the operator; undefined where each home gets a copy of its own. */
+    /** The large program that everybody shares, also for the CLI of the operator; undefined where there is none to share. */
     runtime(): Promise<string | undefined>;
 }
 
@@ -401,16 +408,16 @@ export function createServerGrok({ executable, homes, firstUid, production, uid 
      * The program that everybody shares. It is unpacked when `tidy` or the first user asks for it and not before,
      * because the check of the CAD compiler comes first, which has a time limit and needs the processor.
      */
-    async function runtime() {
+    async function getProgram(): Promise<Program> {
 
         // As one and the same system user, anybody could change it.
-        if (!root || !executable || !(await works(executable))) return undefined;
+        if (!root || !executable || !(await works(executable))) return { isCopied: true };
 
         return (shared ??= shareGrok({ executable, firstUid, share: system.share }));
     }
 
     /** Whether there is no room for one more account. A folder that was emptied only keeps its system user and takes none. */
-    async function isFull(path: string, program: string | undefined) {
+    async function isFull(path: string, { isCopied }: Program) {
 
         const folders = (await readdir(homes).catch(() => [])).filter(accountOf).map((name) => join(homes, name));
 
@@ -424,7 +431,7 @@ export function createServerGrok({ executable, homes, firstUid, production, uid 
         const { free, total } = await space(homes);
 
         // The CLI would write until nothing is left for the projects of the others.
-        return isAlmostFull({ free: program ? free : free - COPY_BYTES, total });
+        return isAlmostFull({ free: isCopied ? free - COPY_BYTES : free, total });
     }
 
     /** Whether a home would get an own copy of the program that the volume cannot take. That can also happen to somebody who is signed in already. */
@@ -511,7 +518,7 @@ export function createServerGrok({ executable, homes, firstUid, production, uid 
 
             if (!prepare) return { executable, loginHome };
 
-            const program = await runtime();
+            const program = await getProgram();
 
             try {
 
@@ -521,13 +528,13 @@ export function createServerGrok({ executable, homes, firstUid, production, uid 
 
                     if (limited && (await isFull(loginHome, program))) return { problem: FULL };
 
-                    if (!program && (await hasNoRoomForCopy(loginHome))) return { problem: FULL };
+                    if (program.isCopied && (await hasNoRoomForCopy(loginHome))) return { problem: FULL };
 
                     const runAs = await makeFolder(loginHome);
 
                     if (ACCOUNT.test(owner)) ready.add(loginHome);
 
-                    return { executable, loginHome, runtime: program, runAs };
+                    return { executable, loginHome, runtime: program.runtime, runAs };
                 });
             } catch (error) {
 
@@ -551,7 +558,7 @@ export function createServerGrok({ executable, homes, firstUid, production, uid 
 
             return user;
         },
-        runtime,
+        runtime: async () => (await getProgram()).runtime,
         async forget(owner, { forever = false } = {}) {
 
             const path = folderOf(owner);
@@ -587,9 +594,9 @@ export function createServerGrok({ executable, homes, firstUid, production, uid 
             const last = shared;
 
             // What went wrong the last time can work now.
-            if (last && !(await last) && shared === last) shared = undefined;
+            if (last && (await last).isCopied && shared === last) shared = undefined;
 
-            const program = await runtime();
+            const { isCopied } = await getProgram();
 
             const attempt = (work: () => Promise<void>) => inTurn(work).catch((error: unknown) => console.error('Could not clean a Grok Build folder', reasonOf(error)));
 
@@ -608,7 +615,7 @@ export function createServerGrok({ executable, homes, firstUid, production, uid 
 
                 await attempt(async () => {
 
-                    if (program && !isTaken()) await removeCopy(path);
+                    if (!isCopied && !isTaken()) await removeCopy(path);
                 });
 
                 await attempt(async () => {

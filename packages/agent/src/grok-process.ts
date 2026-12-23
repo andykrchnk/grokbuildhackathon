@@ -7,7 +7,7 @@ import type { RunAs } from './index.ts';
 
 type Surroundings = {
     apiKey?: string;
-    /** The unpacked program that everybody shares; without it the CLI unpacks one of 350 MB into the home. */
+    /** The unpacked program that everybody shares; without it, the CLI for macOS unpacks one of 350 MB into the home. */
     runtime?: string;
 };
 

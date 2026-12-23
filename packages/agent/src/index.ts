@@ -89,7 +89,7 @@ export interface CliSetup {
      * reach the tool, such as PATH and the proxy, never a key. A server leaves it out.
      */
     env?: Environment;
-    /** The unpacked program of Grok Build that everybody on a server shares, from `$$grok.shareRuntime`. Without it, each home gets a copy of its own. */
+    /** The unpacked program of Grok Build that everybody on a server shares, from `$$grok.shareRuntime`. Without it, a CLI that has something to unpack puts a copy into each home. */
     runtime?: string;
     /** The owner of the home. A server that runs as root always gives it, because no tool may run as root. */
     runAs?: RunAs;

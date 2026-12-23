@@ -8,7 +8,8 @@ import { environment } from './grok-process.ts';
 
 import type { RunAs } from './index.ts';
 
-// The CLI is a small program that unpacks a large one, of 350 MB, into every home. One copy is enough for everybody.
+// Some builds of the CLI, such as the one for macOS, are a small program that unpacks a large one, of 350 MB, into every
+// home. One copy is enough for everybody. The one for Linux is a single program that unpacks nothing.
 // It cannot be part of an image: that keeps the times of the files only in whole seconds, and the CLI would unpack it again.
 
 const UNPACK_TIME = 60_000;
@@ -101,7 +102,8 @@ export type RuntimeOptions = {
 
 /**
  * Unpacks the large program once for everybody, into a new folder for temporary files that goes away with this server.
- * Returns the folder only after the CLI worked with it for `tryAs`. Throws with the reason for the log.
+ * Returns the folder only after the CLI worked with it for `tryAs`, and nothing when this CLI has nothing to unpack.
+ * Throws with the reason for the log.
  */
 export async function shareRuntime({ executable, runAs, tryAs = runAs }: RuntimeOptions, signal?: AbortSignal) {
 
@@ -115,9 +117,16 @@ export async function shareRuntime({ executable, runAs, tryAs = runAs }: Runtime
             await give(runtime, runAs);
         }
 
-        await tryModels({ executable, runtime, runAs }, UNPACK_TIME, signal);
+        const { hasOwnCopy } = await tryModels({ executable, runtime, runAs }, UNPACK_TIME, signal);
 
-        if (!(await hasProgram(runtime))) throw new Error('the CLI unpacked nothing');
+        if (!hasOwnCopy && !(await readdir(runtime)).length) {
+
+            await removeFolder(runtime);
+
+            return undefined;
+        }
+
+        if (!(await hasProgram(runtime))) throw new Error('the CLI did not unpack its program there');
 
         await lock(runtime, runAs && ROOT);
 
