@@ -195,11 +195,12 @@ export function SignInScreen({ providers, passwords, ended }: SignInScreenProps)
                         {error && <FieldError errors={[{ message: error }]} />}
                     </div>
                     <footer className={cn('flex flex-col items-start gap-2 text-muted-foreground', typeClass('caption'))}>
-                        <p>{providers.length ? 'New here? Your account is created when you first sign in.' : 'Access is limited to invited accounts.'}</p>
-                        {providers.length > 0 && (
+                        {providers.length ? (
                             <p className="text-pretty">
                                 {env.VITE_APP_NAME} is a demo, not a finished product. You get one project of up to {DEMO_LIMITS.megabytes}&nbsp;MB.
                             </p>
+                        ) : (
+                            <p>Access is limited to invited accounts.</p>
                         )}
                         <Link to="/privacy" className="py-1 underline underline-offset-4 transition-colors duration-80 hover:text-foreground">
                             Privacy
