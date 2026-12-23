@@ -1,4 +1,4 @@
-# Strip Cursor agent attribution so commits stay the human git identity.
-# Cursor injects this trailer even when user.name is set.
-grep -v -E '^Co-authored-by: Cursor( Agent)? <cursoragent@cursor.com>[[:space:]]*$' "$1" > "$1.stripped"
+# Strip AI agent attribution so commits stay the human git identity.
+# Cursor and Claude inject these trailers even when user.name is set.
+grep -v -i -E '^Co-authored-by: (Cursor|Claude)( [^<]*)?<[^>]*@(cursor|anthropic)\.com>[[:space:]]*$|^(🤖 )?Generated with \[?(Claude|Cursor)|^Claude-Session:' "$1" > "$1.stripped" || true
 mv "$1.stripped" "$1"
