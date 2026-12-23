@@ -7,6 +7,7 @@ import { createAuth } from './auth.ts';
 import { createHttpHandler, type HttpOptions } from './http.ts';
 import { createMemoryDb } from './memory-db.ts';
 import { createChallenges, createPasskeys, PASSKEYS_COLLECTION } from './passkeys.ts';
+import { createPlaces } from './places.ts';
 
 const PASSWORD = 'correct horse battery';
 
@@ -132,6 +133,7 @@ async function createSite({ users = ['ana', 'ben'], memory = createMemoryDb() }:
         app: { fetch: () => new Response('app') },
         root: '/nowhere',
         sandbox: {} as HttpOptions['sandbox'],
+        places: createPlaces(),
         auth,
         passkeys,
         production: true,
@@ -272,9 +274,9 @@ describe('passkeys', () => {
         const signedIn = await fresh.send('/auth/passkey/login', device.get(options));
 
         expect(signedIn.status).toBe(200);
-        expect(signedIn.body).toEqual({ username: 'ana' });
+        expect(signedIn.body).toEqual({ username: 'ana', name: 'ana', role: 'admin' });
         expect(signedIn.headers.get('set-cookie')).toMatch(/^tendon_session=.+; Path=\/; HttpOnly; SameSite=Strict; Max-Age=604800/);
-        expect((await fresh.send('/auth/me')).body).toEqual({ username: 'ana' });
+        expect((await fresh.send('/auth/me')).body).toEqual({ username: 'ana', name: 'ana', role: 'admin' });
         expect((await fresh.send('/auth/passkeys')).body.passkeys[0].lastUsedAt).toBeString();
 
         // Only its own collection is written.

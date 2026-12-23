@@ -4,7 +4,7 @@ import { generateAuthenticationOptions, generateRegistrationOptions, verifyAuthe
 import { decodeClientDataJSON } from '@simplewebauthn/server/helpers';
 import { z } from 'zod';
 
-import { PasswordZod, TOO_MANY_ATTEMPTS, type Auth } from './auth.ts';
+import { PasswordZod, RECENT_MS, TOO_MANY_ATTEMPTS, type Auth } from './auth.ts';
 import { passkeySite, readJson } from './request.ts';
 
 import type { Collection, Db } from 'mongodb';
@@ -37,9 +37,6 @@ export const PASSKEYS_COLLECTION = 'auth_passkeys';
 export const MAX_PASSKEYS = 10;
 
 const CHALLENGE_MS = 5 * 60 * 1000;
-
-// Someone who signed in this recently may add a passkey without the password.
-const RECENT_MS = 10 * 60 * 1000;
 
 const MAX_BODY_BYTES = 16 * 1024;
 
@@ -193,7 +190,9 @@ const WRONG_HOST = 'Passkeys do not work on this address.';
 
 const EXPIRED = 'That took too long. Try again.';
 
-const UNKNOWN = 'This passkey is not known here. Sign in with your password.';
+const UNKNOWN = 'This passkey is not known here. Choose another way to sign in.';
+
+const NO_PASSWORD = 'Passkeys are for accounts with a password.';
 
 const NOT_ADDED = 'The passkey could not be added. Try again.';
 
@@ -234,6 +233,16 @@ export function createPasskeys({ auth, db, rpName = 'TendonAI' }: { auth: Auth; 
     function publicView({ id, name, createdAt, lastUsedAt }: PasskeyDocument) {
 
         return { id, name, createdAt: createdAt.toISOString(), ...(lastUsedAt ? { lastUsedAt: lastUsedAt.toISOString() } : {}) };
+    }
+
+    /** Whose passkeys a request is about. An account from Google or GitHub has no password that could protect adding one. */
+    function ownerOf(request: Request) {
+
+        const session = auth.readSession(request);
+
+        if (!session) return { refused: refuse(401, NOT_SIGNED_IN) };
+
+        return auth.isAllowed(session.username) ? session : { refused: refuse(403, NO_PASSWORD) };
     }
 
     async function signInOptions(request: Request) {
@@ -302,18 +311,18 @@ export function createPasskeys({ auth, db, rpName = 'TendonAI' }: { auth: Auth; 
 
     async function list(request: Request) {
 
-        const session = auth.readSession(request);
+        const session = ownerOf(request);
 
-        if (!session) return refuse(401, NOT_SIGNED_IN);
+        if ('refused' in session) return session.refused;
 
         return Response.json({ passkeys: (await listFor(session.username)).map(publicView), limit: MAX_PASSKEYS });
     }
 
     async function addOptions(request: Request) {
 
-        const session = auth.readSession(request);
+        const session = ownerOf(request);
 
-        if (!session) return refuse(401, NOT_SIGNED_IN);
+        if ('refused' in session) return session.refused;
 
         const site = passkeySite(request);
 
@@ -361,9 +370,9 @@ export function createPasskeys({ auth, db, rpName = 'TendonAI' }: { auth: Auth; 
 
     async function add(request: Request) {
 
-        const session = auth.readSession(request);
+        const session = ownerOf(request);
 
-        if (!session) return refuse(401, NOT_SIGNED_IN);
+        if ('refused' in session) return session.refused;
 
         const site = passkeySite(request);
 
@@ -441,9 +450,9 @@ export function createPasskeys({ auth, db, rpName = 'TendonAI' }: { auth: Auth; 
 
     async function rename(request: Request) {
 
-        const session = auth.readSession(request);
+        const session = ownerOf(request);
 
-        if (!session) return refuse(401, NOT_SIGNED_IN);
+        if ('refused' in session) return session.refused;
 
         const json = await readJson(request, MAX_BODY_BYTES);
 
@@ -462,9 +471,9 @@ export function createPasskeys({ auth, db, rpName = 'TendonAI' }: { auth: Auth; 
 
     async function remove(request: Request) {
 
-        const session = auth.readSession(request);
+        const session = ownerOf(request);
 
-        if (!session) return refuse(401, NOT_SIGNED_IN);
+        if ('refused' in session) return session.refused;
 
         const json = await readJson(request, MAX_BODY_BYTES);
 

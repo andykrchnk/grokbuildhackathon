@@ -1,9 +1,11 @@
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 
+import { $$experiment } from '@repo/harness';
 import { IdentifierZod } from '@repo/types';
 
 import { $$designs, requireDb } from './designs.ts';
+import { isMissing, locate, type Storage } from './locate.ts';
 
 import type { Db } from 'mongodb';
 
@@ -19,7 +21,7 @@ export interface Identity {
     workspace: Workspace;
 }
 
-export interface Caller {
+export interface Caller extends Storage {
     db?: Db;
     workspace: Workspace;
 }
@@ -27,6 +29,31 @@ export interface Caller {
 const TargetZod = z.object({ designId: IdentifierZod.optional(), experimentId: IdentifierZod.optional() });
 
 const refuse = (message: string) => new TRPCError({ code: 'NOT_FOUND', message });
+
+/** Whether there are files of an experiment that no design knows. They come from a script of the operator. */
+async function hasFiles(caller: Caller, experimentId: string) {
+
+    try {
+
+        await $$experiment.get(await locate(caller, experimentId));
+
+        return true;
+    } catch (error) {
+
+        if (isMissing(error)) return false;
+        throw error;
+    }
+}
+
+async function reachesExperiment(caller: Caller, experimentId: string) {
+
+    const design = caller.db && (await $$designs.ownerOf({ db: caller.db, experimentId }));
+
+    if (design) return (design.workspace ?? 'team') === caller.workspace;
+
+    // Only what really exists is the team's. Otherwise the team could tell a foreign experiment from an unknown one.
+    return caller.workspace === 'team' && hasFiles(caller, experimentId);
+}
 
 /** Refuses a design or an experiment of another workspace in the words used for one that does not exist. True when the request named one. */
 export async function assertReach(caller: Caller, input: unknown) {
@@ -44,13 +71,7 @@ export async function assertReach(caller: Caller, input: unknown) {
         if (!design || (design.workspace ?? 'team') !== caller.workspace) throw refuse('Design not found');
     }
 
-    if (experimentId) {
-
-        // One without a design comes from a script of the operator, so it is the team's.
-        const design = caller.db && (await $$designs.ownerOf({ db: caller.db, experimentId }));
-
-        if ((design?.workspace ?? 'team') !== caller.workspace) throw refuse('Experiment or snapshot not found');
-    }
+    if (experimentId && !(await reachesExperiment(caller, experimentId))) throw refuse('Experiment or snapshot not found');
 
     return Boolean(designId || experimentId);
 }

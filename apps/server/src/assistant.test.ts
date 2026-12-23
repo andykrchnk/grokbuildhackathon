@@ -121,7 +121,7 @@ async function setup(reply?: (input: AskInput) => Promise<string>) {
 
     const ctx = { ...createContext(root, provider), db };
 
-    const { id: designId } = await $$designs.create({ db, name: 'Žeriav' });
+    const { id: designId } = await $$designs.create({ db, workspace: 'team', name: 'Žeriav' });
 
     const experimentId = crypto.randomUUID();
 
@@ -431,7 +431,7 @@ describe('suggestions', () => {
 
                 const { ctx, db, assistant, asked } = await setup(async () => reply);
 
-                const { id: designId } = await $$designs.create({ db });
+                const { id: designId } = await $$designs.create({ db, workspace: 'team' });
 
                 await assistant.name({ ctx, designId, prompt: 'navrhni malý stolný žeriav s otočnou vežou, výložníkom a hákom. Veža sa má otáčať.' });
 
@@ -527,6 +527,28 @@ describe('completions', () => {
         expect(asked).toHaveLength(2);
     });
 
+    test('are remembered for each person, because each one pays for their own', async () => {
+
+        const { ctx, db, asked, designId } = await setup(async () => '{"word":"Rameno","rest":""}');
+
+        const own = 'acct:3f1c9a52-7d0e-4c1b-9a63-5b1f0c2d4e6f' as const;
+
+        // The same name and nothing else yet, so the prototype reads the same as the one of the team.
+        const { id: ownId } = await $$designs.create({ db, workspace: own, name: 'Žeriav' });
+
+        const people = [
+            { designId, caller: appRouter.createCaller({ ...ctx, user: 'ana' }) },
+            { designId, caller: appRouter.createCaller({ ...ctx, user: 'ben' }) },
+            { designId: ownId, caller: appRouter.createCaller({ ...ctx, user: own, workspace: own }) },
+        ];
+
+        for (const calls of [3, 3]) {
+
+            for (const person of people) expect(await person.caller.agent.complete({ designId: person.designId, draft: 'Predĺž Ram' })).toEqual({ completion: 'eno' });
+            expect(asked).toHaveLength(calls);
+        }
+    });
+
     test('an empty draft offers the first stored suggestion', async () => {
 
         const { caller, asked, designId, talk } = await setup(async () => answer);
@@ -564,7 +586,7 @@ describe('completions', () => {
 
         const hangup = new AbortController();
 
-        const others = await Promise.all(Array.from({ length: 7 }, (_, index) => $$designs.create({ db, name: 'Design ' + index })));
+        const others = await Promise.all(Array.from({ length: 7 }, (_, index) => $$designs.create({ db, workspace: 'team', name: 'Design ' + index })));
 
         const waiting = others.slice(0, 6).map(({ id }) => assistant.complete({ ctx, designId: id, draft: 'Pridaj', signal: hangup.signal }));
 

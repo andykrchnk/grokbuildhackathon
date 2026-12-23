@@ -7,7 +7,12 @@ import { afterAll, expect, test } from 'bun:test';
 import { $$experiment, $$harness, type ExportFormat } from '@repo/harness';
 import { DesignFormatError } from '@repo/types';
 
+import { $$designs } from './designs.ts';
 import { exportResponse } from './export.ts';
+import { createPlaces } from './places.ts';
+import { createFakeDb } from './test-db.ts';
+
+import type { Workspace } from './access.ts';
 
 // The STEP case uses the real CAD runner on the reference wheel.
 process.env.CAD_RUNTIME ??= 'process';
@@ -155,7 +160,8 @@ test('the export route answers with a named attachment and rejects bad requests'
 
     const target = await experiment();
 
-    const call = (query: string, method = 'GET') => exportResponse(new Request('http://localhost/export?' + query, { method }), { store: { root } });
+    const call = (query: string, method = 'GET') =>
+        exportResponse(new Request('http://localhost/export?' + query, { method }), { store: { root }, places: createPlaces(), workspace: 'team' });
 
     const ok = await call(`experimentId=${target.experimentId}&format=stl`);
 
@@ -185,6 +191,40 @@ test('the export route answers with a named attachment and rejects bad requests'
     expect(typeof ((await invalid.json()) as { error: unknown }).error).toBe('string');
 
     await expect($$harness.exportDesign({ ...target, runtime: null }, 'obj' as ExportFormat)).rejects.toBeInstanceOf(DesignFormatError);
+});
+
+test('a design is exported only for its own workspace, and nobody else learns that it exists', async () => {
+
+    const target = await experiment();
+
+    await savePreview(target);
+
+    const { db } = createFakeDb();
+
+    const owner = 'acct:3f1c9a52-7d0e-4c1b-9a63-5b1f0c2d4e6f';
+
+    const { id: designId } = await $$designs.create({ db, workspace: owner });
+
+    await $$designs.reserveExperiment({ db, designId, experimentId: target.experimentId });
+
+    const ask = async (workspace: Workspace, experimentId: string) => {
+
+        const response = await exportResponse(new Request(`http://localhost/export?experimentId=${experimentId}&format=stl`), {
+            store: { root },
+            places: createPlaces(),
+            db,
+            workspace,
+        });
+
+        return { status: response.status, text: await response.text() };
+    };
+
+    const unknown = await ask(owner, crypto.randomUUID());
+
+    expect(unknown.status).toBe(404);
+    expect(await ask('acct:9a63c1b4-1111-4c1b-9a63-5b1f0c2d4e6f', target.experimentId)).toEqual(unknown);
+    expect(await ask('team', target.experimentId)).toEqual(unknown);
+    expect((await ask(owner, target.experimentId)).status).toBe(200);
 });
 
 test('an earlier iteration is exported as it was saved, not as the design is now', async () => {
@@ -217,7 +257,13 @@ test('an earlier iteration is exported as it was saved, not as the design is now
         },
     };
 
-    const call = (query: string) => exportResponse(new Request(`http://localhost/export?experimentId=${target.experimentId}&${query}`), { store: { root }, sandbox });
+    const call = (query: string) =>
+        exportResponse(new Request(`http://localhost/export?experimentId=${target.experimentId}&${query}`), {
+            store: { root },
+            places: createPlaces(),
+            workspace: 'team',
+            sandbox,
+        });
 
     const earlier = await call(`format=stl&iterationId=${iterationId}`);
 

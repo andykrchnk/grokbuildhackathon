@@ -10,6 +10,7 @@ import { $$designs } from './designs.ts';
 import { createHttpHandler, type HttpOptions } from './http.ts';
 import { openLocalDb } from './local-db.ts';
 import { createLocalSignIn, openLocalAccount, readAgentEnv, readCliEnv } from './local-mode.ts';
+import { createPlaces } from './places.ts';
 
 const folder = await mkdtemp(join(tmpdir(), 'local-mode-'));
 
@@ -17,7 +18,7 @@ afterAll(() => rm(folder, { recursive: true, force: true }));
 
 const auth = createAuth({ ALLOWED_USERS: 'local:' + (await Bun.password.hash('correct horse battery')), SESSION_SECRET: 's'.repeat(40) })!;
 
-const options = { app: { fetch: () => new Response('app') }, root: folder, sandbox: {} as HttpOptions['sandbox'], auth, production: false };
+const options = { app: { fetch: () => new Response('app') }, root: folder, sandbox: {} as HttpOptions['sandbox'], places: createPlaces(), auth, production: false };
 
 /** Every file an entry point loads, and every package those files import. */
 async function importsOf(entry: string) {
@@ -241,7 +242,7 @@ describe('local data', () => {
 
         const first = openLocalDb(file);
 
-        const design = await $$designs.create({ db: first.db, name: 'Rover' });
+        const design = await $$designs.create({ db: first.db, workspace: 'team', name: 'Rover' });
 
         await first.close();
         expect(await readFile(file, 'utf8')).toContain('$date');
@@ -249,7 +250,7 @@ describe('local data', () => {
 
         const second = openLocalDb(file);
 
-        expect(await $$designs.list({ db: second.db })).toEqual([design]);
+        expect(await $$designs.list({ db: second.db, workspace: 'team' })).toEqual([design]);
         expect(await $$designs.nextSeq({ db: second.db, designId: design.id })).toBe(1);
 
         // Without closing, a write still reaches the file shortly after.

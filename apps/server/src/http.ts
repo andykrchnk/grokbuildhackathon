@@ -1,9 +1,12 @@
+import { chmod, mkdir } from 'node:fs/promises';
 import { normalize, resolve, sep } from 'node:path';
 
 import { $$experiment, $$harness, type DesignSandbox } from '@repo/harness';
 
+import { createAccountEraser } from './account-erase.ts';
 import { createAuth, type Auth, type SessionRevocations } from './auth.ts';
 import { checkCadIsolation } from './cad-guard.ts';
+import { createCleanUp, keepClean } from './clean-up.ts';
 import { createConnections, type ConnectionsOptions } from './connections.ts';
 import { exportResponse } from './export.ts';
 import { createApp, createContext } from './index.ts';
@@ -11,6 +14,8 @@ import { createPasskeys, type Passkeys } from './passkeys.ts';
 import { isLoopbackAddress, isLoopbackRequest } from './request.ts';
 
 import type { Db } from 'mongodb';
+import type { Workspace } from './access.ts';
+import type { Places } from './places.ts';
 import type { Snapshots } from './snapshots.ts';
 
 // Everything the production server (main.ts) and the local development server (local.ts)
@@ -22,12 +27,20 @@ type Env = Readonly<Record<string, string | undefined>>;
 /** Answers an extra sign-in route, or undefined when the request is not for it. Only the local development mode has one. */
 export type ExtraSignIn = (request: Request, peer: string | undefined) => Response | undefined | Promise<Response | undefined>;
 
+/** Deletes an account from Google or GitHub with everything in it. */
+export type EraseAccount = (id: string) => Promise<void>;
+
 export interface HttpOptions {
     app: { fetch(request: Request): Response | Promise<Response> };
     root: string;
+    db?: Db;
     snapshots?: Snapshots;
     sandbox: DesignSandbox;
+    /** Who has what going on. The app has to count with the same. */
+    places: Places;
+    /** Without it nobody signs in, and everything belongs to the team. */
     auth?: Auth;
+    eraseAccount?: EraseAccount;
     passkeys?: Passkeys;
     extraSignIn?: ExtraSignIn;
     /** Folder of the built web app; locally Vite serves the pages. */
@@ -136,25 +149,84 @@ function crossSite(request: Request) {
 // How long a live stream may go on after its session ended.
 const SESSION_CHECK_MS = 15_000;
 
-/** The same request, cut off once its session ends: a live stream outlasts the check at its start. */
-export function whileSignedIn(request: Request, auth: Auth, every = SESSION_CHECK_MS) {
+interface SignedInOptions {
+    auth: Pick<Auth, 'readSession'>;
+    places: Pick<Places, 'whenClosed'>;
+    respond: (request: Request, workspace: Workspace) => Response | Promise<Response>;
+    every?: number;
+}
+
+/**
+ * Answers a request of somebody who is signed in, and breaks it off when their account is deleted. A live
+ * stream outlasts the check at its start, so it is also cut off once its session ends. The answer tells what
+ * is a stream, however its address was written.
+ */
+export async function whileSignedIn(request: Request, { auth, places, respond, every = SESSION_CHECK_MS }: SignedInOptions) {
+
+    const session = auth.readSession(request);
+
+    if (!session) return Response.json({ error: 'Not signed in' }, { status: 401 });
 
     const controller = new AbortController();
+
+    const signal = AbortSignal.any([request.signal, controller.signal]);
+
+    const forget = places.whenClosed(session.workspace, () => controller.abort());
+
+    let response: Response;
+
+    try {
+
+        response = await respond(new Request(request, { signal }), session.workspace);
+    } catch (error) {
+
+        forget();
+        throw error;
+    }
+
+    if (signal.aborted || !response.body || !response.headers.get('content-type')?.startsWith('text/event-stream')) {
+
+        forget();
+
+        return response;
+    }
 
     const check = setInterval(() => {
 
         if (!auth.readSession(request)) controller.abort();
     }, every).unref();
 
-    const signal = AbortSignal.any([request.signal, controller.signal]);
+    // No signal tells that a stream ended by itself, so it goes through here.
+    const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
 
-    signal.addEventListener('abort', () => clearInterval(check), { once: true });
+    void response.body
+        .pipeTo(writable)
+        .catch(() => undefined)
+        .finally(() => {
 
-    return new Request(request, { signal });
+            clearInterval(check);
+            forget();
+        });
+
+    return new Response(readable, response);
 }
 
 /** Routes one request. `peer` is the address the connection came from. */
-export async function createHttpHandler({ app, root, snapshots, sandbox, auth, passkeys, extraSignIn, webDist, localOnly = false, production }: HttpOptions) {
+export async function createHttpHandler({
+    app,
+    root,
+    db,
+    snapshots,
+    sandbox,
+    places,
+    auth,
+    eraseAccount,
+    passkeys,
+    extraSignIn,
+    webDist,
+    localOnly = false,
+    production,
+}: HttpOptions) {
 
     const headers = production ? Object.entries(await securityHeaders(webDist)) : [];
 
@@ -173,6 +245,14 @@ export async function createHttpHandler({ app, root, snapshots, sandbox, auth, p
                 return auth.logout(request);
             case 'GET /auth/me':
                 return auth.me(request);
+            case 'POST /auth/oauth/start':
+                return auth.startOAuth(request);
+            case 'GET /auth/callback/google':
+                return auth.finishOAuth(request, 'google');
+            case 'GET /auth/callback/github':
+                return auth.finishOAuth(request, 'github');
+            case 'POST /auth/account/delete':
+                return auth.deleteAccount(request, eraseAccount);
             case 'POST /auth/passkey/options':
                 return passkeys?.signInOptions(request);
             case 'POST /auth/passkey/login':
@@ -203,18 +283,12 @@ export async function createHttpHandler({ app, root, snapshots, sandbox, auth, p
 
         if (pathname.startsWith('/auth/')) return (await signInRoute(request, pathname, peer)) ?? Response.json({ error: 'Not found' }, { status: 404 });
 
-        if (pathname.startsWith('/trpc')) {
+        if (pathname.startsWith('/trpc') || pathname === '/export') {
 
-            if (auth && !auth.readSession(request)) return Response.json({ error: 'Not signed in' }, { status: 401 });
+            const respond = (allowed: Request, workspace: Workspace) =>
+                pathname === '/export' ? exportResponse(allowed, { store: { root }, snapshots, sandbox, places, db, workspace }) : app.fetch(allowed);
 
-            return app.fetch(auth && pathname === '/trpc/agent.events' ? whileSignedIn(request, auth) : request);
-        }
-
-        if (pathname === '/export') {
-
-            if (auth && !auth.readSession(request)) return Response.json({ error: 'Not signed in' }, { status: 401 });
-
-            return exportResponse(request, { store: { root }, snapshots, sandbox });
+            return auth ? whileSignedIn(request, { auth, places, respond }) : respond(request, 'team');
         }
 
         return serveWeb(request, webDist);
@@ -263,7 +337,7 @@ export interface StartOptions {
     hostname: string;
     port: number;
     /** Which AI providers there are and where the choice of each user is kept. */
-    connections: Omit<ConnectionsOptions, 'locked'>;
+    connections: Omit<ConnectionsOptions, 'locked' | 'mayUseServer'>;
     /** Lets everybody in without a sign-in, which is safe only for the person at this computer. */
     open?: boolean;
     /** Shares experiment files through the database; without it they stay in `root`. */
@@ -272,11 +346,55 @@ export interface StartOptions {
     extraSignIn?: (auth: Auth) => ExtraSignIn;
 }
 
+/** Closes the folder with everybody's designs to the other system users of a server that runs as root, which are the CAD compiler and the AI tools of its users. */
+export async function closeToOthers(root: string, uid = process.getuid?.()) {
+
+    if (uid !== 0) return;
+
+    await mkdir(root, { recursive: true });
+    await chmod(root, 0o700);
+}
+
 /** Prepares sign-in, designs and the CAD sandbox, then listens until it is told to stop. */
 export async function startServer({ env, db, closeDb, root, hostname, port, connections: choices, open = false, snapshots, extraSignIn }: StartOptions) {
 
     if (open && (env.NODE_ENV === 'production' || process.env.NODE_ENV === 'production' || !isLoopbackAddress(hostname)))
         exitWith('A server without sign-in must run on your own computer only.');
+
+    await closeToOthers(root).catch(() => exitWith('Could not close the folder in EXPERIMENTS_ROOT to other system users.'));
+
+    // One CAD sandbox for agent builds and STEP downloads.
+    const sandbox = $$harness.createSandbox();
+
+    // Where a design could read what the server knows, only people the operator chose may bring one.
+    const takesMembers = (await checkCadIsolation(env, { sandbox })) !== false;
+
+    let auth: Auth | undefined;
+
+    try {
+
+        auth = createAuth(env, { db, revocations: createRevocations(db), takesMembers });
+    } catch (error) {
+
+        exitWith('Invalid login configuration: ' + (error instanceof Error ? error.message : 'unknown error') + '.');
+    }
+
+    await auth?.restore().catch((error: unknown) => exitWith(`Could not load accounts and sign-outs (${error instanceof Error ? error.name : 'unknown error'}).`));
+
+    for (const way of auth?.ways() ?? []) console.log(way);
+
+    if (auth && !takesMembers) console.error('For that reason only admins can sign in.');
+
+    const connections = createConnections({ ...choices, locked: !auth && !open, mayUseServer: auth?.mayUseServer });
+
+    const context = { ...createContext(root, undefined, sandbox, connections, snapshots), db };
+
+    const { store, places, sessions } = context;
+
+    const eraser = auth && createAccountEraser({ accounts: auth.accounts, places, sessions, connections, store, snapshots, db });
+
+    // Accounts that were being deleted when the last server stopped go first, or their drafts would be stored again.
+    await eraser?.resume();
 
     // Runs that the last server left unfinished keep the version the user saw last.
     const recovered = await (snapshots ? snapshots.recoverDrafts() : $$experiment.recoverDrafts({ root })).catch((error: unknown) => {
@@ -288,31 +406,17 @@ export async function startServer({ env, db, closeDb, root, hostname, port, conn
 
     if (recovered.length) console.log('Kept the drafts of ' + recovered.length + ' interrupted runs.');
 
-    // One CAD sandbox for agent builds and STEP downloads.
-    const sandbox = $$harness.createSandbox();
-
-    let auth: Auth | undefined;
-
-    try {
-
-        auth = createAuth(env, createRevocations(db));
-    } catch (error) {
-
-        exitWith('Invalid login configuration: ' + (error instanceof Error ? error.message : 'unknown error') + '.');
-    }
-
-    await auth?.restore().catch((error: unknown) => exitWith(`Could not load sign-outs (${error instanceof Error ? error.name : 'unknown error'}).`));
-
-    const connections = createConnections({ ...choices, locked: !auth && !open });
-
-    const app = createApp({ ...createContext(root, undefined, sandbox, connections, snapshots), db }, (request) => auth?.readSession(request)?.username);
+    const app = createApp(context, auth?.identify);
 
     const handle = await createHttpHandler({
         app,
         root,
+        db,
         snapshots,
         sandbox,
+        places,
         auth,
+        eraseAccount: eraser?.erase,
         passkeys: auth && createPasskeys({ auth, db, rpName: env.VITE_APP_NAME?.trim() || undefined }),
         extraSignIn: auth && extraSignIn?.(auth),
         // A single-service deployment also serves the built web app; locally Vite does this.
@@ -320,8 +424,6 @@ export async function startServer({ env, db, closeDb, root, hostname, port, conn
         localOnly: open,
         production: env.NODE_ENV === 'production',
     });
-
-    checkCadIsolation(env);
 
     function listen() {
 
@@ -347,6 +449,8 @@ export async function startServer({ env, db, closeDb, root, hostname, port, conn
     const server = listen();
 
     console.log('Engineering server listening on', server.url.href);
+
+    keepClean(createCleanUp({ connections, eraser, store, snapshots, db }));
 
     // SIGHUP comes when somebody closes the terminal the server runs in.
     for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) {

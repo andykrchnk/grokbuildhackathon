@@ -5,6 +5,8 @@ import type { DesignSandbox, ExperimentStore } from '@repo/harness';
 import type { ExperimentEvent } from '@repo/types';
 
 import { createAssistant } from './assistant.ts';
+import { createPlaces } from './places.ts';
+import { createRoom } from './room.ts';
 import { createSessions } from './sessions.ts';
 
 import type { Connections } from './connections.ts';
@@ -15,7 +17,7 @@ import type { ServerContext } from './router.ts';
 // Keep a small handoff window per session. Durable history belongs to MongoDB.
 const handoffLimit = 128;
 
-/** `connections` finds the provider of each user; without it `provider` serves everybody. */
+/** `connections` finds the provider of each user; without it `provider` serves everybody. The workspace is the one of a server without sign-in. */
 export function createContext(root: string, provider?: AgentProvider, sandbox?: DesignSandbox, connections?: Connections, snapshots?: Snapshots): ServerContext {
 
     const source = connections?.provider ?? provider;
@@ -64,6 +66,9 @@ export function createContext(root: string, provider?: AgentProvider, sandbox?: 
 
     return {
         store,
+        workspace: 'team',
+        places: createPlaces(),
+        room: createRoom({ store, snapshots }),
         connections,
         snapshots,
         sessions: source && createSessions(store, source, sandbox, { snapshots }),

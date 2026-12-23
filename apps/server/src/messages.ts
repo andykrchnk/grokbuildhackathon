@@ -253,4 +253,10 @@ async function update({ db, id, patch, onlyOpen = false }: { db: Db; id: string;
     );
 }
 
-export const $$messages = { get, findUser, insertUser, insertReply, findReply, claimReply, withdraw, list, update, toChatMessage } as const;
+/** Erases the whole chat of a design for good. */
+async function eraseOf({ db, designId }: { db: Db; designId: string }) {
+
+    await (await collection({ db })).deleteMany({ designId });
+}
+
+export const $$messages = { get, findUser, insertUser, insertReply, findReply, claimReply, withdraw, list, update, eraseOf, toChatMessage } as const;

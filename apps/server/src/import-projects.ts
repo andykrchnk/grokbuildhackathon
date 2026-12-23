@@ -20,7 +20,7 @@ try {
 
     const snapshots = createSnapshots(database.db, root);
 
-    for (const project of await $$designs.list(database)) {
+    for (const project of await $$designs.list({ db: database.db, workspace: 'team' })) {
 
         if (!project.experimentId) continue;
 

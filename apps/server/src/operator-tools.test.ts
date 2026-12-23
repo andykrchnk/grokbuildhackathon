@@ -163,6 +163,7 @@ describe('the home folder of the tools', () => {
         ['belongs to root while the server does not', on, { owner: { uid: 0, gid: 0 }, uid: 1234 }, 'belongs to root'],
         ['belongs to somebody else', on, { uid: 1000 }, 'another system user'],
         ['belongs to the CAD compiler', { ...on, CAD_UID: '1234' }, {}, 'CAD compiler'],
+        ['belongs to another of its users', { ...on, CAD_UID: '1232' }, {}, 'CAD compiler'],
         ['belongs to a user of Grok Build', on, { owner: { uid: 20_003, gid: 20_003 } }, 'GROK_UID_BASE'],
         ['is not there', on, { owner: null }, 'is not a folder'],
         ['is the one of the server, which is root', { ...on, OWNER_TOOLS_HOME: undefined }, { owner: { uid: 0, gid: 0 } }, 'the home folder of this server'],

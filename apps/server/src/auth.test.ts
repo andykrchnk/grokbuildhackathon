@@ -29,8 +29,21 @@ describe('auth', () => {
     test('is off without users and refuses to start when required', () => {
 
         expect(createAuth({})).toBeUndefined();
-        expect(() => createAuth({ REQUIRE_AUTH: '1' })).toThrow();
-        expect(() => createAuth({ ...env, SESSION_SECRET: 'short' })).toThrow();
+        expect(() => createAuth({ REQUIRE_AUTH: '1' })).toThrow('ALLOWED_USERS is empty');
+        expect(() => createAuth({ ...env, SESSION_SECRET: 'short' })).toThrow('SESSION_SECRET');
+        // Somebody who names admins expects a sign-in.
+        expect(() => createAuth({ ADMIN_GITHUB_IDS: '1001' })).toThrow('GITHUB_CLIENT_ID');
+    });
+
+    test('works with a service alone, and never turns into a server without a sign-in', () => {
+
+        const service = { GITHUB_CLIENT_ID: 'id', GITHUB_CLIENT_SECRET: 'secret', PUBLIC_URL: 'https://app.example.com', SESSION_SECRET: env.SESSION_SECRET };
+
+        expect(createAuth({ ...service, REQUIRE_AUTH: '1' })?.ways()).toEqual(['Sign-in with GitHub is on.']);
+        expect(createAuth({ ...service, ...env })?.ways()).toEqual(['Sign-in with a username and password is on.', 'Sign-in with GitHub is on.']);
+
+        for (const broken of [{ SESSION_SECRET: '' }, { GITHUB_CLIENT_SECRET: '' }, { PUBLIC_URL: '' }, { ADMIN_GITHUB_IDS: 'owner' }, { MAX_ACCOUNTS: 'many' }])
+            expect(() => createAuth({ ...service, ...broken })).toThrow(Object.keys(broken)[0]);
     });
 
     test('signs in an allowed user and reads the session', async () => {
@@ -40,13 +53,16 @@ describe('auth', () => {
         const response = await login(auth, ' ANA ', 'correct horse battery');
 
         expect(response.status).toBe(200);
-        expect(await response.json()).toEqual({ username: 'ana' });
+        expect(await response.json()).toEqual({ username: 'ana', name: 'ana', role: 'admin' });
 
         const cookie = withCookie(response.headers.get('set-cookie'));
 
         expect(auth.readSession(cookie)?.username).toBe('ana');
         expect(Date.now() - auth.readSession(cookie)!.signedInAt).toBeLessThan(5000);
-        expect(await auth.me(cookie).json()).toEqual({ username: 'ana' });
+        expect(await auth.me(cookie).json()).toEqual({ username: 'ana', name: 'ana', role: 'admin' });
+        expect(auth.readSession(cookie)?.workspace).toBe('team');
+        expect(auth.mayUseServer('ana')).toBe(true);
+        expect(auth.mayUseServer('eve')).toBe(false);
     });
 
     test('rejects wrong passwords, unknown users and forged cookies', async () => {
@@ -124,7 +140,7 @@ describe('auth', () => {
 
         const revocations = { load: async () => saved, save: async (id: string) => void saved.push(id) };
 
-        const auth = createAuth(env, revocations)!;
+        const auth = createAuth(env, { revocations })!;
 
         const cookie = (await login(auth, 'ana', 'correct horse battery', '7.7.7.7')).headers.get('set-cookie');
 
@@ -132,7 +148,7 @@ describe('auth', () => {
         await auth.logout(withCookie(cookie));
         expect(auth.readSession(withCookie(cookie))).toBeUndefined();
 
-        const restarted = createAuth(env, revocations)!;
+        const restarted = createAuth(env, { revocations })!;
 
         await restarted.restore();
         expect(restarted.readSession(withCookie(cookie))).toBeUndefined();
@@ -160,7 +176,7 @@ describe('auth', () => {
             expect(response.status).toBe(200);
 
             // The email never leaves the server.
-            expect(await response.json()).toEqual({ username: 'ben' });
+            expect(await response.json()).toEqual({ username: 'ben', name: 'ben', role: 'admin' });
             expect(atob(response.headers.get('set-cookie')!.split('=')[1].split('.')[0])).not.toContain('@');
         }
 
@@ -177,7 +193,7 @@ describe('auth', () => {
 
             const response = await login(auth, name, 'correct horse battery', '11.0.0.1');
 
-            expect(await response.json()).toEqual({ username: 'ana+cad' });
+            expect(await response.json()).toMatchObject({ username: 'ana+cad' });
             expect(auth.readSession(withCookie(response.headers.get('set-cookie')))?.username).toBe('ana+cad');
         }
 
@@ -219,6 +235,8 @@ describe('auth', () => {
         expect(start(`ana+cad@a.example:${hash};ana+cad:${hash}`)).toThrow('ALLOWED_USERS entry 2 repeats the username of an earlier entry');
         expect(start(`ana smith:${hash}`)).toThrow('ALLOWED_USERS entry 1 needs a username');
         expect(start(`${'a'.repeat(41)}:${hash}`)).toThrow('needs a username');
+        // Nobody in the team can pass for an account of a service.
+        expect(start(`acct:3f1c9a52-7d0e-4c1b-9a63-5b1f0c2d4e6f:${hash}`)).toThrow('position 1');
         expect(start('ana:plain-password')).toThrow('ALLOWED_USERS has an invalid entry at position 1');
         expect(start(hash)).toThrow('position 1');
 
@@ -247,7 +265,24 @@ describe('auth', () => {
         expect(usernameOf('Ana+CAD@example.com')).toBe('ana+cad');
         expect(usernameOf('ana%cad@example.com')).toBeUndefined();
         expect(usernameOf('ana cad')).toBeUndefined();
+        expect(usernameOf('acct:ana')).toBeUndefined();
         expect(usernameOf('@example.com')).toBeUndefined();
+    });
+
+    test('a session from before accounts of services goes on, and nobody has an account that is not stored', () => {
+
+        const auth = createAuth(env)!;
+
+        const cookieOf = (username: string) => {
+
+            const payload = Buffer.from(JSON.stringify({ username, exp: 9999999999, at: 1, id: 'one' })).toString('base64url');
+
+            return withCookie(`tendon_session=${payload}.${createHmac('sha256', env.SESSION_SECRET).update(payload).digest('base64url')}`);
+        };
+
+        expect(auth.readSession(cookieOf('ana'))).toEqual({ username: 'ana', name: 'ana', role: 'admin', workspace: 'team', signedInAt: 1000 });
+        expect(auth.readSession(cookieOf('acct:3f1c9a52-7d0e-4c1b-9a63-5b1f0c2d4e6f'))).toBeUndefined();
+        expect(auth.readSession(cookieOf('team'))).toBeUndefined();
     });
 
     test('a cookie from before usernames is no longer valid', async () => {

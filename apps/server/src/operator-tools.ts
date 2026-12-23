@@ -53,7 +53,8 @@ function readSettings(env: Env): OperatorSettings | undefined {
 
     const users = usernamesIn(env.ALLOWED_USERS ?? '');
 
-    if (!users.length) throw new Error('nobody signs in to this server, so they cannot belong to one account. Set ALLOWED_USERS');
+    // The name in the settings is one of these, so the tools never belong to an account of Google or GitHub.
+    if (!users.length) throw new Error('they belong to one username with a password, and there is none. Set ALLOWED_USERS');
 
     const wanted = read(env, 'OWNER_TOOLS_USER')?.toLowerCase();
 
@@ -82,6 +83,9 @@ const SYSTEM = {
 
 /** Numbers that createServerGrok can give to the users, counted from GROK_UID_BASE. */
 const GROK_UIDS = 10_000;
+
+// One system user for each build that runs at the same time, see `places` in packages/cad/src/runtime.ts.
+const CAD_UIDS = 4;
 
 export interface OperatorToolsOptions {
     /** GROK_UID_BASE. */
@@ -119,9 +123,11 @@ async function findUser(home: string, env: Env, { firstUid, production, homeMayB
         return {};
     }
 
+    const compiler = Number(read(env, 'CAD_UID'));
+
     // Those run what other accounts asked for, and would share the sign-in with it.
-    if (String(uid) === read(env, 'CAD_UID'))
-        throw new Error(name + ' belongs to the system user of the CAD compiler, who runs the designs of everybody. Set CAD_UID and CAD_GID to another number');
+    if (compiler && uid >= compiler && uid < compiler + CAD_UIDS)
+        throw new Error(name + ' belongs to a system user of the CAD compiler, who runs the designs of everybody. Set CAD_UID and CAD_GID to another number');
 
     if (uid >= firstUid && uid < firstUid + GROK_UIDS)
         throw new Error(name + ' belongs to a system user that GROK_UID_BASE keeps for the Grok Build of other accounts. Give the folder to another one');

@@ -62,7 +62,7 @@ export function createAgentProvider(env: Env, runAs?: GrokSetup['runAs']): Agent
     }
 }
 
-/** The provider the environment sets up for everybody, with what the app shows about it. */
+/** The provider the environment sets up for the server, with what the app shows about it. */
 export function readServerProvider(env: Env, runAs?: GrokSetup['runAs']): ServerProvider | undefined {
 
     const provider = createAgentProvider(env, runAs);

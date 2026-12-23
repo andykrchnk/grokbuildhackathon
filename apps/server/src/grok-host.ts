@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { chmod, chown, lstat, mkdir, readdir, rm, stat } from 'node:fs/promises';
+import { chmod, chown, lstat, mkdir, readdir, rename, rm, stat, utimes } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import { promisify } from 'node:util';
 
@@ -7,6 +7,7 @@ import { $$grok, AgentError } from '@repo/agent';
 import type { AgentProblem } from '@repo/types';
 
 import { problem } from './connection-problems.ts';
+import { GROK_FOLDER_IDLE_MS, MAX_GROK_FOLDERS } from './limits.ts';
 
 // Where the Grok Build CLI of a user is, whose sign-in it uses and which system user runs it.
 
@@ -19,11 +20,28 @@ export interface GrokSetup {
     runAs?: { uid: number; gid: number };
 }
 
+export interface FindOptions {
+    /** Makes what a run or a sign-in needs. */
+    prepare?: boolean;
+    /** Refuses to do that while the accounts of this server fill it up already. */
+    limited?: boolean;
+}
+
 export interface GrokHost {
-    /** The setup of one user, or why there is none. `prepare` makes what a run or a sign-in needs. */
-    find(owner: string, options?: { prepare?: boolean }): Promise<GrokSetup | { problem: AgentProblem }>;
-    /** Forgets the sign-in of a user, where this server keeps it. */
-    forget(owner: string): Promise<void>;
+    /** The setup of one user, or why there is none. */
+    find(owner: string, options?: FindOptions): Promise<GrokSetup | { problem: AgentProblem }>;
+    /** Forgets the sign-in of a user, where this server keeps it. `forever`: the user is gone too, so nothing may name them any more. Can be repeated. */
+    forget(owner: string, options?: { forever?: boolean }): Promise<void>;
+    /** Empties the folders of accounts that nobody used for a long time. Never rejects. Absent where there are no accounts. */
+    tidy?(isBusy: (owner: string) => boolean): Promise<void>;
+}
+
+/** Names the reason for the log. The text of a file error would name the folder, and with it the user. */
+export function reasonOf(error: unknown) {
+
+    if (!(error instanceof Error)) return 'unknown error';
+
+    return 'code' in error && typeof error.code === 'string' ? error.code : error.name;
 }
 
 /** Changes when one of the files is replaced. */
@@ -86,6 +104,8 @@ const UNAVAILABLE = problem('cli_missing', 'Use a Grok API key here, or run Tend
     title: 'Grok Build is not set up on this server',
     docsUrl: TRY_IT,
 });
+
+const FULL = problem('not_allowed', 'Use a Grok API key or another provider, or try again in a few days.', { title: 'This server has no room for another Grok Build sign-in' });
 
 /** What only root can do. Tests bring their own. */
 const SYSTEM = {
@@ -160,6 +180,23 @@ export interface ServerGrokOptions {
     system?: typeof SYSTEM;
 }
 
+/** The ID of an account made with Google or GitHub, in its only form. */
+const ACCOUNT = /^acct:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
+
+/** Starts the new name of a folder whose account was deleted. It keeps the system user taken, because the next person with the same one could reach what is left of the last. */
+const GONE = 'gone-';
+
+async function empty(folder: string) {
+
+    const names = await readdir(folder).catch((error: unknown) => {
+
+        if (reasonOf(error) === 'ENOENT') return [];
+        throw error;
+    });
+
+    for (const name of names) await rm(join(folder, name), { recursive: true, force: true });
+}
+
 /**
  * The CLI on a server others use too. Every user signs in with an account of their own, kept in
  * a folder of their own. A server that runs as root gives each folder a system user of its own,
@@ -181,12 +218,30 @@ export function createServerGrok({ executable, homes, firstUid, production, uid 
         return result;
     }
 
+    /** Folders of accounts that were made ready and may still be empty. */
+    const ready = new Set<string>();
+
+    /** Folders of deleted accounts. A request that was on its way must not make them again. */
+    const deleted = new Set<string>();
+
     function folderOf(owner: string) {
+
+        const account = ACCOUNT.exec(owner)?.[1];
+
+        if (account) return join(homes, 'a-' + account);
 
         // Names of users come from the settings and are plain, but "." and ".." are names too.
         if (!/^(\*|[a-z0-9._+-]{1,40})$/.test(owner)) throw new Error('Unexpected user name');
 
         return join(homes, owner === '*' ? 'everybody' : 'u-' + owner);
+    }
+
+    /** The account a folder was made for; undefined for every other folder. */
+    function accountOf(name: string) {
+
+        const owner = 'acct:' + name.slice(2);
+
+        return name.startsWith('a-') && ACCOUNT.test(owner) ? owner : undefined;
     }
 
     async function freeUid() {
@@ -225,7 +280,20 @@ export function createServerGrok({ executable, homes, firstUid, production, uid 
 
         await chmod(path, 0o700);
 
+        // Tells `tidy` when somebody needed it last.
+        await utimes(path, new Date(), new Date());
+
         return root ? { uid: owner!, gid: owner! } : undefined;
+    }
+
+    /** Whether one more account would be too many. A folder that was emptied only keeps its system user and takes no room. */
+    async function isFull(path: string) {
+
+        const folders = (await readdir(homes).catch(() => [])).filter(accountOf).map((name) => join(homes, name));
+
+        const used = await Promise.all(folders.map(async (folder) => ready.has(folder) || (await readdir(folder)).length > 0));
+
+        return !used[folders.indexOf(path)] && used.filter(Boolean).length >= MAX_GROK_FOLDERS;
     }
 
     function assertPossible(command: string) {
@@ -294,7 +362,7 @@ export function createServerGrok({ executable, homes, firstUid, production, uid 
     if (executable) void works(executable);
 
     return {
-        async find(owner, { prepare = false } = {}) {
+        async find(owner, { prepare = false, limited = false } = {}) {
 
             if (!executable || !(await works(executable))) return { problem: UNAVAILABLE };
 
@@ -304,10 +372,21 @@ export function createServerGrok({ executable, homes, firstUid, production, uid 
 
             try {
 
-                return { executable, loginHome, runAs: await inTurn(() => makeFolder(loginHome)) };
+                return await inTurn(async () => {
+
+                    if (deleted.has(loginHome)) throw new Error('This account was deleted');
+
+                    if (limited && (await isFull(loginHome))) return { problem: FULL };
+
+                    const runAs = await makeFolder(loginHome);
+
+                    if (ACCOUNT.test(owner)) ready.add(loginHome);
+
+                    return { executable, loginHome, runAs };
+                });
             } catch (error) {
 
-                console.error('Could not prepare the Grok Build folder of a user', error instanceof Error ? error.message : 'unknown error');
+                console.error('Could not prepare the Grok Build folder of a user', reasonOf(error));
                 throw new AgentError('The server could not prepare your Grok Build folder. Try again later.', 'cli_broken', { cause: error });
             }
         },
@@ -327,15 +406,51 @@ export function createServerGrok({ executable, homes, firstUid, production, uid 
 
             return user;
         },
-        async forget(owner) {
+        async forget(owner, { forever = false } = {}) {
 
             const path = folderOf(owner);
 
             await inTurn(async () => {
 
+                if (forever) deleted.add(path);
+
                 // The empty folder stays, so its system user is never given to somebody else.
-                for (const name of await readdir(path).catch(() => [])) await rm(join(path, name), { recursive: true, force: true });
+                await empty(path);
+                ready.delete(path);
+
+                if (!forever) return;
+
+                const user = await system.ownerOf(path);
+
+                // Without system users of their own, or half made, there is none to keep.
+                if (!root || !user) return rm(path, { recursive: true, force: true });
+
+                const gone = join(homes, GONE + user);
+
+                await rename(path, gone);
+                // What a program that was just ending could still store.
+                await empty(gone);
             });
+        },
+        async tidy(isBusy) {
+
+            for (const name of await readdir(homes).catch(() => [])) {
+
+                const path = join(homes, name);
+
+                const owner = accountOf(name);
+
+                if (!owner && !name.startsWith(GONE)) continue;
+
+                await inTurn(async () => {
+
+                    // One without an owner should be empty, unless the server stopped in the middle of it.
+                    if (owner && (isBusy(owner) || Date.now() - (await stat(path)).mtimeMs < GROK_FOLDER_IDLE_MS)) return;
+
+                    await empty(path);
+                    ready.delete(path);
+                }).catch((error: unknown) => console.error('Could not clean a Grok Build folder', reasonOf(error)));
+            }
         },
     };
 }

@@ -8,7 +8,9 @@ import { GridFSBucket, ObjectId, type Db } from 'mongodb';
 import { z } from 'zod';
 
 import { $$experiment } from '@repo/harness';
-import { ExperimentZod, IdentifierZod, type Experiment } from '@repo/types';
+import { IdentifierZod, type Experiment } from '@repo/types';
+
+import { $$designs } from './designs.ts';
 
 const compress = promisify(gzip);
 
@@ -26,6 +28,11 @@ const archive = z.object({ id: IdentifierZod, files: z.array(z.tuple([z.string()
 const MARK = '.version';
 
 const RESTORED = '.restore-';
+
+const BUCKET = 'experimentSnapshots';
+
+/** How many versions of a design of an account stay stored. A server may still be reading the one before the newest. */
+const KEPT_VERSIONS = 2;
 
 const MarkZod = z.object({ version: z.string().regex(/^[a-f0-9]{24}$/), hash: z.string() });
 
@@ -104,7 +111,11 @@ async function pack(root: string, id: string) {
 
 export function createSnapshots(db: Db, root: string) {
 
-    const bucket = new GridFSBucket(db, { bucketName: 'experimentSnapshots' });
+    const bucket = new GridFSBucket(db, { bucketName: BUCKET });
+
+    const versions = db.collection<{ _id: ObjectId; filename: string; length: number; uploadDate: Date }>(BUCKET + '.files');
+
+    const pieces = db.collection<{ files_id: ObjectId }>(BUCKET + '.chunks');
 
     const heads = db.collection<{ _id: string; version: ObjectId; experiment: Experiment; removedAt?: Date }>('experimentHeads');
 
@@ -116,6 +127,9 @@ export function createSnapshots(db: Db, root: string) {
     const saves = new Map<string, Promise<unknown>>();
 
     const waiting = new Set<string>();
+
+    /** Experiments that are gone for good. A run that ends late must not store one again. */
+    const erased = new Set<string>();
 
     /** Every folder with experiments: the store itself and the copies restored into it. */
     async function folders() {
@@ -206,9 +220,9 @@ export function createSnapshots(db: Db, root: string) {
 
         const head = await heads.findOne({ _id: id }, { projection: { version: 1, removedAt: 1 } });
 
-        if (!head) return { root };
+        if (head?.removedAt || erased.has(id)) throw Object.assign(new Error('Experiment was removed'), { code: 'ENOENT' });
 
-        if (head.removedAt) throw Object.assign(new Error('Experiment was removed'), { code: 'ENOENT' });
+        if (!head) return { root };
 
         const version = z.instanceof(ObjectId).parse(head.version);
 
@@ -271,9 +285,46 @@ export function createSnapshots(db: Db, root: string) {
         }).catch((error: unknown) => console.error('Could not store an experiment', error instanceof Error ? error.message : 'unknown error'));
     }
 
+    /** The stored versions of an experiment, newest first. */
+    async function versionsOf(id: string) {
+
+        const found = await versions
+            .find({ filename: id }, { projection: { _id: 1 } })
+            .sort({ uploadDate: -1, _id: -1 })
+            .toArray();
+
+        return found.map(({ _id }) => _id);
+    }
+
+    /** Deletes stored versions for good. Their pieces go first: once the version is gone nobody could find them. */
+    async function drop(ids: ObjectId[]) {
+
+        if (!ids.length) return;
+
+        await pieces.deleteMany({ files_id: { $in: ids } });
+        await versions.deleteMany({ _id: { $in: ids } });
+    }
+
+    /** Keeps the storage of an account from growing with every run. What the team shares keeps all its versions. */
+    async function prune(id: string, newest: ObjectId) {
+
+        const design = await $$designs.ownerOf({ db, experimentId: id });
+
+        if (!design?.workspace) return;
+
+        const stored = await versionsOf(id);
+
+        const position = stored.findIndex((version) => version.equals(newest));
+
+        // One stored after ours may be about to become the newest on another server.
+        if (position >= 0) await drop(stored.slice(position + KEPT_VERSIONS));
+    }
+
     async function write(id: string, target: Location) {
 
         IdentifierZod.parse(id);
+
+        if (erased.has(id)) throw new Error('Experiment was erased');
 
         // Everything saved from the same folder descends from the version saved there last.
         const known = cache.get(id);
@@ -293,12 +344,19 @@ export function createSnapshots(db: Db, root: string) {
 
         const stream = bucket.openUploadStream(id);
 
-        await new Promise<void>((resolve, reject) => {
+        try {
 
-            stream.once('error', reject);
-            stream.once('finish', resolve);
-            stream.end(bytes);
-        });
+            await new Promise<void>((resolve, reject) => {
+
+                stream.once('error', reject);
+                stream.once('finish', resolve);
+                stream.end(bytes);
+            });
+        } catch (error) {
+
+            await drop([stream.id]).catch(() => undefined);
+            throw error;
+        }
 
         // Publish only complete uploads. A stale server must never replace a newer run.
         const value = { version: stream.id, experiment };
@@ -314,6 +372,8 @@ export function createSnapshots(db: Db, root: string) {
 
         cache.set(id, saved);
         await writeMark(saved, id);
+        // The new version is safe. What is left over now goes with the next save.
+        await prune(id, stream.id).catch((error: unknown) => console.error('Could not delete old versions', error instanceof Error ? error.message : 'unknown error'));
     }
 
     /** Makes a removed experiment unreachable on every server; its versions stay stored. */
@@ -350,20 +410,42 @@ export function createSnapshots(db: Db, root: string) {
         return recovered;
     }
 
-    async function list() {
+    /**
+     * Erases an experiment for good, a removed one too: every stored version and the copies restored here.
+     * Waits for a save on its way and refuses later ones. Can be called again when it failed. The files in
+     * the store itself belong to the harness.
+     */
+    function erase(id: string) {
 
-        const experiments = new Map((await $$experiment.list({ root })).map((item) => [item.id, item]));
+        IdentifierZod.parse(id);
+        erased.add(id);
 
-        for await (const head of heads.find()) {
+        return enqueue(id, async () => {
 
-            if (head.removedAt) experiments.delete(head._id);
-            else experiments.set(head._id, ExperimentZod.parse(head.experiment));
-        }
+            await heads.deleteOne({ _id: id });
+            await drop(await versionsOf(id));
 
-        return [...experiments.values()];
+            // Without its version a download that had begun fails, or it has made its folder by now.
+            await Promise.allSettled([...downloads].filter(([key]) => key.startsWith(id + ' ')).map(([, loading]) => loading));
+
+            // Every such folder was made for one experiment.
+            for (const folder of (await folders()).slice(1)) if ((await readdir(folder)).includes(id)) await rm(folder, { recursive: true, force: true });
+
+            cache.delete(id);
+        });
     }
 
-    return { open, save, saveSoon, hide, show, recoverDrafts, list };
+    /** How many bytes an experiment takes here: all its stored versions and the copies restored from them. */
+    async function sizeOf(id: string) {
+
+        const stored = await versions.find({ filename: id }, { projection: { length: 1 } }).toArray();
+
+        const copies = await Promise.all((await folders()).slice(1).map((folder) => $$experiment.sizeOf({ root: folder, experimentId: id })));
+
+        return [...stored.map(({ length }) => length), ...copies].reduce((total, size) => total + size, 0);
+    }
+
+    return { open, save, saveSoon, hide, show, erase, sizeOf, recoverDrafts };
 }
 
 export type Snapshots = ReturnType<typeof createSnapshots>;

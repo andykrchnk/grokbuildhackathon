@@ -99,7 +99,7 @@ async function setup(providers: Record<string, AgentProvider | undefined>, sandb
 
     async function newDesign() {
 
-        const { id: designId } = await $$designs.create({ db: context.db, name: 'Lift' });
+        const { id: designId } = await $$designs.create({ db: context.db, workspace: 'team', name: 'Lift' });
 
         const experimentId = crypto.randomUUID();
 
@@ -317,7 +317,10 @@ test('the key goes in over HTTP and never comes out', async () => {
         fetch: apis.fetch,
     });
 
-    const app = createApp({ ...createContext(root, undefined, undefined, connections), db: createFakeDb().db }, (request) => request.headers.get('x-user') ?? undefined);
+    const app = createApp({ ...createContext(root, undefined, undefined, connections), db: createFakeDb().db }, (request) => ({
+        user: request.headers.get('x-user')!,
+        workspace: 'team',
+    }));
 
     async function ask(user: string, path: string, input?: unknown) {
 

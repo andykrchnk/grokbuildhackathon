@@ -12,6 +12,12 @@ export interface Storage {
     snapshots?: Snapshots;
 }
 
+/** Whether something failed only because there is no such experiment, version or file. */
+export function isMissing(error: unknown) {
+
+    return !!error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT';
+}
+
 /** Where the newest files of an experiment are. */
 export async function locate({ store, snapshots }: Storage, experimentId: string): Promise<Workspace> {
 
@@ -40,4 +46,20 @@ export async function bringBack({ store, snapshots }: Storage, experimentId: str
 
     await $$experiment.restore({ ...store, experimentId });
     await snapshots?.show(experimentId);
+}
+
+/** Erases an experiment for good, a removed one too, with every copy here and in the shared storage. Can be repeated. */
+export async function eraseExperiment({ store, snapshots }: Storage, experimentId: string) {
+
+    // It waits for a save on its way, which still reads the files.
+    await snapshots?.erase(experimentId);
+    await $$experiment.erase({ ...store, experimentId });
+}
+
+/** How many bytes an experiment takes, a removed one too. */
+export async function sizeOfExperiment({ store, snapshots }: Storage, experimentId: string) {
+
+    const [files = 0, stored = 0] = await Promise.all([$$experiment.sizeOf({ ...store, experimentId }), snapshots?.sizeOf(experimentId)]);
+
+    return files + stored;
 }

@@ -8,7 +8,7 @@ import { hideAccount } from './private-account.ts';
 import { APIS, isApi, offerModels, optionOf, type Option } from './provider-options.ts';
 
 import type { ConnectionRecord } from './connection-store.ts';
-import type { GrokHost } from './grok-host.ts';
+import type { FindOptions, GrokHost } from './grok-host.ts';
 import type { OwnTools } from './own-tools.ts';
 
 // Turns what a user entered into a provider: finds out what it can use, makes it and proves it.
@@ -125,16 +125,30 @@ export function createChecker({ place, offeredTo, grok, tools, demo, grokEffort 
         return { setup, models };
     }
 
-    /** The tool of a user, ready for a run or a sign-in. */
-    async function findTool(owner: string, id: CliId): Promise<CliSetup> {
+    /** The Grok Build of a user as `grok` finds it, or the reason why there is none. */
+    async function findGrok(owner: string, options?: FindOptions): Promise<CliSetup> {
 
-        if (isOwnTool(id)) return (await ownTool(owner, id, TRUSTED_MS)).setup;
-
-        const found = await grok.find(owner, { prepare: true });
+        const found = await grok.find(owner, options);
 
         if ('problem' in found) throw new Refusal(here(found.problem));
 
         return found;
+    }
+
+    /** The tool of a user, ready for a run. */
+    async function findTool(owner: string, id: CliId): Promise<CliSetup> {
+
+        if (isOwnTool(id)) return (await ownTool(owner, id, TRUSTED_MS)).setup;
+
+        // Folders take space on a server, so only a sign-in makes one. The first real start of the CLI unpacks hundreds of megabytes.
+        if (place === 'server') {
+
+            const setup = await findGrok(owner);
+
+            if (!(await $$grok.status(setup)).signedIn) throw new Refusal(notSignedIn(setup));
+        }
+
+        return findGrok(owner, { prepare: true });
     }
 
     function create({ provider, apiKey, baseUrl, model, models, quickModel }: ConnectionRecord, setup?: CliSetup): AgentProvider {
@@ -165,9 +179,6 @@ export function createChecker({ place, offeredTo, grok, tools, demo, grokEffort 
         if (isOwnTool(id)) return ownTool(owner, id, 0);
 
         const setup = await findTool(owner, id);
-
-        // The first real start of the CLI unpacks hundreds of megabytes, which a server spares for users who signed in.
-        if (place === 'server' && !(await $$grok.status(setup)).signedIn) throw new Refusal(notSignedIn(setup));
 
         const { signedIn, models } = await $$grok.check(setup, signal);
 
@@ -256,5 +267,5 @@ export function createChecker({ place, offeredTo, grok, tools, demo, grokEffort 
         return { record: { provider: id, apiKey, model: chosen, models: switchModels(models, chosen, api.models), quickModel }, models };
     }
 
-    return { here, describe, notSignedIn, findTool, create, examine };
+    return { here, describe, notSignedIn, findGrok, findTool, create, examine };
 }

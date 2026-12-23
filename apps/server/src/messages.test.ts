@@ -13,6 +13,8 @@ import { appRouter, createContext } from './index.ts';
 import { $$messages } from './messages.ts';
 import { testBackends, type TestDatabase } from './test-db.ts';
 
+import type { ServerContext } from './router.ts';
+
 type Mode = 'complete' | 'fail' | 'hang';
 
 // A provider whose behaviour each test picks; 'hang' waits until cancelled.
@@ -578,6 +580,44 @@ for (const backend of testBackends()) {
 
             expect(outcomes).toContain('fulfilled rejected');
             expect(outcomes).toContain('rejected fulfilled');
+        });
+
+        test('a design keeps the link to files that could not be stored, so they never count as the ones of the team', async () => {
+
+            const { ctx } = setup();
+
+            const workspace = 'acct:3f1c9a52-7d0e-4c1b-9a63-5b1f0c2d4e6f';
+
+            const snapshots = { open: async () => ({ root }), save: () => Promise.reject(new Error('Storage is away')) } as unknown as ServerContext['snapshots'];
+
+            const own = appRouter.createCaller({ ...ctx, workspace, snapshots });
+
+            const { id: designId } = await own.design.create({ name: 'Lever' });
+
+            await expect(own.agent.sendMessage({ designId, clientMessageId: 'c', message: 'Secret lever' })).rejects.toThrow('Storage is away');
+
+            const [experimentId] = await readdir(root);
+
+            expect((await own.design.get({ designId })).experimentId).toBe(experimentId);
+            await expect(appRouter.createCaller(ctx).experiment.get({ experimentId })).rejects.toMatchObject({ code: 'NOT_FOUND' });
+        });
+
+        test('erasing the chat of a design leaves the other chats', async () => {
+
+            const { caller } = setup();
+
+            const [first, second] = [await caller.design.create({ name: 'Lever' }), await caller.design.create({ name: 'Crane' })];
+
+            for (const { id: designId } of [first, second]) {
+
+                await caller.agent.sendMessage({ designId, clientMessageId: 'c', message: 'Longer' });
+                await settled(caller, designId);
+            }
+
+            await $$messages.eraseOf({ db: database.db, designId: first.id });
+
+            expect(await caller.chat.history({ designId: first.id })).toEqual([]);
+            expect(await caller.chat.history({ designId: second.id })).toHaveLength(2);
         });
 
         test('unknown designs and disabled agents', async () => {

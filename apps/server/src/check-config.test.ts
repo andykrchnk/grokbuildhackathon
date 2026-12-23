@@ -18,6 +18,10 @@ const valid = {
     ANTHROPIC_API_KEY: 'test-key',
 };
 
+const google = { GOOGLE_CLIENT_ID: 'id-value', GOOGLE_CLIENT_SECRET: 'secret-value', PUBLIC_URL: 'https://address-value.example' };
+
+const PASSWORDS = 'Sign-in with a username and password is on.\n';
+
 // Runs the command Railway runs, with these variables only.
 function check(env: Record<string, string>) {
 
@@ -35,7 +39,7 @@ describe('the check before a deploy', () => {
     test('exists where Railway looks for it, and accepts valid settings without a database', () => {
 
         expect(existsSync(root + 'apps/server/scripts/check-config.ts')).toBe(true);
-        expect(check(valid)).toEqual({ code: 0, output: 'The server settings are valid.\n' });
+        expect(check(valid)).toEqual({ code: 0, output: PASSWORDS + 'The server settings are valid.\n' });
     });
 
     test('stops the deploy when the server would refuse to start, without printing a value', () => {
@@ -44,6 +48,11 @@ describe('the check before a deploy', () => {
             'repeats the username': { ...valid, ALLOWED_USERS: `ana@a.example:${hash};ana@b.example:${hash}` },
             'needs a username': { ...valid, ALLOWED_USERS: `ana smith:${hash}` },
             'ALLOWED_USERS is empty': { ...valid, ALLOWED_USERS: '' },
+            'GOOGLE_CLIENT_SECRET is missing': { ...valid, ...google, GOOGLE_CLIENT_SECRET: '' },
+            'PUBLIC_URL is missing': { ...valid, ...google, PUBLIC_URL: '' },
+            'PUBLIC_URL must start with https': { ...valid, ...google, PUBLIC_URL: 'http://address-value.example', NODE_ENV: 'production' },
+            ADMIN_GITHUB_IDS: { ...valid, ADMIN_GITHUB_IDS: 'name-value' },
+            MAX_ACCOUNTS: { ...valid, MAX_ACCOUNTS: 'max-value' },
             SESSION_SECRET: { ...valid, SESSION_SECRET: 'short' },
             MONGODB_URI: { ...valid, MONGODB_URI: '' },
             ANTHROPIC_API_KEY: { ...valid, ANTHROPIC_API_KEY: '' },
@@ -57,8 +66,19 @@ describe('the check before a deploy', () => {
 
             expect(code).toBe(1);
             expect(output).toContain(reason);
-            expect(output).not.toMatch(/argon2|ana|example/);
+            expect(output).not.toMatch(/argon2|\bana\b|a\.example|-value/);
         }
+    });
+
+    test('accepts a service alone or beside passwords, and says which ways are on', () => {
+
+        const { ALLOWED_USERS: _, ...open } = valid;
+
+        expect(check({ ...open, ...google })).toEqual({ code: 0, output: 'Sign-in with Google is on.\nThe server settings are valid.\n' });
+        expect(check({ ...valid, ...google, PUBLIC_URL: '', RAILWAY_PUBLIC_DOMAIN: 'app.up.railway.example', NODE_ENV: 'production' })).toEqual({
+            code: 0,
+            output: PASSWORDS + 'Sign-in with Google is on.\nThe server settings are valid.\n',
+        });
     });
 
     test('says why the tools of the operator are off, which stops no deploy', () => {
@@ -78,6 +98,7 @@ describe('the check before a deploy', () => {
         expect(check(named)).toEqual({
             code: 0,
             output:
+                PASSWORDS +
                 'OWNER_TOOLS names tools for one account: Claude Code. Their home folder is not here yet, so the server checks it when it starts.\n' +
                 'The server settings are valid.\n',
         });

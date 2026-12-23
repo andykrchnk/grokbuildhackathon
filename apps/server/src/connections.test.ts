@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -12,6 +12,7 @@ import { createMemoryStore, createServerStore, type ConnectionStore } from './co
 import { createConnections, type ConnectionsOptions } from './connections.ts';
 import { createDemoProvider } from './demo-provider.ts';
 import { createComputerGrok, createServerGrok, type GrokHost } from './grok-host.ts';
+import { CHECKS_PER_MINUTE, MAX_GROK_SIGN_INS } from './limits.ts';
 import { createFakeDb } from './test-db.ts';
 import { createFakeApis, signInFakeGrok, writeFakeGrok } from './test-providers.ts';
 
@@ -871,5 +872,315 @@ exit 0
         // The sign-in goes with the choice.
         await remove('ana');
         expect((await status('ana')).options[0]!.problem?.code).toBe('not_signed_in');
+    }, 30_000);
+});
+
+describe('an account that anybody can create', () => {
+
+    const newOwner = () => 'acct:' + crypto.randomUUID();
+
+    const folderOf = (homes: string, owner: string) => join(homes, owner.replace('acct:', 'a-'));
+
+    const serverOf = () => ({ id: 'anthropic' as const, provider: createDemoProvider(), model: 'claude-opus-5-6' });
+
+    /** A server for everybody, with a provider of its own and Grok Build installed. */
+    async function hosted(options: Partial<ConnectionsOptions> = {}, answers?: Parameters<typeof createFakeApis>[0]) {
+
+        const homes = join(await mkdtemp(join(folder, 'accounts-')), 'homes');
+
+        const grok = createServerGrok({ executable, homes, firstUid: 20_000, production: false, uid: 501 });
+
+        return { homes, grok, ...setup({ place: 'server', demo: undefined, server: serverOf(), grok, ...options }, answers) };
+    }
+
+    async function until(isDone: () => boolean | Promise<boolean>) {
+
+        for (let attempt = 0; attempt < 300 && !(await isDone()); attempt++) await Bun.sleep(10);
+
+        expect(await isDone()).toBe(true);
+    }
+
+    test('never runs on the provider of the server and never hears of it', async () => {
+
+        const store = createMemoryStore();
+
+        const { status, provider, save, remove } = await hosted({ store });
+
+        const owner = newOwner();
+
+        const isAlone = async (answer: unknown) => {
+
+            expect(answer).toMatchObject({ chosen: false, ready: false, problem: { code: 'not_connected' } });
+            expect(answer).not.toHaveProperty('provider');
+            expect((answer as { fallback?: string }).fallback).toBeUndefined();
+            expect(JSON.stringify((answer as { problem: unknown }).problem)).not.toContain('of this server');
+            expect(await provider(owner)).toBeUndefined();
+        };
+
+        await isAlone(await status(owner));
+
+        expect(await save(owner, openai)).toMatchObject({ ok: true });
+        expect((await status(owner)).fallback).toBeUndefined();
+        expect(await runOf((await provider(owner))!)).toContain('for ' + openai.apiKey);
+        await isAlone(await remove(owner));
+
+        // A record of something that is not offered to them opens nothing either.
+        for (const id of ['claude-code', 'custom', 'demo'] as const) {
+
+            await store.save(owner, { provider: id, baseUrl: 'http://localhost:11434/v1', model: 'model' });
+            await isAlone(await status(owner));
+        }
+
+        expect(await status('ana')).toMatchObject({ source: 'server', fallback: 'anthropic', ready: true });
+    });
+
+    test('may do so as an admin, and only as long as it is one', async () => {
+
+        const admins = new Set([newOwner()]);
+
+        const [owner] = admins as unknown as [string];
+
+        const { status, provider } = await hosted({ mayUseServer: (user) => admins.has(user) });
+
+        expect(await status(owner)).toMatchObject({ source: 'server', fallback: 'anthropic' });
+        expect(await provider(owner)).toBeDefined();
+
+        // The option decides alone, so a name from the settings gets nothing without it.
+        expect(await provider('ana')).toBeUndefined();
+
+        admins.clear();
+        expect(await status(owner)).toMatchObject({ chosen: false, problem: { code: 'not_connected' } });
+        expect(await provider(owner)).toBeUndefined();
+    });
+
+    test('signs in to Grok Build, uses it and removes it', async () => {
+
+        const { homes, status, signIn, save, check, provider, remove } = await hosted();
+
+        const owner = newOwner();
+
+        expect((await status(owner)).options[0]).toMatchObject({ id: 'grok-build', available: true, problem: { code: 'not_signed_in' } });
+
+        // Only a sign-in makes a folder.
+        expect(await check(owner, { provider: 'grok-build' })).toMatchObject({ ok: false, problem: { code: 'not_signed_in' } });
+        expect(existsSync(folderOf(homes, owner))).toBe(false);
+
+        const { url } = await signIn(owner, 'grok-build');
+
+        expect((await status(owner)).signIn).toEqual({ provider: 'grok-build', url });
+        await writeFile(join(folderOf(homes, owner), 'finish'), '');
+        await until(async () => !(await status(owner)).signIn);
+
+        expect(await save(owner, { provider: 'grok-build' })).toMatchObject({ ok: true, model: 'grok-4.7' });
+        expect(await status(owner)).toMatchObject({ provider: 'grok-build', source: 'own', ready: true });
+        expect((await provider(owner))!.models).toHaveLength(2);
+        expect((await status(newOwner())).chosen).toBe(false);
+
+        expect(await remove(owner)).toMatchObject({ chosen: false });
+        expect(await readdir(folderOf(homes, owner))).toEqual([]);
+    }, 30_000);
+
+    test('leaves nothing behind after a sign-in that came to nothing', async () => {
+
+        const { homes, status, signIn, cancelSignIn } = await hosted();
+
+        const owner = newOwner();
+
+        const home = folderOf(homes, owner);
+
+        const isEmpty = async () => (await readdir(home)).length === 0;
+
+        await signIn(owner, 'grok-build');
+        await writeFile(join(home, 'unpacked'), '');
+        await cancelSignIn(owner);
+        await until(isEmpty);
+
+        await signIn(owner, 'grok-build');
+        await writeFile(join(home, 'finish'), 'denied');
+        await until(isEmpty);
+        expect((await status(owner)).problem?.code).toBe('sign_in_failed');
+
+        // One that is stored outlives another try.
+        await signInFakeGrok(home);
+        await signIn(owner, 'grok-build');
+        await cancelSignIn(owner);
+        await Bun.sleep(200);
+        expect((await status(owner)).options[0]!.problem).toBeUndefined();
+    }, 30_000);
+
+    test('waits when too many sign in at once, and the team does not', async () => {
+
+        const { homes, signIn, cancelSignIn, close } = await hosted();
+
+        const owners = Array.from({ length: MAX_GROK_SIGN_INS + 1 }, newOwner);
+
+        const last = owners.at(-1)!;
+
+        try {
+
+            await Promise.all(owners.slice(0, -1).map((owner) => signIn(owner, 'grok-build')));
+            await expect(signIn(last, 'grok-build')).rejects.toMatchObject({ code: 'TOO_MANY_REQUESTS' });
+            expect(existsSync(folderOf(homes, last))).toBe(false);
+
+            expect((await signIn(owners[0]!, 'grok-build')).url).toStartWith('https://');
+            expect((await signIn('ana', 'grok-build')).url).toStartWith('https://');
+
+            await Promise.all([cancelSignIn('ana'), cancelSignIn(owners[0]!)]);
+
+            await until(() =>
+                signIn(last, 'grok-build').then(
+                    () => true,
+                    () => false,
+                ),
+            );
+        } finally {
+
+            close();
+        }
+    }, 30_000);
+
+    test('has fewer checks per minute than the team', async () => {
+
+        const { check } = await hosted();
+
+        const owner = newOwner();
+
+        for (let attempt = 0; attempt < CHECKS_PER_MINUTE; attempt++) expect(await check(owner, openai)).toMatchObject({ ok: true });
+        await expect(check(owner, openai)).rejects.toMatchObject({ code: 'TOO_MANY_REQUESTS' });
+
+        for (let attempt = 0; attempt <= CHECKS_PER_MINUTE; attempt++) expect(await check('ana', openai)).toMatchObject({ ok: true });
+    });
+
+    test('is disconnected completely when its folder cannot be emptied, which is tried again', async () => {
+
+        const { homes, grok, ...rest } = await hosted();
+
+        let isBroken = true;
+
+        const { save, status, provider, remove, tidy } = setup({
+            place: 'server',
+            demo: undefined,
+            grok: { ...grok, forget: (...input) => (isBroken ? Promise.reject(new Error('Busy: ' + homes)) : grok.forget(...input)) },
+        });
+
+        const owner = newOwner();
+
+        const home = folderOf(homes, owner);
+
+        await rest.signIn(owner, 'grok-build');
+        await writeFile(join(home, 'finish'), '');
+        await until(async () => !(await rest.status(owner)).signIn);
+        await save(owner, { provider: 'grok-build' });
+
+        const error = await remove(owner).catch((reason: unknown) => reason);
+
+        expect(error).toMatchObject({ code: 'INTERNAL_SERVER_ERROR', message: expect.stringContaining('is disconnected') });
+        expect(Bun.inspect([error, log])).not.toContain(homes);
+        expect((await status(owner)).chosen).toBe(false);
+        expect(await provider(owner)).toBeUndefined();
+
+        await tidy();
+        expect(existsSync(join(home, '.grok/auth.json'))).toBe(true);
+        isBroken = false;
+        await tidy();
+        expect(existsSync(join(home, '.grok/auth.json'))).toBe(false);
+    }, 30_000);
+
+    test('that is deleted leaves nothing, also while it signs in, and cannot connect again', async () => {
+
+        const store = createMemoryStore();
+
+        const { homes, save, status, signIn, provider, check, forgetUser } = await hosted({ store });
+
+        const [owner, other] = [newOwner(), newOwner()];
+
+        await Promise.all([save(owner, openai), save(other, openai)]);
+        await signIn(owner, 'grok-build');
+        await writeFile(join(folderOf(homes, owner), 'unpacked'), '');
+
+        await forgetUser(owner);
+        expect(await store.load(owner)).toBeUndefined();
+        expect(await readdir(homes)).toEqual([]);
+
+        // The cookie is refused elsewhere. These are requests that were already on their way.
+        await expect(check(owner, openai)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+        await expect(save(owner, openai)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+        await expect(signIn(owner, 'grok-build')).rejects.toMatchObject({ code: 'FORBIDDEN' });
+        expect(await provider(owner)).toBeUndefined();
+        expect((await status(owner)).chosen).toBe(false);
+
+        await forgetUser(owner);
+        await forgetUser(newOwner());
+        expect(await status(other)).toMatchObject({ provider: 'openai', ready: true });
+    }, 30_000);
+
+    test('that is deleted does not come back with a save that was under way', async () => {
+
+        const records = createMemoryStore();
+
+        const reached = Promise.withResolvers<void>();
+
+        const go = Promise.withResolvers<void>();
+
+        // The database can take its time with a record.
+        const store: ConnectionStore = {
+            ...records,
+            async save(owner, record) {
+
+                reached.resolve();
+                await go.promise;
+                await records.save(owner, record);
+            },
+        };
+
+        const { save, forgetUser } = await hosted({ store });
+
+        const owner = newOwner();
+
+        const slow = save(owner, openai);
+
+        await reached.promise;
+
+        const deleted = forgetUser(owner);
+
+        go.resolve();
+        await Promise.all([slow, deleted]);
+        expect(await records.load(owner)).toBeUndefined();
+    });
+
+    test('that is deleted during a run of its Grok Build leaves nothing after it', async () => {
+
+        const { homes, save, provider, forgetUser, signIn, status } = await hosted();
+
+        const owner = newOwner();
+
+        const home = folderOf(homes, owner);
+
+        await signIn(owner, 'grok-build');
+        await writeFile(join(home, 'finish'), '');
+        await until(async () => !(await status(owner)).signIn);
+
+        const marks = await mkdtemp(join(folder, 'marks-'));
+
+        // As the real one, which stores its sign-in again after it renewed it.
+        await writeFile(
+            join(home, 'run'),
+            `touch "${marks}/started"
+while [ ! -f "${marks}/go" ]; do sleep 0.02; done
+mkdir -p "$HOME/.grok"
+echo '{"cursor::session":{"key":"renewed"}}' > "$HOME/.grok/auth.json"
+echo '{"type":"end","stopReason":"end_turn"}'
+exit 0
+`,
+        );
+        await save(owner, { provider: 'grok-build' });
+
+        const run = runOf((await provider(owner))!);
+
+        await until(() => existsSync(join(marks, 'started')));
+        await forgetUser(owner);
+        await writeFile(join(marks, 'go'), '');
+        await run;
+        expect(await readdir(homes)).toEqual([]);
     }, 30_000);
 });

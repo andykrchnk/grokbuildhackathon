@@ -56,19 +56,21 @@ import type { ServerContext } from './router.ts';
 // Enhance. All of it reads one description of the whole prototype, so nothing is guessed
 // from the last message alone, and all of it is optional: a failure returns nothing.
 
-type Host = Pick<ServerContext, 'store' | 'snapshots' | 'db' | 'sessions' | 'user'>;
+type Host = Pick<ServerContext, 'store' | 'snapshots' | 'db' | 'sessions' | 'user' | 'workspace' | 'places'>;
 
-// Two people who type or talk about the same design must not cut each other off.
-const ownKey = (ctx: Host, designId: string) => designId + '|' + (ctx.user ?? '');
+// Two people who type or talk about the same design must not cut each other off. An account has one place for
+// all its designs, so there the newest request replaces the one before it, whatever that was about.
+const ownKey = (ctx: Host, designId: string) => (ctx.workspace === 'team' ? designId + '|' + (ctx.user ?? '') : ctx.workspace);
+
+/** A request that a newer one of the same person replaces. */
+interface Replaceable {
+    controller: AbortController;
+    /** Gives its place back. */
+    leave: () => void;
+}
 
 /** Longest prototype description sent to the model. */
 export const PROTOTYPE_MAX = 9000;
-
-const MAX_COMPLETIONS = 6;
-
-const MAX_ENHANCING = 2;
-
-const MAX_TALKING = 6;
 
 // A person asks a few times a minute; a page stuck in a loop would ask, and pay, all night.
 const TALKS_PER_MINUTE = 20;
@@ -747,13 +749,20 @@ export function createAssistant(providers: AgentProvider | ProviderSource, timeo
 
     const suggesting = new Map<string, Promise<Suggestion[]>>();
 
-    const completing = new Map<string, AbortController>();
+    const completing = new Map<string, Replaceable>();
 
-    const talking = new Map<string, AbortController>();
+    const talking = new Map<string, Replaceable>();
 
     const talked = new Map<string, number[]>();
 
-    let enhancing = 0;
+    function replace(requests: Map<string, Replaceable>, key: string) {
+
+        const older = requests.get(key);
+
+        older?.controller.abort();
+        older?.leave();
+        requests.delete(key);
+    }
 
     const ask = async (provider: AgentProvider, input: Omit<AskInput, 'model'>) => $$agent.ask($$agent.create(provider), { ...input, model: provider.quickModel });
 
@@ -892,7 +901,13 @@ export function createAssistant(providers: AgentProvider | ProviderSource, timeo
 
             if (!pending) {
 
-                pending = generate({ ctx, db, design, messages, reply, provider }).finally(() => suggesting.delete(reply.id));
+                const leave = ctx.places.take(ctx.workspace, 'suggest');
+
+                pending = generate({ ctx, db, design, messages, reply, provider }).finally(() => {
+
+                    leave();
+                    suggesting.delete(reply.id);
+                });
                 suggesting.set(reply.id, pending);
             }
 
@@ -914,18 +929,21 @@ export function createAssistant(providers: AgentProvider | ProviderSource, timeo
         const key = ownKey(ctx, designId);
 
         // A newer request means the older draft is gone.
-        completing.get(key)?.abort();
-        completing.delete(key);
+        replace(completing, key);
 
         const empty = !draft.trim();
 
-        if (!empty && (isComplete(draft) || completing.size >= MAX_COMPLETIONS)) return { completion: '' };
+        // Nobody asked for a completion, so nobody has to hear why there is none.
+        if (!empty && (isComplete(draft) || !ctx.places.isFree(ctx.workspace, 'complete'))) return { completion: '' };
 
         const controller = new AbortController();
 
         const limit = AbortSignal.any([controller.signal, AbortSignal.timeout(timeouts.complete), ...(signal ? [signal] : [])]);
 
-        completing.set(key, controller);
+        // An empty draft only looks at what is stored.
+        const leave = empty ? () => undefined : ctx.places.take(ctx.workspace, 'complete');
+
+        completing.set(key, { controller, leave });
 
         try {
 
@@ -941,7 +959,8 @@ export function createAssistant(providers: AgentProvider | ProviderSource, timeo
 
             limit.throwIfAborted();
 
-            const question = prototype + '\n' + draft;
+            // An answer belongs to who asked and paid for it, even when somebody else types the very same.
+            const question = [ctx.workspace, ctx.user, prototype, draft].join('\n');
 
             const known = completions.get(question);
 
@@ -971,7 +990,9 @@ export function createAssistant(providers: AgentProvider | ProviderSource, timeo
             return { completion: '' };
         } finally {
 
-            if (completing.get(key) === controller) completing.delete(key);
+            leave();
+
+            if (completing.get(key)?.controller === controller) completing.delete(key);
         }
     }
 
@@ -986,10 +1007,6 @@ export function createAssistant(providers: AgentProvider | ProviderSource, timeo
 
             return ctx.sessions.enhance(text, ctx.user);
         }
-
-        if (enhancing >= MAX_ENHANCING) throw new TRPCError({ code: 'TOO_MANY_REQUESTS', message: 'Enhancing another prompt. Try again in a moment.' });
-
-        enhancing++;
 
         const limit = AbortSignal.timeout(timeouts.enhance);
 
@@ -1013,9 +1030,6 @@ export function createAssistant(providers: AgentProvider | ProviderSource, timeo
             if (limit.aborted) throw new TRPCError({ code: 'TIMEOUT', message: 'Enhancing took too long. Try again.' });
             report('enhance a prompt', error);
             throw providerFailure(error) ?? new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Could not enhance this prompt. Try again.' });
-        } finally {
-
-            enhancing--;
         }
     }
 
@@ -1039,8 +1053,7 @@ export function createAssistant(providers: AgentProvider | ProviderSource, timeo
         const key = ownKey(ctx, designId);
 
         // Someone who speaks again has more to say than the last request knew.
-        talking.get(key)?.abort();
-        talking.delete(key);
+        replace(talking, key);
 
         const minuteAgo = Date.now() - 60_000;
 
@@ -1052,7 +1065,7 @@ export function createAssistant(providers: AgentProvider | ProviderSource, timeo
 
         talked.set(key, [...recent, Date.now()]);
 
-        if (talking.size >= MAX_TALKING) throw new TRPCError({ code: 'TOO_MANY_REQUESTS', message: 'The team is talking to others. Try again in a moment.' });
+        const leave = ctx.places.take(ctx.workspace, 'talk');
 
         const controller = new AbortController();
 
@@ -1060,7 +1073,7 @@ export function createAssistant(providers: AgentProvider | ProviderSource, timeo
 
         const limit = AbortSignal.any([controller.signal, timeout, ...(signal ? [signal] : [])]);
 
-        talking.set(key, controller);
+        talking.set(key, { controller, leave });
 
         try {
 
@@ -1104,7 +1117,9 @@ export function createAssistant(providers: AgentProvider | ProviderSource, timeo
             throw providerFailure(error) ?? new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Could not answer. Try again.' });
         } finally {
 
-            if (talking.get(key) === controller) talking.delete(key);
+            leave();
+
+            if (talking.get(key)?.controller === controller) talking.delete(key);
         }
     }
 

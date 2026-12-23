@@ -560,7 +560,7 @@ test('in a shared project every run uses what belongs to the account that starte
 
     const as = (user?: string) => appRouter.createCaller({ ...context, user });
 
-    const { id: designId } = await $$designs.create({ db: context.db, name: 'Lift' });
+    const { id: designId } = await $$designs.create({ db: context.db, workspace: 'team', name: 'Lift' });
 
     const experimentId = crypto.randomUUID();
 

@@ -1,12 +1,11 @@
 import { initTRPC, TRPCError } from '@trpc/server';
 import { z } from 'zod';
 
-import { StalePreviewError, $$harness, $$experiment, $$environment, $$artifact, $$stressTest, type ExperimentStore } from '@repo/harness';
+import { BusyError, StalePreviewError, $$harness, $$experiment, $$environment, $$artifact, $$stressTest, type ExperimentStore } from '@repo/harness';
 import {
     IdentifierZod,
     EnvironmentSpecZod,
     MaterialChangeZod,
-    ExperimentInputZod,
     ExperimentEventZod,
     DesignCreateInputZod,
     DesignIdInputZod,
@@ -28,7 +27,7 @@ import {
     StressTestZod,
 } from '@repo/types';
 
-import { needsTerrain } from './terrain.ts';
+import { assertReach, type Workspace } from './access.ts';
 import { $$chat } from './chat.ts';
 import { $$designs, requireDb } from './designs.ts';
 import { locate } from './locate.ts';
@@ -37,6 +36,8 @@ import type { Db } from 'mongodb';
 import type { Snapshots } from './snapshots.ts';
 import type { createAssistant } from './assistant.ts';
 import type { Connections } from './connections.ts';
+import type { Places, Work } from './places.ts';
+import type { Room } from './room.ts';
 import type { createSessions } from './sessions.ts';
 
 export interface ServerContext {
@@ -52,6 +53,12 @@ export interface ServerContext {
     db?: Db;
     /** Who sent this request; absent without sign-in. */
     user?: string;
+    /** Whose designs and experiments this request may reach. */
+    workspace: Workspace;
+    /** Who has what going on. */
+    places: Places;
+    /** Whether an account may store more. */
+    room: Room;
 }
 
 const t = initTRPC.context<ServerContext>().create({
@@ -64,9 +71,14 @@ const t = initTRPC.context<ServerContext>().create({
     },
 });
 
-const procedure = t.procedure.use(async ({ next }) => {
+const base = t.procedure.use(async ({ ctx, next }) => {
 
-    const result = await next();
+    // A deletion of the account waits until nothing is stored any more.
+    const leave = ctx.places.enter(ctx.workspace);
+
+    const result = await next().finally(leave);
+
+    if (!result.ok && result.error.cause instanceof BusyError) throw new TRPCError({ code: 'TOO_MANY_REQUESTS', message: result.error.cause.message });
 
     if (!result.ok && result.error.cause instanceof StalePreviewError) throw new TRPCError({ code: 'CONFLICT', message: result.error.cause.message });
 
@@ -80,6 +92,22 @@ const procedure = t.procedure.use(async ({ next }) => {
     return result;
 });
 
+/** For calls that need no design. One that is named all the same has to be within reach. */
+const unbound = base.use(async ({ ctx, getRawInput, next }) => {
+
+    await assertReach(ctx, await getRawInput());
+
+    return next();
+});
+
+/** For every other call. One that names neither a design nor an experiment is refused, so a new procedure cannot leave a way open by accident. */
+const procedure = base.use(async ({ ctx, getRawInput, next }) => {
+
+    if (!(await assertReach(ctx, await getRawInput()))) throw new TRPCError({ code: 'BAD_REQUEST', message: 'Expected a designId or an experimentId' });
+
+    return next();
+});
+
 const experiment = z.object({ experimentId: IdentifierZod });
 
 const stored = procedure.input(experiment).use(async ({ ctx, input, next }) => {
@@ -89,12 +117,42 @@ const stored = procedure.input(experiment).use(async ({ ctx, input, next }) => {
     return next({ ctx: { store: { ...ctx.store, root } } });
 });
 
-const connected = procedure.use(({ ctx, next }) => {
+const connected = unbound.use(({ ctx, next }) => {
 
     if (!ctx.connections) throw new NotImplementedError('Choosing an AI provider');
 
     return next({ ctx: { connections: ctx.connections } });
 });
+
+/** One more design in a workspace, when there is room for it. One after the other, so that nobody gets past the limit with two at once. */
+async function addDesign<T>({ places, room, workspace }: ServerContext, db: Db, add: () => Promise<T>) {
+
+    const leave = places.take(workspace, 'create');
+
+    try {
+
+        await room.assertForDesign({ db, workspace });
+
+        return await add();
+    } finally {
+
+        leave();
+    }
+}
+
+/** Runs heavy work once there is a place for it. */
+async function inPlace<T>({ places, workspace }: ServerContext, kind: Work, signal: AbortSignal | undefined, work: () => Promise<T>) {
+
+    const leave = await places.takeSoon(workspace, kind, signal);
+
+    try {
+
+        return await work();
+    } finally {
+
+        leave();
+    }
+}
 
 const artifact = experiment.extend({ artifactId: IdentifierZod });
 
@@ -102,8 +160,13 @@ const session = experiment.extend({ sessionId: IdentifierZod });
 
 export const appRouter = t.router({
     design: {
-        create: procedure.input(DesignCreateInputZod).mutation(({ ctx, input }) => $$designs.create({ db: requireDb(ctx), name: input.name })),
-        list: procedure.query(({ ctx }) => $$designs.list({ db: requireDb(ctx) })),
+        create: unbound.input(DesignCreateInputZod).mutation(({ ctx, input }) => {
+
+            const target = { db: requireDb(ctx), workspace: ctx.workspace };
+
+            return addDesign(ctx, target.db, () => $$designs.create({ ...target, name: input.name }));
+        }),
+        list: unbound.query(({ ctx }) => $$designs.list({ db: requireDb(ctx), workspace: ctx.workspace })),
         get: procedure.input(DesignIdInputZod).query(({ ctx, input }) => $$designs.get({ db: requireDb(ctx), designId: input.designId })),
         rename: procedure.input(DesignRenameInputZod).mutation(async ({ ctx, input }) => {
 
@@ -120,23 +183,19 @@ export const appRouter = t.router({
 
             return input;
         }),
-        restore: procedure.input(DesignIdInputZod).mutation(({ ctx, input }) => $$designs.restore({ db: requireDb(ctx), storage: ctx, designId: input.designId })),
+        restore: procedure.input(DesignIdInputZod).mutation(({ ctx, input }) => {
+
+            const db = requireDb(ctx);
+
+            return addDesign(ctx, db, () => $$designs.restore({ db, storage: ctx, designId: input.designId }));
+        }),
     },
     chat: {
         /** Ordered messages of a design; interrupted runs come back as failed with their partial text. */
         history: procedure.input(DesignIdInputZod).query(({ ctx, input }) => $$chat.history({ ctx, designId: input.designId })),
     },
     experiment: {
-        create: procedure.input(ExperimentInputZod).mutation(async ({ ctx, input }) => {
-
-            const result = await $$experiment.create({ ...ctx.store, experimentId: crypto.randomUUID() }, needsTerrain(input.task.requirements) ? input : $$harness.plan(input));
-
-            await ctx.snapshots?.save(result.id);
-
-            return result;
-        }),
         get: stored.query(({ ctx, input }) => $$experiment.get({ ...ctx.store, ...input })),
-        list: procedure.query(({ ctx }) => ctx.snapshots?.list() ?? $$experiment.list(ctx.store)),
         preview: stored
             .input(experiment.extend({ iterationId: IdentifierZod.optional() }))
             .query(({ ctx, input }) => $$experiment.preview({ ...ctx.store, ...input }, input.iterationId)),
@@ -145,8 +204,10 @@ export const appRouter = t.router({
             .query(({ ctx, input }) => $$experiment.replay({ ...ctx.store, experimentId: input.experimentId }, input.iterationId)),
         simulate: stored
             .input(experiment.extend({ revision: z.uuid() }))
-            .mutation(({ ctx, input }) =>
-                $$harness.simulate({ ...ctx.store, experimentId: input.experimentId, runtime: null }, { timeStep: 1 / 120, steps: 1200 }, { revision: input.revision }),
+            .mutation(({ ctx, input: { experimentId, revision }, signal }) =>
+                inPlace(ctx, 'simulation', signal, () =>
+                    $$harness.simulate({ ...ctx.store, experimentId, runtime: null }, { timeStep: 1 / 120, steps: 1200 }, { revision }, signal),
+                ),
             ),
         getIterations: stored.query(({ ctx, input }) => $$experiment.getIterations({ ...ctx.store, ...input })),
         /** Designs saved without a check, oldest first; `preview`, `simulate` and the export open them by ID. */
@@ -194,7 +255,7 @@ export const appRouter = t.router({
 
             const workspace = { ...ctx.store, ...target };
 
-            const result = await $$stressTest.run(workspace, test, { signal });
+            const result = await inPlace(ctx, 'stress', signal, () => $$stressTest.run(workspace, test, { signal }));
 
             ctx.snapshots?.saveSoon(target.experimentId, workspace);
 
@@ -202,7 +263,7 @@ export const appRouter = t.router({
         }),
         open: stored
             .input(experiment.extend({ id: IdentifierZod }))
-            .query(({ ctx, input: { id, ...target }, signal }) => $$stressTest.open({ ...ctx.store, ...target }, id, { signal })),
+            .query(({ ctx, input: { id, ...target }, signal }) => inPlace(ctx, 'stress', signal, () => $$stressTest.open({ ...ctx.store, ...target }, id, { signal }))),
         remove: stored.input(experiment.extend({ id: IdentifierZod })).mutation(async ({ ctx, input }) => {
 
             const workspace = { ...ctx.store, experimentId: input.experimentId };
@@ -230,13 +291,21 @@ export const appRouter = t.router({
             .input(session.extend({ revision: z.int().positive() }))
             .query(({ ctx, input }) => ctx.sessions?.preview(input.experimentId, input.sessionId, input.revision) ?? null),
         /** Models the provider of this user can run, default first; empty when it offers no choice. `teams` tells whether it can bring in specialists, `additions` whether a run reads messages while it works. */
-        models: procedure.query(async ({ ctx }) => (await ctx.sessions?.offers(ctx.user)) ?? { models: [], teams: false, additions: false }),
+        models: unbound.query(async ({ ctx }) => (await ctx.sessions?.offers(ctx.user)) ?? { models: [], teams: false, additions: false }),
         /** Rewrites a draft into a clearer design prompt, one that fits the whole prototype when a design is given. Nothing is stored and no run starts. */
-        enhancePrompt: procedure.input(z.object({ text: z.string().trim().min(1).max(4000), designId: IdentifierZod.optional() })).mutation(async ({ ctx, input }) => {
+        enhancePrompt: unbound.input(z.object({ text: z.string().trim().min(1).max(4000), designId: IdentifierZod.optional() })).mutation(async ({ ctx, input }) => {
 
             if (!ctx.sessions) throw new NotImplementedError('Prompt enhancement');
 
-            return { text: ctx.assistant ? await ctx.assistant.enhance({ ctx, ...input }) : await ctx.sessions.enhance(input.text, ctx.user) };
+            const leave = ctx.places.take(ctx.workspace, 'enhance');
+
+            try {
+
+                return { text: ctx.assistant ? await ctx.assistant.enhance({ ctx, ...input }) : await ctx.sessions.enhance(input.text, ctx.user) };
+            } finally {
+
+                leave();
+            }
         }),
         /** Next steps for the whole prototype, stored with its latest finished reply; empty when there is nothing to offer. */
         suggest: procedure
@@ -267,12 +336,20 @@ export const appRouter = t.router({
 
             if (!ctx.events) throw new TRPCError({ code: 'NOT_IMPLEMENTED', message: new NotImplementedError('Event transport').message });
 
-            for await (const raw of ctx.events(input.experimentId, signal, input.sessionId)) {
+            const leave = ctx.places.take(ctx.workspace, 'stream');
 
-                const event = ExperimentEventZod.parse(raw);
+            try {
 
-                if (event.experimentId !== input.experimentId) throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Event belongs to another experiment' });
-                yield event;
+                for await (const raw of ctx.events(input.experimentId, signal, input.sessionId)) {
+
+                    const event = ExperimentEventZod.parse(raw);
+
+                    if (event.experimentId !== input.experimentId) throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Event belongs to another experiment' });
+                    yield event;
+                }
+            } finally {
+
+                leave();
             }
         }),
     },

@@ -101,13 +101,13 @@ export const ConnectionStatusZod = z.object({
     /** False until the user picks a provider and the server brings none; the app then asks for one. */
     chosen: z.boolean(),
     provider: ProviderIdZod.optional(),
-    /** `server`: the server's operator set it up for everybody. */
+    /** `server`: the server's operator set it up for those who may use it. */
     source: z.enum(['own', 'server']).optional(),
     model: ModelIdZod.optional(),
     /** Last four characters of the user's own key. */
     keyEnding: z.string().max(4).optional(),
     baseUrl: z.string().max(300).optional(),
-    /** The provider the server's operator set up, which `remove` goes back to. */
+    /** The provider the server's operator set up, which `remove` goes back to. Absent for a user who may not use it. */
     fallback: ProviderIdZod.optional(),
     /** Whether a run can start. A problem with `ready` is a warning, such as a used-up limit. */
     ready: z.boolean(),

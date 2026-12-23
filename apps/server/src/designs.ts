@@ -4,6 +4,7 @@ import { DESIGN_NAME_MAX, DesignRecordZod, UNNAMED_DESIGN, type DesignRecord } f
 
 import { bringBack, withdraw, type Storage } from './locate.ts';
 
+import type { Workspace } from './access.ts';
 import type { Collection, Db } from 'mongodb';
 
 // Named designs (projects). Each lies in a workspace: the one the team shares or the private one of an account.
@@ -22,6 +23,8 @@ export interface DesignDocument {
     updatedAt: Date;
     /** Set while the design is removed; everything it had stays stored until it is restored. */
     deletedAt?: Date;
+    /** Since when a removed design is being erased. From then on nobody can bring it back. */
+    erasingAt?: Date;
 }
 
 export const DESIGNS_COLLECTION = 'app-designs';
@@ -35,6 +38,10 @@ export function requireDb({ db }: { db?: Db }): Db {
 
 const PRESENT = { deletedAt: { $exists: false } };
 
+const RESTORABLE = { deletedAt: { $exists: true }, erasingAt: { $exists: false } };
+
+const within = (workspace: Workspace) => ({ workspace: workspace === 'team' ? { $exists: false } : workspace });
+
 const indexed = new WeakMap<Db, Promise<Collection<DesignDocument>>>();
 
 function collection({ db }: { db: Db }) {
@@ -47,7 +54,7 @@ function collection({ db }: { db: Db }) {
 
         ready = Promise.all([
             designs.createIndex({ id: 1 }, { unique: true }),
-            designs.createIndex({ updatedAt: -1 }),
+            designs.createIndex({ workspace: 1, updatedAt: -1, id: 1 }),
             // One design per experiment.
             designs.createIndex({ experimentId: 1 }, { unique: true, partialFilterExpression: { experimentId: { $exists: true } } }),
         ]).then(() => designs);
@@ -75,13 +82,14 @@ function toRecord(document: DesignDocument): DesignRecord {
     });
 }
 
-async function create({ db, name }: { db: Db; name?: string }): Promise<DesignRecord> {
+async function create({ db, workspace, name }: { db: Db; workspace: Workspace; name?: string }): Promise<DesignRecord> {
 
     const now = new Date();
 
     const document: DesignDocument = {
         id: crypto.randomUUID(),
         ...(name ? { name } : { name: UNNAMED_DESIGN, unnamed: true }),
+        ...(workspace === 'team' ? {} : { workspace }),
         messageSeq: 0,
         createdAt: now,
         updatedAt: now,
@@ -98,10 +106,15 @@ async function ownerOf({ db, ...by }: { db: Db } & ({ designId: string } | { exp
     return (await collection({ db })).findOne('designId' in by ? { id: by.designId } : { experimentId: by.experimentId }, { projection: { workspace: 1 } });
 }
 
-/** All designs, most recently updated first. */
-async function list({ db }: { db: Db }): Promise<DesignRecord[]> {
+/** The designs of a workspace, most recently updated first. */
+async function list({ db, workspace }: { db: Db; workspace: Workspace }): Promise<DesignRecord[]> {
 
-    const documents = await (await collection({ db })).find(PRESENT).sort({ updatedAt: -1, id: 1 }).toArray();
+    const documents = await (
+        await collection({ db })
+    )
+        .find({ ...within(workspace), ...PRESENT })
+        .sort({ updatedAt: -1, id: 1 })
+        .toArray();
 
     return documents.map(toRecord);
 }
@@ -154,14 +167,14 @@ async function restore({ db, storage, designId }: { db: Db; storage: Storage; de
 
     const designs = await collection({ db });
 
-    const removed = await designs.findOne({ id: designId, deletedAt: { $exists: true } });
+    const removed = await designs.findOne({ id: designId, ...RESTORABLE });
 
     if (!removed) return notFound();
 
     // Files first: when they cannot be moved the design stays removed and this can be tried again.
     if (removed.experimentId) await bringBack(storage, removed.experimentId);
 
-    const document = await designs.findOneAndUpdate({ id: designId }, { $unset: { deletedAt: '' } }, { returnDocument: 'after' });
+    const document = await designs.findOneAndUpdate({ id: designId, ...RESTORABLE }, { $unset: { deletedAt: '' } }, { returnDocument: 'after' });
 
     return document ? toRecord(document) : notFound();
 }
@@ -204,4 +217,78 @@ async function touch({ db, experimentId }: { db: Db; experimentId: string }) {
     await (await collection({ db })).updateOne({ experimentId }, { $set: { updatedAt: new Date() } });
 }
 
-export const $$designs = { create, list, ownerOf, get, rename, remove, restore, nameUnnamed, reserveExperiment, releaseExperiment, nextSeq, touch } as const;
+/** A design with its experiment: what there is to erase of it. */
+export type DesignParts = Pick<DesignDocument, 'id' | 'experimentId'>;
+
+const partsOf = ({ id, experimentId }: DesignDocument): DesignParts => ({ id, ...(experimentId ? { experimentId } : {}) });
+
+/** Every design of a workspace, removed ones too: what there is to erase with an account. */
+async function allOf({ db, workspace }: { db: Db; workspace: Workspace }) {
+
+    return (await (await collection({ db })).find(within(workspace)).toArray()).map(partsOf);
+}
+
+/** How many designs a workspace has. Removed ones do not count. */
+async function count({ db, workspace }: { db: Db; workspace: Workspace }) {
+
+    return (await collection({ db })).countDocuments({ ...within(workspace), ...PRESENT });
+}
+
+/** The designs that accounts, or one of them, had removed by then, the oldest first. Those of the team are never among them. */
+async function removedBy({ db, time, workspace }: { db: Db; time: Date; workspace?: Workspace }) {
+
+    const documents = await (
+        await collection({ db })
+    )
+        .find({ workspace: workspace && workspace !== 'team' ? workspace : { $exists: true }, deletedAt: { $lte: time } })
+        .sort({ deletedAt: 1, id: 1 })
+        .toArray();
+
+    return documents.map(partsOf);
+}
+
+/** Takes away the chance to restore a removed design of an account, so that it can be erased. False when it was restored meanwhile. */
+async function giveUp({ db, designId }: { db: Db; designId: string }) {
+
+    const result = await (await collection({ db })).updateOne({ id: designId, workspace: { $exists: true }, deletedAt: { $exists: true } }, { $set: { erasingAt: new Date() } });
+
+    return result.matchedCount === 1;
+}
+
+/** Erases the document of one design that was given up. Erase its experiment and chat first. */
+async function eraseOne({ db, designId }: { db: Db; designId: string }) {
+
+    await (await collection({ db })).deleteOne({ id: designId, workspace: { $exists: true }, erasingAt: { $exists: true } });
+}
+
+/**
+ * Erases the documents of all designs of an account for good. Erase their experiments and chats first:
+ * an experiment without a design counts as the team's.
+ */
+async function erase({ db, workspace }: { db: Db; workspace: Workspace }) {
+
+    if (!workspace.startsWith('acct:')) throw new Error('Only the designs of an account can be erased');
+
+    await (await collection({ db })).deleteMany({ workspace });
+}
+
+export const $$designs = {
+    create,
+    list,
+    ownerOf,
+    allOf,
+    count,
+    removedBy,
+    get,
+    rename,
+    remove,
+    restore,
+    giveUp,
+    eraseOne,
+    erase,
+    nameUnnamed,
+    reserveExperiment,
+    releaseExperiment,
+    nextSeq,
+    touch,
+} as const;

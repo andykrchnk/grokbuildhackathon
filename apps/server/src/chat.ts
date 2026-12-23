@@ -74,14 +74,17 @@ async function createLinkedExperiment({ ctx, db, designId, input }: { ctx: Serve
 
         // A concurrent send may already have created the files for the reserved link.
         await $$experiment.ensure({ ...ctx.store, experimentId }, input);
-        await ctx.snapshots?.save(experimentId);
-
-        return experimentId;
     } catch (error) {
 
         await $$designs.releaseExperiment({ db, designId, experimentId }).catch(() => undefined);
         throw error;
     }
+
+    // From here on there are files, so the link stays even when this fails: without a design they would
+    // count as the team's, and nobody would find them to erase them with the account.
+    await ctx.snapshots?.save(experimentId);
+
+    return experimentId;
 }
 
 /** The brief of a first message. Its targets are only the ones the message states outright. */
@@ -233,7 +236,56 @@ function recordRun({ ctx, db, experimentId, messageId, intervalMs }: { ctx: Serv
     };
 }
 
-async function send({ ctx, input, intervalMs = CHAT_WRITE_INTERVAL_MS }: { ctx: ServerContext; input: SendMessageInput; intervalMs?: number }): Promise<SendMessageResult> {
+interface SendOptions {
+    ctx: ServerContext;
+    input: SendMessageInput;
+    intervalMs?: number;
+}
+
+async function send(options: SendOptions): Promise<SendMessageResult> {
+
+    const { ctx } = options;
+
+    const target = { db: requireDb(ctx), workspace: ctx.workspace };
+
+    let leave: (() => void) | undefined;
+
+    /** Makes sure that a run may start, and holds its place. */
+    async function reserve() {
+
+        await ctx.room.assertForRun(target);
+        leave ??= ctx.places.take(ctx.workspace, 'run');
+    }
+
+    let isRunning = false;
+
+    try {
+
+        return await dispatch({
+            ...options,
+            reserve,
+            onStart() {
+
+                isRunning = true;
+                ctx.places.countRun(ctx.workspace);
+            },
+            onEnd: () => leave?.(),
+        });
+    } finally {
+
+        // The run gives the place back itself, once it has ended.
+        if (!isRunning) leave?.();
+    }
+}
+
+interface DispatchOptions extends SendOptions {
+    /** Refuses when no run may start now. */
+    reserve: () => Promise<void>;
+    onStart: () => void;
+    onEnd: () => void;
+}
+
+async function dispatch({ ctx, input, intervalMs = CHAT_WRITE_INTERVAL_MS, reserve, onStart, onEnd }: DispatchOptions): Promise<SendMessageResult> {
 
     const db = requireDb(ctx);
 
@@ -258,6 +310,8 @@ async function send({ ctx, input, intervalMs = CHAT_WRITE_INTERVAL_MS }: { ctx: 
 
     if (!known && sessions.isFull()) throw new TRPCError({ code: 'TOO_MANY_REQUESTS', message: 'The assistant is working on other designs. Try again in a few minutes.' });
 
+    if (!known) await reserve();
+
     const user = known ?? (await $$messages.insertUser({ db, designId: design.id, clientMessageId: input.clientMessageId, content: input.message })).message;
 
     const live = liveReplies({ ctx });
@@ -281,9 +335,11 @@ async function send({ ctx, input, intervalMs = CHAT_WRITE_INTERVAL_MS }: { ctx: 
         case 'busy':
             return busy();
         case 'reply':
+            if (known) await reserve();
             reply = await $$messages.insertReply({ db, designId: design.id, replyToId: user.id });
             break;
         case 'claim':
+            if (known) await reserve();
             reply = existing && (await $$messages.claimReply({ db, reply: existing }));
             break;
     }
@@ -340,7 +396,9 @@ async function send({ ctx, input, intervalMs = CHAT_WRITE_INTERVAL_MS }: { ctx: 
                 model: input.model,
                 withTeam: input.team,
                 request: user.content,
+                onEnd,
             }));
+            onStart();
         } catch (error) {
 
             recorder?.stop();

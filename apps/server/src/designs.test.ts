@@ -151,6 +151,36 @@ for (const backend of testBackends()) {
             expect(await caller().design.get({ designId: design.id })).toMatchObject({ id: design.id, experimentId: 'crane' });
         });
 
+        test('erases every design of one account, removed ones too, and never the ones of the team', async () => {
+
+            const { db } = database;
+
+            const [ana, ben] = ['acct:3f1c9a52-7d0e-4c1b-9a63-5b1f0c2d4e6f', 'acct:9a63c1b4-1111-4c1b-9a63-5b1f0c2d4e6f'] as const;
+
+            const [plain, removed, others, shared] = [
+                await $$designs.create({ db, workspace: ana, name: 'Lever' }),
+                await $$designs.create({ db, workspace: ana, name: 'Crane' }),
+                await $$designs.create({ db, workspace: ben, name: 'Winch' }),
+                await $$designs.create({ db, workspace: 'team', name: 'Rover' }),
+            ];
+
+            await $$designs.reserveExperiment({ db, designId: removed.id, experimentId: 'crane' });
+            await $$designs.remove({ db, storage: { store: { root } }, designId: removed.id, assertIdle: () => undefined });
+
+            const all = await $$designs.allOf({ db, workspace: ana });
+
+            expect(all).toHaveLength(2);
+            expect(all).toEqual(expect.arrayContaining([{ id: plain.id }, { id: removed.id, experimentId: 'crane' }]));
+
+            await expect($$designs.erase({ db, workspace: 'team' })).rejects.toThrow('Only the designs of an account');
+            await $$designs.erase({ db, workspace: ana });
+
+            expect(await $$designs.allOf({ db, workspace: ana })).toEqual([]);
+            await expect($$designs.restore({ db, storage: { store: { root } }, designId: removed.id })).rejects.toMatchObject({ code: 'NOT_FOUND' });
+            expect(await $$designs.list({ db, workspace: ben })).toEqual([others]);
+            expect(await $$designs.list({ db, workspace: 'team' })).toEqual([shared]);
+        });
+
         test('unknown and malformed design IDs', async () => {
 
             await expect(caller().design.rename({ designId: 'missing', name: 'Crane' })).rejects.toMatchObject({ code: 'NOT_FOUND' });

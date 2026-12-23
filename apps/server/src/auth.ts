@@ -1,14 +1,26 @@
-import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
+import { createHash } from 'node:crypto';
 
 import { z } from 'zod';
 
-import { clientAddress, readJson } from './request.ts';
+import { DELETE_WORD, DeleteAccountInputZod, OAuthStartInputZod, type Account, type SignInError, type SignInProvider } from '@repo/types';
 
-// Username + password login against an allowlist kept in the environment:
-// ALLOWED_USERS="ana:<argon2 hash>;ben:<argon2 hash>"
-// Older entries carry an email instead of a name; their username is the part before the @.
-// Hashes come from `pnpm --filter @repo/server user:hash`. Sessions are
-// HMAC-signed HttpOnly cookies, so removing a user from the list or rotating
+import { createAccounts, readAccountSettings } from './accounts.ts';
+import { createFlows, createOAuth, nameOf, pageAddress, readOAuthSettings, type Fetch, type Flow, type Person } from './oauth.ts';
+import { clientAddress, readJson } from './request.ts';
+import { createSigner, readCookie } from './signed-cookies.ts';
+import { createTally } from './tally.ts';
+
+import type { Db } from 'mongodb';
+import type { Identity, Workspace } from './access.ts';
+
+// Who may sign in, and who is signed in. There are two kinds of accounts:
+// - The team, with a username and a password from the environment:
+//   ALLOWED_USERS="ana:<argon2 hash>;ben:<argon2 hash>"
+//   Older entries carry an email instead of a name; their username is the part before the @.
+//   Hashes come from `pnpm --filter @repo/server user:hash`.
+// - Everybody else, with Google or GitHub (oauth.ts). They get an account on their first visit (accounts.ts).
+//   Those whose GitHub ID is in ADMIN_GITHUB_IDS belong to the team as well.
+// Sessions are HMAC-signed HttpOnly cookies, so removing a user from the list or rotating
 // SESSION_SECRET ends their session. Signing out also revokes that cookie on the
 // server, so a copied cookie stops working too.
 
@@ -27,7 +39,17 @@ const MAX_ADDRESS_FAILURES = 20;
 // Each check holds 64 MiB of argon2 memory, so only a few run at once.
 const MAX_CHECKS = 4;
 
-const MAX_LOGIN_BYTES = 4096;
+const MAX_BODY_BYTES = 4096;
+
+const NEW_ACCOUNTS_MS = 60 * 60 * 1000;
+
+// Per address, so that one stranger cannot take every place for new accounts.
+const MAX_NEW_ACCOUNTS = 5;
+
+/** How long a sign-in proves who is at the browser. Later, what lasts needs a new proof. */
+export const RECENT_MS = 10 * 60 * 1000;
+
+const NOT_SIGNED_IN = 'Not signed in';
 
 export const TOO_MANY_ATTEMPTS = 'Too many attempts. Try again in 15 minutes.';
 
@@ -45,6 +67,20 @@ export interface SessionRevocations {
     load(): Promise<string[]>;
     save(id: string, expiresAt: Date): Promise<void>;
 }
+
+export interface Session extends Account {
+    /** Whose designs it opens. */
+    workspace: Workspace;
+    signedInAt: number;
+}
+
+const SessionZod = z.object({
+    username: z.string(),
+    /** Only for accounts from Google or GitHub. It is kept nowhere else. */
+    name: z.string().optional(),
+    exp: z.number(),
+    at: z.number(),
+});
 
 /** The username of an ALLOWED_USERS name, which is a username or an email; undefined when it is not usable. */
 export function usernameOf(name: string) {
@@ -91,13 +127,28 @@ export function usernamesIn(raw: string) {
     return [...parseUsers(raw).keys()];
 }
 
-export function createAuth(env: Readonly<Record<string, string | undefined>>, revocations?: SessionRevocations) {
+export interface AuthOptions {
+    /** Where the accounts from Google and GitHub are kept. Checking the settings needs none. */
+    db?: Db;
+    revocations?: SessionRevocations;
+    /** False where the server cannot keep designs of strangers apart from itself. Then only admins get in. */
+    takesMembers?: boolean;
+    fetch?: Fetch;
+}
+
+/** Undefined where nobody signs in, which takes settings without any trace of a sign-in. */
+export function createAuth(env: Readonly<Record<string, string | undefined>>, { db, revocations, takesMembers = true, fetch }: AuthOptions = {}) {
 
     const raw = env.ALLOWED_USERS?.trim();
 
-    if (!raw) {
+    const settings = readOAuthSettings(env);
 
-        if (env.REQUIRE_AUTH === '1') throw new Error('REQUIRE_AUTH is set but ALLOWED_USERS is empty');
+    const accounts = createAccounts(db, readAccountSettings(env));
+
+    if (!raw && !settings) {
+
+        if (env.REQUIRE_AUTH === '1' || env.ADMIN_GITHUB_IDS?.trim())
+            throw new Error('Nobody could sign in: ALLOWED_USERS is empty, and so are GOOGLE_CLIENT_ID with GOOGLE_CLIENT_SECRET and GITHUB_CLIENT_ID with GITHUB_CLIENT_SECRET');
 
         return undefined;
     }
@@ -106,43 +157,32 @@ export function createAuth(env: Readonly<Record<string, string | undefined>>, re
 
     if (secret.length < 32) throw new Error('SESSION_SECRET must be at least 32 characters');
 
-    const users = parseUsers(raw);
+    const users = parseUsers(raw ?? '');
 
-    if (!users.size) throw new Error('ALLOWED_USERS has no users');
+    if (raw && !users.size) throw new Error('ALLOWED_USERS has no users');
 
     // Unknown users still pay for one verification, so timing does not reveal who is allowed.
     const dummy = Bun.password.hashSync(crypto.randomUUID());
 
-    const failures = new Map<string, number[]>();
+    const secure = env.NODE_ENV === 'production';
+
+    const signer = createSigner(secret);
+
+    const oauth = settings && createOAuth(settings, fetch);
+
+    const flows = createFlows(signer, { secure });
+
+    const failures = createTally(WINDOW_MS);
+
+    const newAccounts = createTally(NEW_ACCOUNTS_MS);
 
     const revoked = new Set<string>();
 
     let checking = 0;
 
-    const secure = env.NODE_ENV === 'production';
-
-    // Forget expired failures so the map cannot grow without bound.
-    setInterval(() => {
-
-        const now = Date.now();
-
-        for (const [key, times] of failures) {
-
-            const recent = times.filter((time) => now - time < WINDOW_MS);
-
-            if (recent.length) failures.set(key, recent);
-            else failures.delete(key);
-        }
-    }, 60_000).unref();
-
     function revocationId(signature: string) {
 
         return createHash('sha256').update(signature).digest('base64url');
-    }
-
-    function sign(payload: string) {
-
-        return createHmac('sha256', secret).update(payload).digest('base64url');
     }
 
     /**
@@ -152,52 +192,67 @@ export function createAuth(env: Readonly<Record<string, string | undefined>>, re
      */
     function userHandle(username: string) {
 
-        return sign('user-handle\n' + username);
+        return signer.sign('user-handle\n' + username);
+    }
+
+    /** What an account may do right now; undefined when it does not exist or may not be here. */
+    function rightsOf(username: string): Pick<Session, 'role' | 'provider' | 'workspace'> | undefined {
+
+        if (users.has(username)) return { role: 'admin', workspace: 'team' };
+
+        const account = accounts.get(username);
+
+        // A service that was switched off lets nobody in any more.
+        if (!account || !oauth?.providers.includes(account.provider)) return undefined;
+
+        const { _id, provider } = account;
+
+        if (accounts.isAdmin(account)) return { role: 'admin', provider, workspace: 'team' };
+
+        return takesMembers ? { role: 'member', provider, workspace: _id } : undefined;
     }
 
     function verifyCookie(request: Request) {
 
-        const cookie = request.headers.get('cookie') ?? '';
+        const opened = signer.open(readCookie(request, COOKIE) ?? '');
 
-        const value = cookie
-            .split(';')
-            .map((part) => part.trim())
-            .find((part) => part.startsWith(COOKIE + '='))
-            ?.slice(COOKIE.length + 1);
+        const content = SessionZod.safeParse(opened?.content).data;
 
-        if (!value) return undefined;
+        if (!opened || !content || content.exp * 1000 < Date.now() || revoked.has(revocationId(opened.signature))) return undefined;
 
-        const [payload, signature] = value.split('.');
-
-        if (!payload || !signature) return undefined;
-
-        const expected = Buffer.from(sign(payload));
-
-        const actual = Buffer.from(signature);
-
-        if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) return undefined;
-
-        try {
-
-            const { username, exp, at } = z.object({ username: z.string(), exp: z.number(), at: z.number() }).parse(JSON.parse(Buffer.from(payload, 'base64url').toString()));
-
-            if (exp * 1000 < Date.now() || !users.has(username) || revoked.has(revocationId(signature))) return undefined;
-
-            return { username, exp, at, signature };
-        } catch {
-
-            return undefined;
-        }
+        return { ...content, signature: opened.signature };
     }
 
-    function readSession(request: Request) {
+    /** Who sent a request. The rights are worked out on every call, so they follow the settings and not the cookie. */
+    function readSession(request: Request): Session | undefined {
 
-        const session = verifyCookie(request);
+        const cookie = verifyCookie(request);
 
-        return session && { username: session.username, signedInAt: session.at * 1000 };
+        const rights = cookie && rightsOf(cookie.username);
+
+        if (!rights) return undefined;
+
+        const { username, name = username, at } = cookie;
+
+        return { username, name, ...rights, signedInAt: at * 1000 };
+    }
+
+    /** What the app has to know about who sent a request. */
+    function identify(request: Request): Identity | undefined {
+
+        const session = readSession(request);
+
+        return session && { user: session.username, workspace: session.workspace };
+    }
+
+    function publicView({ username, name, role, provider }: Session): Account {
+
+        return { username, name, role, ...(provider ? { provider } : {}) };
     }
 
     async function restore() {
+
+        if (db) await accounts.load();
 
         for (const id of (await revocations?.load()) ?? []) revoked.add(id);
     }
@@ -207,30 +262,9 @@ export function createAuth(env: Readonly<Record<string, string | undefined>>, re
         return `${COOKIE}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secure ? '; Secure' : ''}`;
     }
 
-    function recent(key: string) {
-
-        const now = Date.now();
-
-        return (failures.get(key) ?? []).filter((time) => now - time < WINDOW_MS).length;
-    }
-
-    function fail(key: string) {
-
-        failures.set(key, [...(failures.get(key) ?? []), Date.now()]);
-    }
-
-    /** Undoes one counted attempt that turned out to be a real sign-in. */
-    function forgive(key: string) {
-
-        const remaining = (failures.get(key) ?? []).slice(0, -1);
-
-        if (remaining.length) failures.set(key, remaining);
-        else failures.delete(key);
-    }
-
     /**
      * Counts a sign-in attempt before it is checked, so parallel guesses cannot all slip
-     * through. Passwords and passkeys share the limit per address. Undefined over the limit.
+     * through. Every way to sign in shares the limit per address. Undefined over the limit.
      */
     function startAttempt(request: Request, name?: string) {
 
@@ -238,17 +272,18 @@ export function createAuth(env: Readonly<Record<string, string | undefined>>, re
 
         const pair = name === undefined ? undefined : 'login:' + name + '|' + address;
 
-        if (recent(address) >= MAX_ADDRESS_FAILURES || (pair && recent(pair) >= MAX_FAILURES)) return undefined;
+        if (failures.count(address) >= MAX_ADDRESS_FAILURES || (pair && failures.count(pair) >= MAX_FAILURES)) return undefined;
 
-        fail(address);
+        failures.add(address);
 
-        if (pair) fail(pair);
+        if (pair) failures.add(pair);
 
         return {
+            /** Takes it back, because it turned out to be a real sign-in. */
             succeed() {
 
-                if (pair) failures.delete(pair);
-                forgive(address);
+                if (pair) failures.clear(pair);
+                failures.undo(address);
             },
         };
     }
@@ -289,22 +324,25 @@ export function createAuth(env: Readonly<Record<string, string | undefined>>, re
         return { username: counted };
     }
 
-    /** Answers with the session cookie. Callers must have proven who the user is. */
-    function startSession(username: string) {
-
-        if (!users.has(username)) throw new Error('Unknown user');
+    function sessionCookie(content: { username: string; name?: string }) {
 
         const at = Math.floor(Date.now() / 1000);
 
         // The ID keeps two sign-ins in the same second apart, so signing out of one leaves the other.
-        const payload = Buffer.from(JSON.stringify({ username, exp: at + SESSION_SECONDS, at, id: crypto.randomUUID() })).toString('base64url');
+        return cookieHeader(signer.seal({ ...content, exp: at + SESSION_SECONDS, at, id: crypto.randomUUID() }), SESSION_SECONDS);
+    }
 
-        return Response.json({ username }, { headers: { 'set-cookie': cookieHeader(payload + '.' + sign(payload), SESSION_SECONDS) } });
+    /** Signs in somebody from ALLOWED_USERS. Callers must have proven who the user is. */
+    function startSession(username: string) {
+
+        if (!users.has(username)) throw new Error('Unknown user');
+
+        return Response.json({ username, name: username, role: 'admin' } satisfies Account, { headers: { 'set-cookie': sessionCookie({ username }) } });
     }
 
     async function login(request: Request) {
 
-        const json = await readJson(request, MAX_LOGIN_BYTES);
+        const json = await readJson(request, MAX_BODY_BYTES);
 
         if ('refused' in json) return json.refused;
 
@@ -336,8 +374,196 @@ export function createAuth(env: Readonly<Record<string, string | undefined>>, re
 
         const session = readSession(request);
 
-        return session ? Response.json({ username: session.username }) : Response.json({ error: 'Not signed in' }, { status: 401 });
+        if (session) return Response.json(publicView(session));
+
+        return Response.json({ error: NOT_SIGNED_IN, providers: oauth?.providers ?? [], passwords: users.size > 0 }, { status: 401 });
     }
 
-    return { login, logout, me, readSession, restore, startSession, startAttempt, checkPassword, userHandle, isAllowed: (username: string) => users.has(username) };
+    /** Answers with the page of Google or GitHub where the person agrees. */
+    async function startOAuth(request: Request) {
+
+        const json = await readJson(request, MAX_BODY_BYTES);
+
+        if ('refused' in json) return json.refused;
+
+        const parsed = OAuthStartInputZod.safeParse(json.body);
+
+        if (!parsed.success) return Response.json({ error: 'Choose Google or GitHub.' }, { status: 400 });
+
+        const { provider, back, confirm } = parsed.data;
+
+        const name = nameOf(provider);
+
+        if (!oauth?.providers.includes(provider))
+            return Response.json({ error: `Signing in with ${name} is not available here.`, code: 'off' satisfies SignInError }, { status: 404 });
+
+        // The way back leads to PUBLIC_URL, where the browser would not send the cookie of another address.
+        if (request.headers.get('host')?.toLowerCase() !== new URL(oauth.publicUrl).host)
+            return Response.json({ error: `Open ${oauth.publicUrl} to sign in with ${name}.`, code: 'address' }, { status: 400 });
+
+        const session = confirm && readSession(request);
+
+        if (confirm && !session) return Response.json({ error: NOT_SIGNED_IN }, { status: 401 });
+
+        if (session && session.provider !== provider) return Response.json({ error: `You did not sign in with ${name}.` }, { status: 403 });
+
+        if (!startAttempt(request)) return Response.json({ error: TOO_MANY_ATTEMPTS, code: 'busy' satisfies SignInError }, { status: 429 });
+
+        const { flow, cookie } = flows.begin({ provider, back, account: session ? session.username : undefined });
+
+        return Response.json({ url: oauth.addressOf(flow) }, { headers: { 'set-cookie': cookie } });
+    }
+
+    /** Where Google or GitHub sends the browser. The address holds a code, so it is never logged and always left at once. */
+    async function finishOAuth(request: Request, provider: SignInProvider) {
+
+        const answer = new URL(request.url).searchParams;
+
+        const flow = flows.redeem(request, provider, answer.get('state') ?? '');
+
+        function leave(location: string, ...cookies: string[]) {
+
+            const headers = new Headers({ location });
+
+            for (const cookie of cookies) headers.append('set-cookie', cookie);
+
+            return new Response(null, { status: 302, headers });
+        }
+
+        const refuse = (error: SignInError, back?: string, ...cookies: string[]) => leave(pageAddress(back, { 'sign-in': error, with: provider }), ...cookies);
+
+        // Whoever sends a browser here with a made-up answer ends nothing, so the cookie stays.
+        if ('refused' in flow) return refuse(flow.refused);
+
+        const result = await oauthSession(request, flow, answer);
+
+        return 'refused' in result ? refuse(result.refused, flow.back, flows.end()) : leave(flow.account ? '/?account=delete' : flow.back, flows.end(), result.cookie);
+    }
+
+    async function oauthSession(request: Request, flow: Flow, answer: URLSearchParams): Promise<{ cookie: string } | { refused: SignInError }> {
+
+        if (!oauth?.providers.includes(flow.provider)) return { refused: 'off' };
+
+        const error = answer.get('error');
+
+        if (error === 'access_denied') return { refused: 'canceled' };
+
+        if (error !== null) {
+
+            console.error(`A sign-in was refused on the page of ${nameOf(flow.provider)}. If this repeats, check the callback address registered there.`);
+
+            return { refused: 'refused' };
+        }
+
+        const attempt = startAttempt(request);
+
+        if (!attempt) return { refused: 'busy' };
+
+        const person = await oauth.identify(flow, answer);
+
+        if ('refused' in person) return person;
+
+        const account = flow.account ? accounts.find(person) : await openAccount(request, person);
+
+        if (flow.account && account?._id !== flow.account) return { refused: 'other' };
+
+        if (!account || !rightsOf(account._id)) return { refused: 'full' };
+
+        attempt.succeed();
+        // The start of this way counted as well.
+        failures.undo('ip:' + clientAddress(request));
+
+        return { cookie: sessionCookie({ username: account._id, name: person.name }) };
+    }
+
+    /** The account of a person, a new one only within the limits; undefined when there is none for them. */
+    async function openAccount(request: Request, person: Person) {
+
+        // Without this a stranger would leave a record that nobody can use.
+        if (!takesMembers && !accounts.isAdmin(person)) return undefined;
+
+        const address = clientAddress(request);
+
+        function mayCreate() {
+
+            if (newAccounts.count(address) >= MAX_NEW_ACCOUNTS) return false;
+            newAccounts.add(address);
+
+            return true;
+        }
+
+        return accounts.signIn(person, mayCreate).catch(() => {
+
+            console.error('Could not store a new account. Check the database.');
+
+            return undefined;
+        });
+    }
+
+    /** Deletes the account of the person who asks, with everything in it. `erase` is missing where nothing can do that. */
+    async function deleteAccount(request: Request, erase: ((id: string) => Promise<void>) | undefined) {
+
+        const session = readSession(request);
+
+        if (!session) return Response.json({ error: NOT_SIGNED_IN }, { status: 401 });
+
+        const { username, provider, role, signedInAt } = session;
+
+        if (!provider || role === 'admin') return Response.json({ error: 'This account belongs to the team, and so do its projects.', code: 'team' }, { status: 403 });
+
+        const json = await readJson(request, MAX_BODY_BYTES);
+
+        if ('refused' in json) return json.refused;
+
+        if (!DeleteAccountInputZod.safeParse(json.body).success) return Response.json({ error: `Type ${DELETE_WORD} to delete your account.` }, { status: 400 });
+
+        // Whoever finds the browser unlocked must not be able to delete everything.
+        if (Date.now() - signedInAt > RECENT_MS)
+            return Response.json(
+                { error: `For your safety, sign in with ${nameOf(provider)} again before you delete the account.`, code: 'sign_in_again', provider },
+                { status: 403 },
+            );
+
+        if (!erase) return Response.json({ error: 'Accounts cannot be deleted here right now. Try again later.' }, { status: 503 });
+
+        try {
+
+            await erase(username);
+        } catch (error) {
+
+            console.error('Could not delete an account completely (' + (error instanceof Error ? error.name : 'unknown error') + ').');
+
+            return Response.json({ error: 'Your account could not be deleted. Try again later.' }, { status: 500 });
+        }
+
+        return Response.json({ ok: true }, { headers: { 'set-cookie': cookieHeader('', 0) } });
+    }
+
+    /** One line for each way to sign in, for the log. */
+    function ways() {
+
+        return [...(users.size ? ['a username and password'] : []), ...(oauth?.providers ?? []).map(nameOf)].map((way) => 'Sign-in with ' + way + ' is on.');
+    }
+
+    return {
+        login,
+        logout,
+        me,
+        startOAuth,
+        finishOAuth,
+        deleteAccount,
+        readSession,
+        identify,
+        restore,
+        startSession,
+        startAttempt,
+        checkPassword,
+        userHandle,
+        accounts,
+        ways,
+        /** Whether somebody signs in with a password, which passkeys need. */
+        isAllowed: (username: string) => users.has(username),
+        /** Whether somebody may use the AI provider this server pays for. */
+        mayUseServer: (username: string) => rightsOf(username)?.role === 'admin',
+    };
 }

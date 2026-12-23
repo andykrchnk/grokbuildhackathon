@@ -1,11 +1,16 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { chmod, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { afterAll, describe, expect, test } from 'bun:test';
 
 import { createAuth, type Auth } from './auth.ts';
-import { createHttpHandler, whileSignedIn, type HttpOptions } from './http.ts';
+import { $$designs } from './designs.ts';
+import { closeToOthers, createHttpHandler, whileSignedIn, type HttpOptions } from './http.ts';
+import { createApp, createContext } from './index.ts';
+import { createMemoryDb } from './memory-db.ts';
+import { createPlaces } from './places.ts';
 
 const webDist = await mkdtemp(join(tmpdir(), 'web-dist-'));
 
@@ -17,7 +22,16 @@ const auth = createAuth({ ALLOWED_USERS: 'ana:' + (await Bun.password.hash('corr
 
 function handler(options: Partial<HttpOptions> = {}) {
 
-    return createHttpHandler({ app: { fetch: () => new Response('app') }, root: '/nowhere', sandbox: {} as HttpOptions['sandbox'], auth, webDist, production: true, ...options });
+    return createHttpHandler({
+        app: { fetch: () => new Response('app') },
+        root: '/nowhere',
+        sandbox: {} as HttpOptions['sandbox'],
+        places: createPlaces(),
+        auth,
+        webDist,
+        production: true,
+        ...options,
+    });
 }
 
 describe('http', () => {
@@ -60,19 +74,92 @@ describe('http', () => {
         expect(health.status).toBe(200);
     });
 
-    test('a live stream ends soon after its session does', async () => {
+    test('a live stream ends soon after its session does, however its address is written', async () => {
 
-        let open = true;
+        const root = await mkdtemp(join(tmpdir(), 'http-'));
 
-        const auth = { readSession: () => (open ? { username: 'ana', signedInAt: 0 } : undefined) } as unknown as Auth;
+        const db = createMemoryDb().db;
 
-        const stream = whileSignedIn(new Request('http://app.example.com/trpc/agent.events'), auth, 5);
+        const { id: designId } = await $$designs.create({ db, workspace: 'team' });
 
-        await Bun.sleep(20);
-        expect(stream.signal.aborted).toBe(false);
-        open = false;
-        await Bun.sleep(20);
-        expect(stream.signal.aborted).toBe(true);
+        const experimentId = crypto.randomUUID();
+
+        await $$designs.reserveExperiment({ db, designId, experimentId });
+
+        const app = createApp({ ...createContext(root), db }, () => ({ user: 'ana', workspace: 'team' }));
+
+        for (const path of ['agent.events', 'agent.events/', '%61gent.events']) {
+
+            let open = true;
+
+            const guard = { readSession: () => (open ? {} : undefined) } as unknown as Auth;
+
+            const request = new Request(`http://app.example.com/trpc/${path}?input=${encodeURIComponent(JSON.stringify({ experimentId }))}`);
+
+            const response = await whileSignedIn(request, { auth: guard, places: createPlaces(), respond: (watched) => app.fetch(watched), every: 5 });
+
+            expect(response.headers.get('content-type')).toContain('text/event-stream');
+
+            let ended = false;
+
+            const read = response.text().then(
+                () => (ended = true),
+                () => (ended = true),
+            );
+
+            await Bun.sleep(30);
+            expect(ended).toBe(false);
+            open = false;
+            await read;
+        }
+
+        await rm(root, { recursive: true, force: true });
+    });
+
+    test('a request arrives whole, and what it started ends when its sender leaves', async () => {
+
+        const guard = { readSession: () => ({ workspace: 'team' }) } as unknown as Auth;
+
+        const left = Promise.withResolvers<void>();
+
+        const respond = async (request: Request) => {
+
+            if (request.method === 'POST') return Response.json({ size: (await request.text()).length, type: request.headers.get('content-type') });
+
+            request.signal.addEventListener('abort', () => left.resolve(), { once: true });
+            await left.promise;
+
+            return new Response();
+        };
+
+        const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: (request) => whileSignedIn(request, { auth: guard, places: createPlaces(), respond }) });
+
+        try {
+
+            const answer = await fetch(server.url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: 'x'.repeat(900_000) });
+
+            expect(await answer.json()).toEqual({ size: 900_000, type: 'application/json' });
+            await expect(fetch(server.url, { signal: AbortSignal.timeout(50) })).rejects.toThrow();
+            await left.promise;
+        } finally {
+
+            await server.stop(true);
+        }
+    });
+
+    test('closes the folder with the designs to other system users, as root', async () => {
+
+        const root = join(webDist, 'experiments');
+
+        await closeToOthers(root, 501);
+        expect(existsSync(root)).toBe(false);
+
+        for (let i = 0; i < 2; i++) {
+
+            await closeToOthers(root, 0);
+            expect((await stat(root)).mode & 0o777).toBe(0o700);
+            await chmod(root, 0o755);
+        }
     });
 
     test('refuses state changes from other sites', async () => {

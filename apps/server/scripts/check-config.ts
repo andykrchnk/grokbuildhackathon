@@ -18,7 +18,10 @@ try {
     const production = process.env.NODE_ENV === 'production';
 
     // The Docker image requires sign-in, so a check outside of it does too.
-    createAuth({ ...process.env, REQUIRE_AUTH: '1' });
+    const auth = createAuth({ ...process.env, REQUIRE_AUTH: '1' });
+
+    for (const way of auth?.ways() ?? []) console.log(way);
+
     createAgentProvider(process.env);
 
     // The server gives Grok Build a system user of its own or does not start. The volume with the sign-in is not here yet.

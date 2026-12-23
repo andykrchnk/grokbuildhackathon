@@ -1,62 +1,169 @@
 import type { Db } from 'mongodb';
 
-// An in-memory stand-in for the part of the MongoDB driver this server uses: equality, $in,
-// $exists, $gt and $lt filters; $set, $inc and $unset updates; upserts; unique (optionally
-// partial) indexes with error 11000. Tests and the local development mode run on it. It
-// never opens a connection: only types come from the driver.
+// An in-memory stand-in for the part of the MongoDB driver this server uses, GridFS included.
+// Tests and the local development mode run on it. It never opens a connection: only types come
+// from the driver. What it does not know it refuses: a condition that was skipped would match
+// every document, so a guard could look right here and be open.
 
 export type Doc = Record<string, unknown>;
+
+type Order = Record<string, number>;
+
+interface ReadOptions {
+    sort?: Order;
+    limit?: number;
+    projection?: Record<string, 1>;
+}
 
 interface UniqueIndex {
     keys: string[];
     partial?: string;
 }
 
-function same(a: unknown, b: unknown) {
-
-    return a instanceof Date && b instanceof Date ? a.getTime() === b.getTime() : a === b;
+/** An ObjectId, known by its shape. */
+interface Id {
+    toHexString(): string;
 }
 
-function matches(doc: Doc, filter: Doc) {
+const isId = (value: unknown): value is Id => typeof value === 'object' && value !== null && 'toHexString' in value;
 
-    return Object.entries(filter).every(([key, condition]) => {
+function isPlain(value: unknown): value is Doc {
 
-        const value = doc[key];
+    if (typeof value !== 'object' || value === null) return false;
 
-        if (condition && typeof condition === 'object' && !(condition instanceof Date)) {
+    const prototype: unknown = Object.getPrototypeOf(value);
 
-            const operators = condition as Doc;
-
-            if ('$exists' in operators && (value !== undefined) !== operators.$exists) return false;
-
-            if ('$in' in operators && !(operators.$in as unknown[]).some((entry) => same(entry, value))) return false;
-
-            if ('$gt' in operators && (value === undefined || compare(value, operators.$gt) <= 0)) return false;
-
-            if ('$lt' in operators && (value === undefined || compare(value, operators.$lt) >= 0)) return false;
-
-            return true;
-        }
-
-        return same(value, condition);
-    });
+    return prototype === null || prototype === Object.prototype;
 }
 
+function refuse(what: string): never {
+
+    throw new Error('The database in memory does not support ' + what);
+}
+
+/** A copy, so that nobody changes what is stored. An ObjectId never changes and would lose its type. */
+function copy(value: unknown): unknown {
+
+    if (Array.isArray(value)) return value.map(copy);
+
+    if (isPlain(value)) return copyDoc(value);
+
+    return isId(value) ? value : structuredClone(value);
+}
+
+const copyDoc = (doc: Doc): Doc => Object.fromEntries(Object.entries(doc).map(([key, value]) => [key, copy(value)]));
+
+/** The value to compare by: dates and IDs are objects, and a missing field counts as null. */
+function rank(value: unknown) {
+
+    if (value instanceof Date) return value.getTime();
+
+    return isId(value) ? value.toHexString() : (value ?? null);
+}
+
+const same = (a: unknown, b: unknown) => rank(a) === rank(b);
+
+/** Orders two values of one kind; what is missing comes first. */
 function compare(a: unknown, b: unknown) {
 
-    const left = a instanceof Date ? a.getTime() : a;
-
-    const right = b instanceof Date ? b.getTime() : b;
+    const [left, right] = [rank(a), rank(b)] as (number | string | null)[];
 
     if (left === right) return 0;
 
-    return (left as number | string) < (right as number | string) ? -1 : 1;
+    if (left === null || right === null) return left === null ? -1 : 1;
+
+    return left < right ? -1 : 1;
+}
+
+/** Compares only values of one kind, as MongoDB does: a missing field is neither more nor less than a limit. */
+const beyond = (holds: (order: number) => boolean) => (value: unknown, limit: unknown) =>
+    rank(value) !== null && typeof rank(value) === typeof rank(limit) && holds(compare(value, limit));
+
+const OPERATORS: Record<string, (value: unknown, operand: unknown) => boolean> = {
+    $eq: same,
+    $ne: (value, operand) => !same(value, operand),
+    $in: (value, operand) => (operand as unknown[]).some((entry) => same(entry, value)),
+    $exists: (value, operand) => (value !== undefined) === Boolean(operand),
+    $gt: beyond((order) => order > 0),
+    $gte: beyond((order) => order >= 0),
+    $lt: beyond((order) => order < 0),
+    $lte: beyond((order) => order <= 0),
+};
+
+function field(key: string) {
+
+    return key.startsWith('$') || key.includes('.') ? refuse('the field ' + key) : key;
+}
+
+/** Reads a filter before any document is looked at, so an unknown condition fails even in an empty collection. */
+function matcher(filter: Doc) {
+
+    const checks = Object.entries(filter).flatMap(([name, condition]) => {
+
+        const key = field(name);
+
+        if (!isPlain(condition)) {
+
+            if (typeof condition === 'object' && condition && !(condition instanceof Date) && !isId(condition)) refuse('such a condition for ' + key);
+
+            return [(doc: Doc) => same(doc[key], condition)];
+        }
+
+        const operators = Object.entries(condition);
+
+        if (!operators.length) refuse('an object as a condition for ' + key);
+
+        return operators.map(([operator, operand]) => {
+
+            const check = Object.hasOwn(OPERATORS, operator) ? OPERATORS[operator] : undefined;
+
+            return check ? (doc: Doc) => check(doc[key], operand) : refuse('the condition ' + operator);
+        });
+    });
+
+    return (doc: Doc) => checks.every((check) => check(doc));
+}
+
+/** What an upsert takes from its filter: the fields that have to be equal. */
+const equalities = (filter: Doc) => Object.fromEntries(Object.entries(filter).filter(([, condition]) => !isPlain(condition)));
+
+const CHANGES = ['$set', '$inc', '$unset', '$setOnInsert'];
+
+function changed(doc: Doc, update: Record<string, Doc>, inserting: boolean) {
+
+    if (!Object.keys(update).length) refuse('an update that changes nothing');
+
+    for (const [name, values] of Object.entries(update)) {
+
+        if (!CHANGES.includes(name)) refuse('the change ' + name);
+
+        Object.keys(values).forEach(field);
+    }
+
+    const next = copyDoc(doc);
+
+    for (const [key, value] of Object.entries({ ...update.$set, ...(inserting && update.$setOnInsert) })) next[key] = copy(value);
+
+    for (const [key, value] of Object.entries(update.$inc ?? {})) next[key] = ((next[key] as number | undefined) ?? 0) + (value as number);
+
+    for (const key of Object.keys(update.$unset ?? {})) delete next[key];
+
+    return next;
+}
+
+function pick(doc: Doc, projection: ReadOptions['projection']) {
+
+    if (!projection) return doc;
+
+    if (Object.values(projection).some((value) => value !== 1)) refuse('leaving fields out');
+
+    return Object.fromEntries(Object.entries(doc).filter(([key]) => key === '_id' || key in projection));
 }
 
 export class MemoryCollection {
     docs: Doc[];
 
-    indexes: UniqueIndex[] = [];
+    indexes: UniqueIndex[] = [{ keys: ['_id'], partial: '_id' }];
 
     private onChange: () => void;
 
@@ -66,11 +173,16 @@ export class MemoryCollection {
         this.onChange = onChange;
     }
 
-    async createIndex(spec: Record<string, number>, options: { unique?: boolean; partialFilterExpression?: Doc } = {}) {
+    async createIndex(spec: Order, options: { unique?: boolean; partialFilterExpression?: Doc } = {}) {
 
         if (options.unique) this.indexes.push({ keys: Object.keys(spec), partial: options.partialFilterExpression ? Object.keys(options.partialFilterExpression)[0] : undefined });
 
         return Object.keys(spec).join('_');
+    }
+
+    listIndexes() {
+
+        return { toArray: async () => this.indexes.map(({ keys }) => ({ key: Object.fromEntries(keys.map((key) => [key, 1])) })) };
     }
 
     private checkUnique(candidate: Doc, ignore?: Doc) {
@@ -89,107 +201,134 @@ export class MemoryCollection {
 
     async insertOne(doc: Doc) {
 
-        const stored = structuredClone(doc);
+        const stored = copyDoc(doc);
 
         this.checkUnique(stored);
         this.docs.push(stored);
         this.onChange();
 
-        return { acknowledged: true, insertedId: stored.id };
+        return { acknowledged: true, insertedId: stored._id };
     }
 
-    async findOne(filter: Doc) {
+    async findOne(filter: Doc, options: ReadOptions = {}) {
 
-        const doc = this.docs.find((entry) => matches(entry, filter));
-
-        return doc ? structuredClone(doc) : null;
+        return (await this.find(filter, { ...options, limit: 1 }).toArray())[0] ?? null;
     }
 
-    find(filter: Doc) {
+    find(filter: Doc = {}, { sort = {}, limit = 0, projection }: ReadOptions = {}) {
 
-        let order: [string, number][] = [];
+        const matches = matcher(filter);
+
+        let order = Object.entries(sort);
+
+        const read = () => {
+
+            const found = this.docs.filter(matches).sort((a, b) => {
+
+                for (const [key, direction] of order) {
+
+                    const result = compare(a[key], b[key]) * direction;
+
+                    if (result) return result;
+                }
+
+                return 0;
+            });
+
+            return found.slice(0, limit || found.length).map((doc) => copyDoc(pick(doc, projection)));
+        };
+
+        let rest: Doc[] | undefined;
 
         const cursor = {
-            sort: (spec: Record<string, number>) => {
+            sort: (spec: Order) => {
 
                 order = Object.entries(spec);
 
                 return cursor;
             },
-            toArray: async () =>
-                this.docs
-                    .filter((doc) => matches(doc, filter))
-                    .sort((a, b) => {
+            limit: (count: number) => {
 
-                        for (const [key, direction] of order) {
+                limit = count;
 
-                            const result = compare(a[key], b[key]) * direction;
+                return cursor;
+            },
+            toArray: async () => read(),
+            next: async () => (rest ??= read()).shift() ?? null,
+            close: async () => undefined,
+            async *[Symbol.asyncIterator]() {
 
-                            if (result) return result;
-                        }
-
-                        return 0;
-                    })
-                    .map((doc) => structuredClone(doc)),
+                yield* read();
+            },
         };
 
         return cursor;
     }
 
-    private apply(doc: Doc, update: Record<string, Doc>) {
+    async countDocuments(filter: Doc = {}) {
 
-        const next = structuredClone(doc);
+        return this.docs.filter(matcher(filter)).length;
+    }
 
-        for (const [key, value] of Object.entries(update.$set ?? {})) next[key] = structuredClone(value);
+    private async change(filter: Doc, update: Record<string, Doc>, upsert = false) {
 
-        for (const [key, value] of Object.entries(update.$inc ?? {})) next[key] = ((next[key] as number | undefined) ?? 0) + (value as number);
+        const doc = this.docs.find(matcher(filter));
 
-        for (const key of Object.keys(update.$unset ?? {})) delete next[key];
+        const next = changed(doc ?? equalities(filter), update, !doc);
+
+        if (!doc) {
+
+            if (upsert) await this.insertOne(next);
+
+            return { before: null, after: upsert ? next : null };
+        }
 
         this.checkUnique(next, doc);
+
+        const before = copyDoc(doc);
+
         Object.keys(doc).forEach((key) => delete doc[key]);
         Object.assign(doc, next);
         this.onChange();
 
-        return doc;
+        return { before, after: copyDoc(doc) };
     }
 
-    async findOneAndUpdate(filter: Doc, update: Record<string, Doc>) {
+    async findOneAndUpdate(filter: Doc, update: Record<string, Doc>, { returnDocument, upsert }: { returnDocument?: 'before' | 'after'; upsert?: boolean } = {}) {
 
-        const doc = this.docs.find((entry) => matches(entry, filter));
+        const { before, after } = await this.change(filter, update, upsert);
 
-        return doc ? structuredClone(this.apply(doc, update)) : null;
+        return returnDocument === 'after' ? after : before;
     }
 
-    async updateOne(filter: Doc, update: Record<string, Doc>, options: { upsert?: boolean } = {}) {
+    async updateOne(filter: Doc, update: Record<string, Doc>, { upsert }: { upsert?: boolean } = {}) {
 
-        const doc = this.docs.find((entry) => matches(entry, filter));
+        const { before, after } = await this.change(filter, update, upsert);
 
-        if (doc) this.apply(doc, update);
-        else if (options.upsert) await this.insertOne({ ...filter, ...update.$set });
+        const matched = before ? 1 : 0;
 
-        return { matchedCount: doc ? 1 : 0, modifiedCount: doc ? 1 : 0 };
+        return { matchedCount: matched, modifiedCount: matched, upsertedCount: !before && after ? 1 : 0 };
+    }
+
+    private remove(filter: Doc, most: number) {
+
+        const gone = new Set(this.docs.filter(matcher(filter)).slice(0, most));
+
+        this.docs = this.docs.filter((doc) => !gone.has(doc));
+
+        if (gone.size) this.onChange();
+
+        return { deletedCount: gone.size };
     }
 
     async deleteOne(filter: Doc) {
 
-        const index = this.docs.findIndex((entry) => matches(entry, filter));
-
-        if (index < 0) return { deletedCount: 0 };
-
-        this.docs.splice(index, 1);
-        this.onChange();
-
-        return { deletedCount: 1 };
+        return this.remove(filter, 1);
     }
 
     async deleteMany(filter: Doc) {
 
-        let deletedCount = 0;
-
-        while ((await this.deleteOne(filter)).deletedCount) deletedCount++;
-
-        return { deletedCount };
+        return this.remove(filter, Infinity);
     }
 }
 

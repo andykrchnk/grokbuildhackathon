@@ -2,14 +2,22 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { test, expect } from 'bun:test';
+import { afterAll, test, expect } from 'bun:test';
 
 import { $$agent, type AgentProvider } from '@repo/agent';
+import { $$experiment } from '@repo/harness';
 import type { AgentRequest } from '@repo/types';
 
 import { createAgentProvider, readHostedProvider, readServerProvider } from './agent-provider.ts';
 import { appRouter, createApp, createContext } from './index.ts';
 import { createFakeDb } from './test-db.ts';
+
+const root = await mkdtemp(join(tmpdir(), 'server-test-'));
+
+afterAll(() => rm(root, { recursive: true, force: true }));
+
+const createDemo = () =>
+    $$experiment.ensure({ root, experimentId: 'demo' }, { task: { requirements: 'Lift' }, environment: { gravity: { x: 0, y: -9.81, z: 0 }, objects: [] }, objectives: [] });
 
 test('health, input rejection, storage and unavailable sessions', async () => {
 
@@ -48,7 +56,9 @@ test('one request cannot carry a batch of calls', async () => {
 });
 test('tRPC SSE delivers only events for the subscribed experiment', async () => {
 
-    const context = createContext(tmpdir());
+    await createDemo();
+
+    const context = createContext(root);
 
     const app = createApp(context);
 
@@ -233,7 +243,9 @@ test('a hosted Grok Build runs as the system user made for it, or the server doe
 
 test('session subscriptions replay only current progress and latest preview, then deliver live events once', async () => {
 
-    const context = createContext(tmpdir());
+    await createDemo();
+
+    const context = createContext(root);
 
     const caller = appRouter.createCaller(context);
 

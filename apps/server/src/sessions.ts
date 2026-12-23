@@ -42,16 +42,13 @@ import {
 import { createAdditions } from './additions.ts';
 import { createDesignTools } from './design-tools.ts';
 import { jsonIn, reviewIn } from './json-answer.ts';
+import { MAX_RUNS } from './limits.ts';
 import { locate } from './locate.ts';
 import { providerFailure, requireProvider, toSource, type ProviderSource } from './provider-source.ts';
 import { createTeam, type TeamLimits } from './team.ts';
 import { needsTerrain, terrainInstructions, terrainPlan } from './terrain.ts';
 
 import type { Snapshots } from './snapshots.ts';
-
-// Every run keeps a compiler busy, and users without a provider of their own share the server's key.
-// A few designs at a time bound both, whoever asks.
-const MAX_ACTIVE_SESSIONS = 3;
 
 const BUSY = 'The assistant is working on other designs. Try again in a few minutes.';
 
@@ -88,10 +85,13 @@ export interface GenerationOptions {
     withTeam?: boolean;
     /** The user's own words, when the message also carries earlier turns. */
     request?: string;
+    /** Called once when the run has ended and everything it leaves is stored. A run that could not start never calls it. */
+    onEnd?: () => void;
 }
 
 export interface SessionOptions {
     snapshots?: Snapshots;
+    /** Every run keeps a compiler busy, and admins without a provider of their own share the server's key. A few designs at a time bound both, whoever asks. */
     maxActive?: number;
     limits?: RunLimits;
 }
@@ -123,7 +123,7 @@ export function createSessions(
     store: ExperimentStore,
     providers: AgentProvider | ProviderSource,
     sandbox?: DesignSandbox,
-    { snapshots, maxActive = MAX_ACTIVE_SESSIONS, limits = RUN_LIMITS }: SessionOptions = {},
+    { snapshots, maxActive = MAX_RUNS, limits = RUN_LIMITS }: SessionOptions = {},
 ) {
 
     const providerOf = toSource(providers);
@@ -139,6 +139,8 @@ export function createSessions(
             agent: Agent;
             controller: AbortController;
             user?: string;
+            /** Resolves when nothing of the run is stored any more. */
+            ended: Promise<void>;
             add: (addition: { id: string; text: string }) => boolean;
             draft?: { revision: number; model: DesignPreview };
         }
@@ -147,7 +149,7 @@ export function createSessions(
     async function sendMessage(
         experimentId: string,
         message: string,
-        { provider: chosen, user, visualReview, autoEvaluate, live, quickSketch, model, withTeam, request = message }: GenerationOptions = {},
+        { provider: chosen, user, visualReview, autoEvaluate, live, quickSketch, model, withTeam, request = message, onEnd }: GenerationOptions = {},
     ) {
 
         const provider = chosen ?? (await requireProvider(providerOf, user));
@@ -172,6 +174,8 @@ export function createSessions(
 
         const controller = new AbortController();
 
+        const { promise: ended, resolve: end } = Promise.withResolvers<void>();
+
         const base = () => ({ experimentId, sessionId, eventId: crypto.randomUUID(), timestamp: new Date().toISOString() });
 
         /** The agents that work on the design right now. */
@@ -184,6 +188,7 @@ export function createSessions(
             agent,
             controller,
             user,
+            ended,
             add(addition) {
 
                 if (!steerable || controller.signal.aborted || !additions.add(addition)) return false;
@@ -728,6 +733,8 @@ export function createSessions(
             void settle(success, error).then(({ saved, stored }) => {
 
                 active.delete(experimentId);
+                end();
+                onEnd?.();
 
                 const lost = stored ? '' : 'Cloud save failed. Check the connection or reload if another device edited this project.';
 
@@ -1179,6 +1186,21 @@ export function createSessions(
         await $$agent.cancel(session.agent, sessionId);
     }
 
+    /** Stops every run of a user and waits until each has ended and stores nothing more. */
+    async function stopOf(user: string) {
+
+        await Promise.all(
+            [...active.values()]
+                .filter((session) => session.user === user)
+                .map(async ({ agent, controller, sessionId, ended }) => {
+
+                    controller.abort();
+                    await $$agent.cancel(agent, sessionId).catch(() => console.warn('Could not cancel a run'));
+                    await ended;
+                }),
+        );
+    }
+
     function preview(experimentId: string, sessionId: string, revision: number) {
 
         const session = active.get(experimentId);
@@ -1201,18 +1223,12 @@ export function createSessions(
         return active.size >= maxActive;
     }
 
-    let enhancing = 0;
-
     // A short read-only call that rewrites a draft prompt; it touches no experiment.
     async function enhance(draft: string, user?: string) {
 
         const provider = await requireProvider(providerOf, user);
 
         const agent = $$agent.create(provider);
-
-        if (enhancing >= 2) throw new TRPCError({ code: 'TOO_MANY_REQUESTS', message: 'Enhancing another prompt. Try again in a moment.' });
-
-        enhancing++;
 
         const workspace = await mkdtemp(join(tmpdir(), 'enhance-'));
 
@@ -1261,7 +1277,6 @@ export function createSessions(
         } finally {
 
             clearTimeout(timer);
-            enhancing--;
             await rm(workspace, { recursive: true, force: true });
         }
     }
@@ -1274,5 +1289,5 @@ export function createSessions(
         return { models: provider?.models ?? [], teams: canSteer(provider), additions: canSteer(provider) };
     }
 
-    return { sendMessage, add, cancel, preview, isActive, isFull, enhance, offers, provider: (user?: string) => requireProvider(providerOf, user) };
+    return { sendMessage, add, cancel, stopOf, preview, isActive, isFull, enhance, offers, provider: (user?: string) => requireProvider(providerOf, user) };
 }
