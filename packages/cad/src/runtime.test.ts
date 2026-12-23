@@ -139,21 +139,17 @@ test('builds wait for a free compiler and can give up while waiting', { timeout:
 
     const waiting = new AbortController();
 
-    const started = performance.now();
-
     const builds = Array.from({ length: 8 }, (_, i) => $$cad.compileDesign(runtime, crank('const crank = r.makeSphere(' + (i + 1) + ');')));
 
     const last = $$cad.compileDesign(runtime, crank('const crank = r.makeSphere(20);'), waiting.signal).then(
         () => 'built',
-        () => performance.now() - started,
+        () => 'left',
     );
 
     waiting.abort();
 
-    const left = await last;
-
-    // A cancelled build leaves at once instead of holding its place in the queue.
-    assert.ok(typeof left === 'number' && left < 300);
+    // A cancelled build leaves at once instead of holding its place in the queue, where it would see others finish first.
+    assert.equal(await Promise.race([last, ...builds.map((build) => build.then(() => 'another one finished'))]), 'left');
 
     const designs = await Promise.all(builds);
 

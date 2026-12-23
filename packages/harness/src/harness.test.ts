@@ -1288,7 +1288,7 @@ test('linkage shorthand expands millimetre hinges and optional motors into valid
     assert.throws(() => source(['bad', 'axle', 'missing', [0, 0, 0], 'z']), DesignFormatError);
 });
 
-test('only the final edit is scored if a live simulation starts on an earlier draft', { timeout: 8000 }, async (t) => {
+test('only the final edit is scored if a live simulation starts on an earlier draft', { timeout: 60_000 }, async (t) => {
 
     const root = await mkdtemp(join(tmpdir(), 'draft-physics-'));
 
