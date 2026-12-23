@@ -3,8 +3,10 @@
 FROM node:24-trixie-slim
 RUN setpriv --help | grep -q -- --seccomp-filter
 
+# With a Bun before 1.3.11 a stranger can stop the whole server: it hangs for ever when an upload that is sent in
+# pieces is cut in the middle of a line end.
 ENV HUSKY=0 PNPM_HOME=/pnpm PATH=/pnpm:$PATH
-RUN npm install -g bun@1.3.2 && corepack enable
+RUN npm install -g bun@1.3.14 && corepack enable
 
 # Optional: Grok Build, so that users can sign in with their own Grok account. It lies outside
 # any home folder, because every user of the app runs it as a system user of their own. The
@@ -30,11 +32,23 @@ ENV GROK_BIN=/opt/grok/.grok/bin/grok
 
 WORKDIR /app
 COPY . .
-RUN corepack pnpm@9.0.2 install --frozen-lockfile && corepack pnpm@9.0.2 --filter @repo/web build
+RUN corepack pnpm@9.0.2 install --frozen-lockfile
+
+# Tries what depends on Linux, on root and on this version of Bun: the connections of strangers, the switch to other
+# system users and a calculation in a process of its own. When one of them fails, there is no new image and the old
+# server keeps running. It takes well under a minute and needs no network, no database and no settings.
+RUN mkdir /tmp/try && export HOME=/tmp/try TMPDIR=/tmp/try \
+    && (cd packages/agent && bun test --timeout 30000 src/grok-runtime.test.ts src/cli-memory.test.ts) \
+    && (cd apps/server && bun test --timeout 30000 src/http.test.ts) \
+    && (cd apps/server && bun test --timeout 30000 src/stress.test.ts -t 'is proposed, calculated') \
+    && rm -rf /tmp/try
+
+RUN corepack pnpm@9.0.2 --filter @repo/web build
 
 # No Docker inside the platform container, so the CAD compiler runs as a child process behind Node's
 # permission model, a kernel filter without network and a system user of its own: CAD_UID and the three
-# numbers after it, one for each build that runs at the same time. Without them no design builds.
+# numbers after it, one for each build that runs at the same time. A server with less than 3 GB of memory
+# runs two at once and uses only the first two numbers. Without them no design builds.
 # The server brings no AI of its own. Everybody connects theirs, and AGENT_PROVIDER can still set one.
 ENV NODE_ENV=production REQUIRE_AUTH=1 HOST=0.0.0.0 CAD_RUNTIME=process AGENT_PROVIDER=disabled \
     WEB_DIST=/app/apps/web/dist/client EXPERIMENTS_ROOT=/data/experiments CAD_UID=1000 CAD_GID=1000
