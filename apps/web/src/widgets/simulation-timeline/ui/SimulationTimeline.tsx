@@ -329,7 +329,7 @@ function Requirements({
                 </span>
                 <span>{failed ? failed + ' failed' : expanded ? status : objectives.length + ' checks'}</span>
             </button>
-            <div hidden={!expanded} className="mt-1.5 max-h-[min(22dvh,10rem)] overflow-auto">
+            <div hidden={!expanded} className="mt-1.5 max-h-[min(22dvh,11rem)] overflow-auto">
                 {previous && evaluation && (
                     <button
                         type="button"

@@ -83,17 +83,20 @@ function Legend({ answer, color, times, units }: { answer: StressReport; color: 
 
     const { name, ticks, limit, isHatched, cut } = legendOf(answer, color, times, units);
 
+    const redFrom = cut && 'Red is ' + cut + ' or more';
+
     return (
         <figure className={cn('text-muted-foreground', typeClass('caption', 'compact'))}>
             <figcaption className="mb-1 flex justify-between gap-2">
-                <span className="truncate">{name}</span>
+                {/* Both notes stand in one row, so the panel keeps its height while the load moves. The unit is in the first one. */}
+                {isHatched && redFrom ? <span className="truncate text-foreground">{redFrom}</span> : <span className="truncate">{name}</span>}
                 {isHatched ? (
                     <span className="flex shrink-0 items-center gap-1.5 text-foreground">
                         <span aria-hidden className="h-2.5 w-4 rounded-[3px]" style={{ background: hatch }} />
                         Beyond its strength
                     </span>
                 ) : (
-                    cut && <span className="shrink-0 text-foreground">Red is {cut} or more</span>
+                    redFrom && <span className="shrink-0 text-foreground">{redFrom}</span>
                 )}
             </figcaption>
             <div className="relative">

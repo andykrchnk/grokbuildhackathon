@@ -23,6 +23,20 @@ export function saySafety(value: number) {
     return shown.includes('.') ? String(Number(shown)) : shown;
 }
 
+/** Just over a limit still reads as over it, never as right at it. */
+const over = (share: number) => Math.max(1.01, share);
+
+/** How many times the load is more than the part takes. */
+export const showOverload = (share: number) => formatNumber(over(share));
+
+/** How much of a limit is used up. Beyond all of it two digits would be off by up to five percent. */
+export function showShare(share: number) {
+
+    if (share < 0.001) return '< 0.1%';
+
+    return (share > 1 ? formatNumber(over(share) * 100) : formatNumber(share * 100, 2)) + '%';
+}
+
 function say(test: Tested, verdict: StressVerdict, units: StressUnits, times: number) {
 
     const { figures, requiredSafety, maxDeflectionMm } = test;

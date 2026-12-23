@@ -8,7 +8,7 @@ import { colorAt, ramp, rampGradient, rampPixels } from './ramp.ts';
 import { fitsBox, pickExaggeration, samePicture, unpackField } from './shape.ts';
 import { isOutdated, useStress } from './stress.ts';
 import { formatNumber, fromField, measure, readNumber, show, toField } from './units.ts';
-import { readStress, showApplied } from './verdict.ts';
+import { readStress, showApplied, showOverload, showShare } from './verdict.ts';
 
 const setup: StressTest = {
     id: 'shelf',
@@ -164,6 +164,13 @@ test('the verdict says what the numbers mean and never calls a rough answer a pa
     assert.equal(showApplied(figures, 2, 'newtons'), '200 N');
     assert.equal(showApplied({ ...figures, applied: undefined }, 2, 'newtons'), '2× its weight');
     assert.equal(showApplied(figures, Infinity, 'newtons'), 'No limit');
+});
+
+test('beyond the strength every percent counts, and a part that gives way never reads as 100%', () => {
+
+    assert.deepEqual([0.0004, 0.0114, 0.5, 0.996, 1].map(showShare), ['< 0.1%', '1.1%', '50%', '100%', '100%']);
+    assert.deepEqual([1.0001, 1.145, 1.57, 4.94, 23.456].map(showShare), ['101%', '115%', '157%', '494%', '2350%']);
+    assert.deepEqual([1.0001, 1.145, 1.57, 20].map(showOverload), ['1.01', '1.15', '1.57', '20']);
 });
 
 test('marks stand on the calculated face until they are moved', () => {

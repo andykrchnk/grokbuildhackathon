@@ -8,7 +8,7 @@ export { loadScale, meterAt, stopFor, ticksTo, type LoadScale } from './model/sc
 export { fitsBox, pickExaggeration, samePicture, unpackField, type StressShape } from './model/shape';
 export { isOutdated, useStress, type Placing, type StressColor } from './model/stress';
 export { formatNumber, fromField, measure, quantityOf, readNumber, show, toField, units, type Quantity, type StressUnits } from './model/units';
-export { outcomeNames, readStress, showApplied, type StressJudgement, type StressOutcome } from './model/verdict';
+export { outcomeNames, readStress, showApplied, showOverload, showShare, type StressJudgement, type StressOutcome } from './model/verdict';
 export { exaggerationAt } from './model/bending';
 export { hoverMark, useStressHover } from './model/hover';
 export {

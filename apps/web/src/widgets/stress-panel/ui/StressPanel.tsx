@@ -151,7 +151,7 @@ function Surface({ session, compact, top, bottom, onClose, onAsk, onHeight }: Op
             >
                 <Elevated offset={2} shadowLevel={4} className="glass glass-dense flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl">
                     <Header session={session} compact={compact} onClose={onClose} />
-                    <Body session={session} />
+                    <Body session={session} compact={compact} />
                     <Footer session={session} onAsk={onAsk} />
                 </Elevated>
             </motion.section>
@@ -384,7 +384,7 @@ function useSections(hasAnswer: boolean, picked: string | null) {
     return [open, setOpen] as const;
 }
 
-function Body({ session }: { session: StressSession }) {
+function Body({ session, compact }: { session: StressSession; compact: boolean }) {
 
     const { block, draft, part, answer, isOutdated, isRunning, isLoading } = session;
 
@@ -413,7 +413,7 @@ function Body({ session }: { session: StressSession }) {
                 {answer ? (
                     // The old answer stays readable, but it steps back until it belongs to the setup again.
                     <div className="flex flex-col gap-3 transition-opacity duration-160" style={{ opacity: isOutdated || isRunning ? 0.45 : 1 }} aria-busy={isRunning || undefined}>
-                        <LiveVerdict test={draft} answer={answer} />
+                        <LiveVerdict test={draft} answer={answer} compact={compact} />
                         <View test={draft} answer={answer} field={field} isDrawn={Boolean(field) && !isRunning && !answer.stale} />
                     </div>
                 ) : (

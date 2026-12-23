@@ -1,7 +1,20 @@
 import { motion } from 'motion/react';
 
 import { showSafety, type StressReport, type StressTest } from '@repo/types';
-import { formatNumber, measure, meterAt, outcomeNames, quantityOf, readStress, show, useStress, type StressOutcome, type StressUnits } from '@/entities/stress';
+import {
+    formatNumber,
+    measure,
+    meterAt,
+    outcomeNames,
+    quantityOf,
+    readStress,
+    show,
+    showOverload,
+    showShare,
+    useStress,
+    type StressOutcome,
+    type StressUnits,
+} from '@/entities/stress';
 import { fontWeights } from '@/shared/lib/font-weight';
 import { typeClass } from '@/shared/lib/size-context';
 import { spring } from '@/shared/lib/springs';
@@ -62,8 +75,17 @@ function Meter({ reserve, outcome, required }: { reserve: number; outcome: Stres
     );
 }
 
+interface VerdictProps {
+    test: StressTest;
+    answer: StressReport;
+    times: number;
+    units: StressUnits;
+    /** In a sheet the meter stands below the doubts, which would otherwise start under its lower edge. */
+    compact: boolean;
+}
+
 /** The one number that matters, what it means, and where it stands against what was asked for. */
-export function Verdict({ test, answer, times, units }: { test: StressTest; answer: StressReport; times: number; units: StressUnits }) {
+export function Verdict({ test, answer, times, units, compact }: VerdictProps) {
 
     // The words speak of the load that is shown, which is not always the load as set.
     const shown = Math.max(times, 1e-6);
@@ -96,15 +118,16 @@ export function Verdict({ test, answer, times, units }: { test: StressTest; answ
             <p className={cn('text-muted-foreground', typeClass('caption'))}>
                 {isOver ? (
                     <span className="text-foreground" style={{ fontVariationSettings: fontWeights.semibold }}>
-                        Overloaded {formatNumber(1 / Math.max(reserve, 1e-6), 2)} times
+                        Overloaded {showOverload(1 / Math.max(reserve, 1e-6))} times
                     </span>
                 ) : (
                     'Safety factor' + (buckles ? ' against buckling' : '')
                 )}
                 {times !== 1 && ' at ' + multiple(times) + ' load'}
             </p>
-            <Meter reserve={reserve} outcome={outcome} required={test.requiredSafety} />
-            <p className={cn('mt-1 min-h-10 text-pretty text-foreground', typeClass('body'))}>{sentence}</p>
+            {!compact && <Meter reserve={reserve} outcome={outcome} required={test.requiredSafety} />}
+            {/* Two lines of room, so nothing below moves when the words change. A wide sheet needs only one. */}
+            <p className={cn('mt-1 min-h-10 text-pretty text-foreground', compact && 'min-[560px]:min-h-5', typeClass('body'))}>{sentence}</p>
         </section>
     );
 }
@@ -158,7 +181,7 @@ export function Figures({ test, answer, times, units }: { test: StressTest; answ
                     name="Peak stress"
                     hint={'The hardest working spot of the part. ' + figures.strength.name + ' takes ' + show('stress', figures.strength.limitMPa, units) + '.'}
                     {...measure('stress', peakMPa, units)}
-                    note={(safety > 1000 ? '< 0.1' : formatNumber(100 / safety, 2)) + '% of the strength'}
+                    note={showShare(1 / safety) + ' of the strength'}
                 />
                 <Figure
                     name="Deflection"
@@ -220,18 +243,19 @@ export function VerdictSkeleton() {
 }
 
 /** Keeps the figures in step with the load slider without drawing the rest of the panel again. */
-export function LiveVerdict({ test, answer }: { test: StressTest; answer: StressReport }) {
+export function LiveVerdict({ test, answer, compact }: { test: StressTest; answer: StressReport; compact: boolean }) {
 
     const times = useStress((state) => state.times);
 
     const units = useStress((state) => state.units);
 
-    const { doubts, outcome } = readStress({ ...test, figures: answer.figures }, times);
+    const { doubts, outcome, limit } = readStress({ ...test, figures: answer.figures }, times);
 
     return (
         <>
-            <Verdict test={test} answer={answer} times={times} units={units} />
+            <Verdict test={test} answer={answer} times={times} units={units} compact={compact} />
             <Doubts doubts={doubts} isMinor={outcome === 'pass'} />
+            {compact && <Meter reserve={limit / Math.max(times, 1e-6)} outcome={outcome} required={test.requiredSafety} />}
             <Figures test={test} answer={answer} times={times} units={units} />
         </>
     );
