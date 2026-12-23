@@ -4,9 +4,11 @@ import { basename, join, resolve, sep } from 'node:path';
 import type { AgentModel } from '@repo/types';
 
 import { problems, type FailureName } from './claude-code-problems.ts';
-import { sessionRules, type CliEvent, type Ending, type Job, type Reader, type Shown } from './cli-run.ts';
 import { defineTool, type CliDefinition } from './cli.ts';
 import { openingMessage, writingStatus } from './files.ts';
+import { SERVER } from './host-bridge.ts';
+
+import type { CliEvent, Ending, Job, Shown, Talker } from './cli-run.ts';
 
 // Claude Code belongs to the person who runs TendonAI. It is started as they installed it and with
 // the sign-in it finds itself: nothing here reads, copies or passes on a credential.
@@ -23,12 +25,32 @@ const MODELS: readonly AgentModel[] = [
 /** One turn is one answer with all its tool calls. */
 const MAX_TURNS = 30;
 
-async function launch({ request, cwd, scratch, model, effort }: Parameters<CliDefinition['launch']>[0]) {
+/** How the tool names the tools of an MCP server. */
+const PREFIX = 'mcp__' + SERVER + '__';
+
+// Longer than any tool of the host takes. By default a call must answer within a minute and may not
+// be silent for five, and after two it would go on in the background without the model.
+const CALL_TIME = 30 * 60_000;
+
+/** What a run with tools of the host adds to the arguments, and the file that says where they are. */
+async function connect({ url, token }: NonNullable<Job['bridge']>, scratch: string) {
+
+    // Not in the arguments, because everybody on the computer can read those.
+    const config = join(scratch, 'mcp.json');
+
+    const server = { type: 'http', url, headers: { Authorization: 'Bearer ' + token }, timeout: CALL_TIME, alwaysLoad: true };
+
+    await writeFile(config, JSON.stringify({ mcpServers: { [SERVER]: server } }), { mode: 0o600 });
+
+    return ['--input-format', 'stream-json', '--mcp-config', config, '--allowedTools', PREFIX + '*'];
+}
+
+async function launch({ request, rules, scratch, model, effort, bridge }: Parameters<CliDefinition['launch']>[0]) {
 
     // Everybody on the computer can read the arguments of a program, and these rules can hold the whole design.
-    const rules = join(scratch, 'rules.txt');
+    const file = join(scratch, 'rules.txt');
 
-    await writeFile(rules, sessionRules(request, cwd), { mode: 0o600 });
+    await writeFile(file, rules, { mode: 0o600 });
 
     return {
         args: [
@@ -41,6 +63,7 @@ async function launch({ request, cwd, scratch, model, effort }: Parameters<CliDe
             // No terminal, no web, no settings, hooks or CLAUDE.md of the user, and the file tools stay
             // in the design folder, links included.
             '--restricted',
+            // No MCP server but the one of this run.
             '--strict-mcp-config',
             '--tools',
             request.role ? 'Read,Glob,Grep' : 'Read,Write,Edit,Glob,Grep',
@@ -51,14 +74,14 @@ async function launch({ request, cwd, scratch, model, effort }: Parameters<CliDe
             'none',
             '--no-session-persistence',
             '--disable-slash-commands',
-            '--max-turns',
-            String(MAX_TURNS),
+            // A conversation has as many turns as messages, and its rounds are counted here.
+            ...(bridge ? await connect(bridge, scratch) : ['--max-turns', String(MAX_TURNS)]),
             ...(model ? ['--model', model] : []),
             ...(effort ? ['--effort', effort] : []),
             '--append-system-prompt-file',
-            rules,
+            file,
         ],
-        input: openingMessage(request),
+        ...(bridge ? { env: { CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS: '0' } } : { input: openingMessage(request) }),
     };
 }
 
@@ -117,7 +140,7 @@ const WRITERS = ['Write', 'Edit'];
 
 type Call = { callId: string; tool: string; detail?: string; path: unknown };
 
-function createReader({ request, cwd, model }: Job): Reader {
+function createReader({ request, cwd, model, bridge }: Job) {
 
     const calls = new Map<unknown, Call>();
 
@@ -139,6 +162,9 @@ function createReader({ request, cwd, model }: Job): Reader {
     let answer: string | undefined;
 
     let ended: Ending | undefined;
+
+    /** IDs of the answers that called tools. Each one is a round. */
+    const rounds = new Set<unknown>();
 
     const isDesignChange = (tool: unknown, path: unknown) =>
         !request.role && WRITERS.some((name) => name === tool) && typeof path === 'string' && resolve(cwd, path).startsWith(cwd + sep);
@@ -165,6 +191,12 @@ function createReader({ request, cwd, model }: Job): Reader {
 
             if (block.type === 'tool_use' && typeof block.name === 'string' && block.name) {
 
+                rounds.add(message.id);
+                speaking = false;
+
+                // It runs here and is reported from here.
+                if (block.name.startsWith(PREFIX)) continue;
+
                 const input = isRecord(block.input) ? block.input : {};
 
                 const { label, detail } = describe(block.name, input);
@@ -172,7 +204,6 @@ function createReader({ request, cwd, model }: Job): Reader {
                 const call = { callId: crypto.randomUUID(), tool: block.name.slice(0, 100) };
 
                 calls.set(block.id, { ...call, detail, path: input.file_path });
-                speaking = false;
                 yield { ...call, type: 'agent.tool.started', label };
             }
         }
@@ -231,8 +262,8 @@ function createReader({ request, cwd, model }: Job): Reader {
 
             refused ||= listOf(permission_denials).some(({ tool_name, tool_input }) => isDesignChange(tool_name, isRecord(tool_input) ? tool_input.file_path : undefined));
 
-            // The tool ends well even when it was not allowed to do anything.
-            return refused && !wrote ? fail('writesDenied') : 'complete';
+            // The tool ends well even when it was not allowed to do anything. With tools of the host it did not need its own.
+            return refused && !wrote && !bridge ? fail('writesDenied') : 'complete';
         }
 
         if (stop_reason === 'refusal') return fail('declined');
@@ -260,7 +291,7 @@ function createReader({ request, cwd, model }: Job): Reader {
 
                 const piece = isRecord(event.event) && event.event.type === 'content_block_start' ? event.event.content_block : undefined;
 
-                const status = isRecord(piece) && piece.type === 'tool_use' && typeof piece.name === 'string' ? writingStatus[piece.name] : undefined;
+                const status = isRecord(piece) && piece.type === 'tool_use' && typeof piece.name === 'string' ? writingStatus[piece.name.replace(PREFIX, '')] : undefined;
 
                 if (status) yield { type: 'agent.progress', kind: 'status', message: status };
                 break;
@@ -275,7 +306,38 @@ function createReader({ request, cwd, model }: Job): Reader {
         }
     }
 
-    return { read, answer: () => answer, ending: () => ended };
+    return {
+        read,
+        answer: () => answer,
+        ending: () => ended,
+        rounds: () => rounds.size,
+        /** The same conversation goes on. */
+        resume() {
+
+            ended = undefined;
+            errorKind = undefined;
+        },
+    };
+}
+
+function createTalker(job: Job, send: (message: object) => void): Talker {
+
+    const { read, answer, ending, rounds, resume } = createReader(job);
+
+    const open = (text: string) => send({ type: 'user', message: { role: 'user', content: [{ type: 'text', text }] } });
+
+    return {
+        read,
+        answer,
+        ending,
+        rounds,
+        open,
+        say(text) {
+
+            resume();
+            open(text);
+        },
+    };
 }
 
 export const $$claudeCode = defineTool({
@@ -306,4 +368,6 @@ export const $$claudeCode = defineTool({
     model: 'opus',
     launch,
     reader: createReader,
+    talker: createTalker,
+    toolName: (name) => PREFIX + name,
 });

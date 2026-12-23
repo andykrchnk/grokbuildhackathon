@@ -3,7 +3,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { $$agent, type AgentProvider, type HostTool, type RunOptions } from '@repo/agent';
 import { recordActivity, type ActivityEntry, type AgentEvent, type AgentRequest, type TeamMember } from '@repo/types';
 
-import { createTeam, MAX_RETURNS, type TeamHost } from './team.ts';
+import { createSeats, createTeam, MAX_RETURNS, type TeamHost } from './team.ts';
 
 type Script = (step: {
     use: (tool: string, input?: unknown) => Promise<{ text: string; isError?: boolean }>;
@@ -455,6 +455,36 @@ describe('team', () => {
         await Bun.sleep(30);
         expect((await lead('delegate', { tasks: [task('F'), task('G')] })).text).toContain('6 specialists');
         expect((await team.close()).find((item) => item.name === 'A')?.status).toBe('stopped');
+    });
+
+    test('teams share the places for specialists, and a specialist holds its place until it has left', async () => {
+
+        const seats = createSeats(2);
+
+        const idle: Script = async ({ rest }) => void (await rest('Done'));
+
+        const first = setup({ A: idle }, { seats });
+
+        const second = setup({ B: idle, C: async () => {} }, { seats });
+
+        await first.lead('delegate', { tasks: [task('A')] });
+
+        const refused = await second.lead('delegate', { tasks: [task('B'), task('C')] });
+
+        expect(refused.isError).toBe(true);
+        expect(refused.text).toContain('room for 1 more specialist right now');
+        expect(second.shows).toEqual([]);
+
+        expect((await second.lead('delegate', { tasks: [task('C')] })).isError).toBeUndefined();
+        expect((await second.lead('delegate', { tasks: [task('B')] })).text).toContain('room for no more specialists');
+
+        // One has left, and one is done and can still be sent back to work.
+        await Bun.sleep(30);
+        expect(seats.free()).toBe(1);
+
+        await first.team.close();
+        await second.team.close();
+        expect(seats.free()).toBe(2);
     });
 
     test('members know each other, and members of an earlier attempt stay on show', async () => {

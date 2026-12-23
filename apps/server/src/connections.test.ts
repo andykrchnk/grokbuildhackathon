@@ -710,6 +710,8 @@ describe('Grok Build', () => {
             expect(saved).toMatchObject({ ok: true, model: 'grok-4.7' });
             expect(await status()).toMatchObject({ provider: 'grok-build', source: 'own', model: 'grok-4.7', ready: true });
             expect((await provider())!.models!.map(({ id }) => id)).toEqual(['grok-4.7', 'composer-2.5']);
+            // The sign-in is enough for a team and for messages during a run.
+            expect(await provider()).toMatchObject({ hostTools: true, ownProcess: true });
 
             // Signed out in the terminal: runs say why, and the page knows before one starts.
             await rm(join(home, '.grok/auth.json'));

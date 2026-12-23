@@ -215,6 +215,12 @@ function commonFailures({ name, service, command, install, update, signIn }: Cli
             title: 'The run was interrupted',
             message: name + ' was stopped before it finished. Try again.',
         },
+        noTools: {
+            code: 'provider_failed',
+            title: name + ' cannot use the design tools',
+            message: name + ' did not connect to the design tools of TendonAI. A rule of your organization can forbid that. Update ' + name + ', then try again.',
+            steps: updateSteps,
+        },
         noAnswer: {
             code: 'provider_failed',
             title: 'No answer from ' + name,

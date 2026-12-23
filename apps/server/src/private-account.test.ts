@@ -4,7 +4,7 @@ import { join } from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 
-import { $$agent, $$claudeCode, type AgentProvider } from '@repo/agent';
+import { $$agent, $$claudeCode, type AgentProvider, type HostTool, type RunOptions } from '@repo/agent';
 import type { AgentEvent, AgentRequest } from '@repo/types';
 
 import { hideAccount } from './private-account.ts';
@@ -68,6 +68,106 @@ async function eventsOf(provider: AgentProvider, request = requestOf()) {
 }
 
 const messagesOf = async (...input: Parameters<typeof eventsOf>) => (await eventsOf(...input)).flatMap((event) => (event.type === 'agent.message' ? [event.message] : []));
+
+describe('what a tool gives to the tools of the host', () => {
+
+    const given: unknown[] = [];
+
+    const note: HostTool = {
+        name: 'send_message',
+        description: 'Writes to the team.',
+        inputSchema: { type: 'object', properties: {} },
+        label: (input) => 'Writing ' + (input as { text: string }).text,
+        run: async (input) => {
+
+            given.push(input);
+
+            return { text: (input as { text: string }).text === 'Which address?' ? 'The user wrote shop@example.com.' : 'Sent.' };
+        },
+    };
+
+    /** A tool that reads its notes and then writes the given texts to the team. */
+    const writing = (...texts: string[]): AgentProvider => ({
+        hostTools: true,
+        async *run({ experimentId, sessionId }, tools = [], { inbox } = {}) {
+
+            inbox?.();
+
+            for (const text of texts) {
+
+                const label = tools[0]!.label!({ text });
+
+                yield {
+                    experimentId,
+                    sessionId,
+                    eventId: crypto.randomUUID(),
+                    timestamp: new Date().toISOString(),
+                    type: 'agent.tool.started',
+                    callId: 'call',
+                    tool: 'send_message',
+                    label,
+                };
+                await tools[0]!.run({ text, to: ['Wheels', text] }, new AbortController().signal);
+            }
+        },
+        async cancel() {},
+    });
+
+    async function labelsOf(provider: AgentProvider, request = requestOf(), options?: RunOptions) {
+
+        given.length = 0;
+
+        const labels: unknown[] = [];
+
+        for await (const event of $$agent.run($$agent.create(provider), request, [note], options)) if (event.type === 'agent.tool.started') labels.push(event.label);
+
+        return labels;
+    }
+
+    test('has no address of the account in it', async () => {
+
+        expect(await labelsOf(hideAccount(writing(`By ${email}`)))).toEqual(['Writing By [hidden]']);
+        expect(given).toEqual([{ text: 'By [hidden]', to: ['Wheels', 'By [hidden]'] }]);
+    });
+
+    test('keeps an address that the user wrote during the run', async () => {
+
+        await labelsOf(hideAccount(writing('Engrave shop@example.com')), requestOf(), { inbox: () => 'Engrave shop@example.com on it.' });
+        expect(given).toMatchObject([{ text: 'Engrave shop@example.com' }]);
+    });
+
+    test('keeps an address that somebody of the team answered with', async () => {
+
+        await labelsOf(hideAccount(writing('Which address?', 'shop@example.com', email)), requestOf({ role: 'specialist' }));
+        expect(given.slice(1)).toMatchObject([{ text: 'shop@example.com' }, { text: '[hidden]' }]);
+    });
+
+    test('does not learn the address of the account from a tool that quotes the design', async () => {
+
+        const quote: HostTool = { ...note, run: async () => ({ text: 'Problem in line 1: ' + (await readFile(join(folder, 'design.ts'), 'utf8')) }) };
+
+        const provider = hideAccount({
+            hostTools: true,
+            async *run(_, tools = []) {
+
+                await writeFile(join(folder, 'design.ts'), '// ' + email);
+                expect(await tools[0]!.run({}, new AbortController().signal)).toEqual({ text: 'Problem in line 1: // [hidden]' });
+            },
+            async cancel() {},
+        });
+
+        for await (const _ of $$agent.run($$agent.create(provider), requestOf(), [quote]));
+
+        expect(await readFile(join(folder, 'design.ts'), 'utf8')).toBe('// [hidden]');
+    });
+
+    test('keeps an address that a specialist found in the design', async () => {
+
+        await writeFile(join(folder, 'design.ts'), '// shop@example.com');
+        await labelsOf(hideAccount(writing('shop@example.com', email)), requestOf({ role: 'specialist' }));
+        expect(given).toMatchObject([{ text: 'shop@example.com' }, { text: '[hidden]' }]);
+    });
+});
 
 describe('what a tool says', () => {
 

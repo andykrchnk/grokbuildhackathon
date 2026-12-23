@@ -293,13 +293,16 @@ export const STEP_LIMIT = 'Reached the step limit of one run';
 export const CUT_OFF =
     'Your previous answer reached the output limit and was discarded. Nothing in it ran. Continue in smaller steps: write one part or helper at a time with short edits.';
 
+/** So many rounds before the end, the model hears about it. */
+export const LAST_ROUNDS = 6;
+
 /** What the model reads after a round of tool calls besides their results. `left` counts the rounds it still has. */
-export function notesAfter(left: number, inbox?: () => string | undefined) {
+export function notesAfter(left: number, inbox?: () => string | undefined, hurry = left === LAST_ROUNDS) {
 
     return [
         // Without another round nobody would read it, so it must not count as read.
         left ? inbox?.() : undefined,
-        left === 6 ? 'You have ' + left + ' rounds of tool calls left. Bring the design to a state that builds, check it and finish.' : undefined,
+        hurry ? 'You have ' + left + ' rounds of tool calls left. Bring the design to a state that builds, check it and finish.' : undefined,
     ].filter((note): note is string => Boolean(note));
 }
 

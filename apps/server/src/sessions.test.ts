@@ -464,7 +464,7 @@ async function toolRun(
     limits = { idleMs: 60_000, wrapUpMs: 60_000, totalMs: 120_000 },
     before?: (target: { root: string; experimentId: string }) => Promise<void>,
     options?: GenerationOptions,
-    hostTools = true,
+    abilities: Pick<AgentProvider, 'hostTools' | 'ownProcess'> = { hostTools: true },
 ) {
 
     const root = await mkdtemp(join(tmpdir(), 'tool-run-'));
@@ -478,7 +478,7 @@ async function toolRun(
     const stops = new Map<string, () => void>();
 
     const provider: AgentProvider = {
-        hostTools,
+        ...abilities,
         async *run(input, tools = [], options = {}) {
 
             const stopped = Promise.withResolvers<void>();
@@ -513,7 +513,7 @@ async function toolRun(
     await $$experiment.create(target, { task: { requirements: 'Build an axle' }, environment: { gravity: { x: 0, y: -9.81, z: 0 }, objects: [] }, objectives: [] });
     await before?.(target);
 
-    const sessions = createSessions(store, provider, { compile: fakeCompile }, { limits });
+    const sessions = createSessions(store, provider, { compile: fakeCompile }, { limits, maxSpecialistTools: 1 });
 
     const { sessionId } = await sessions.sendMessage('draft', 'Build an axle', options);
 
@@ -589,6 +589,31 @@ test('a busy run outlasts the silence limit and is asked to finish before the to
     }
 });
 
+test('a command line tool with host tools that ends its own silence may think for long too', async () => {
+
+    const run = await toolRun(
+        async function* (_input, tools) {
+
+            await call(tools, 'apply_edits', firstVersion);
+            yield { type: 'agent.progress', message: 'Thinking about the spokes', kind: 'thought' };
+            await Bun.sleep(300);
+            yield { type: 'agent.message', message: 'Built' };
+        },
+        { idleMs: 50, wrapUpMs: 60_000, totalMs: 60_000 },
+        undefined,
+        undefined,
+        { hostTools: true, ownProcess: true },
+    );
+
+    try {
+
+        expect(await run.last).toMatchObject({ type: 'agent.completed' });
+    } finally {
+
+        await run.cleanup();
+    }
+});
+
 test('a command line tool may think for long without a word, up to the total limit', async () => {
 
     const limits = { idleMs: 50, wrapUpMs: 60_000, totalMs: 60_000 };
@@ -605,7 +630,7 @@ test('a command line tool may think for long without a word, up to the total lim
         limits,
         undefined,
         undefined,
-        false,
+        {},
     );
 
     const stuck = await toolRun(
@@ -617,7 +642,7 @@ test('a command line tool may think for long without a word, up to the total lim
         { ...limits, totalMs: 300 },
         undefined,
         undefined,
-        false,
+        {},
     );
 
     try {
@@ -939,6 +964,44 @@ test('the lead is told to bring in a team only when the user asked for one', asy
         teams: false,
         additions: false,
     });
+});
+
+test('specialists that are programs of their own only start while the server has room for them', async () => {
+
+    const run = await toolRun(
+        async function* (input, tools, { standby }) {
+
+            const { signal } = new AbortController();
+
+            if (input.role === 'specialist') {
+
+                yield { type: 'agent.message', message: 'Built it.' };
+                await standby!(signal);
+
+                return;
+            }
+
+            const task = (name: string) => ({ name, role: 'modeler', title: 'Build', goal: 'Build' });
+
+            await call(tools, 'apply_edits', firstVersion);
+            expect((await call(tools, 'delegate', { tasks: [task('Wheel'), task('Axle')] })).text).toContain('room for 1 more specialist right now');
+            expect((await call(tools, 'delegate', { tasks: [task('Wheel')] })).text).toContain('Wheel started');
+            yield { type: 'agent.progress', message: 'Waiting', kind: 'thought' };
+            expect(await standby!(signal)).toContain('Built it.');
+        },
+        undefined,
+        undefined,
+        undefined,
+        { hostTools: true, ownProcess: true },
+    );
+
+    try {
+
+        expect(await run.last).toMatchObject({ type: 'agent.completed' });
+    } finally {
+
+        await run.cleanup();
+    }
 });
 
 test('near the time limit everyone is told to finish and nobody new starts', async () => {

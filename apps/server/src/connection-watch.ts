@@ -24,10 +24,11 @@ export function watchProvider(provider: AgentProvider, { key, failed, worked, ho
         return error instanceof AgentError ? new AgentError(hideKey(error.message, key), error.code) : new Error(hideKey(error.message, key));
     }
 
-    const { hostTools, models, quickModel } = provider;
+    const { hostTools, ownProcess, models, quickModel } = provider;
 
     return {
         hostTools,
+        ownProcess,
         models,
         quickModel,
         async *run(request, tools, options) {

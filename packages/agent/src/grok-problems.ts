@@ -104,3 +104,16 @@ export function explain(text: string, { apiKey, model }: { apiKey?: string; mode
 
     return apiKey !== undefined && error?.code === 'not_signed_in' ? fail('keyRefused') : error;
 }
+
+// The guide says that more may come; an unknown one is not a success.
+const STOP_REASONS = new Map<string, FailureName>([
+    ['max_tokens', 'cutOff'],
+    ['max_turn_requests', 'stepLimit'],
+    ['refusal', 'declined'],
+    ['cancelled', 'interrupted'],
+    ['hook_blocked', 'hook'],
+    ['hook_stopped', 'hook'],
+]);
+
+/** What the reason means with which the CLI ends an answer. */
+export const endingOf = (stopReason: string) => (stopReason === 'end_turn' ? 'complete' : fail(STOP_REASONS.get(stopReason) ?? 'failed'));

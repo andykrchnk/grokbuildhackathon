@@ -26,9 +26,28 @@ Live design runs were made with Grok Build and with Claude models. Claude Code w
 
 TendonAI starts the tool that is installed on the computer, unchanged, and gives it one design folder to work in. You sign in with the command of the tool itself. TendonAI only asks the tool whether it is signed in. It never starts that sign-in for Claude Code, Codex or Antigravity, and it never reads, copies or passes on what the tool stores.
 
-- **Claude Code** gets its file tools only, confined to the design folder. Your settings, hooks, MCP servers and skills are not loaded.
+- **Claude Code** gets its file tools, confined to the design folder, and the design tools of TendonAI. Your settings, hooks, MCP servers and skills are not loaded.
 - **Codex** also runs commands, in its own sandbox: without network, and without your home folder. It can read system folders. Your `~/.codex/AGENTS.md` is still loaded.
 - **Antigravity** may write in the design folder only. Your own hooks and MCP servers still start with it, although the agent cannot use them, and it keeps the conversation in `~/.gemini/antigravity-cli`.
+
+### Teams and messages during a run
+
+An agent can bring in a team, and you can write to it while it works. This needs a provider that uses the design tools of TendonAI:
+
+| Provider                                        | Teams and messages during a run |
+| ----------------------------------------------- | ------------------------------- |
+| Grok Build and Claude Code, with your sign-in   | Yes                             |
+| Every provider with an API key, and own servers | Yes                             |
+| Scripted demo                                   | Yes                             |
+| Codex and Antigravity                           | Not yet                         |
+
+Grok Build and Claude Code reach these tools through a [small server](../packages/agent/src/host-bridge.ts) that exists for one run, listens on your computer only and needs the token of that run. Neither can use your own MCP servers in a design. [More about Grok Build](GROK.md#design-tools-teams-and-messages).
+
+Codex and Antigravity work with files only, and the Team switch stays hidden. Antigravity can only refuse MCP servers all together, and it starts your own ones too. Codex was not available to try it. Both build a design in one go, and TendonAI tests it afterwards.
+
+Each member of a team is a run of its own, so a team uses more of your plan than a single agent. With Grok Build and Claude Code it is also a program of its own, so a server with little memory [starts fewer of them](engineering.md#what-a-server-needs).
+
+### What to expect
 
 Codex and Antigravity report nothing while the model writes a long file, so a design can stand still for minutes. When you work on TendonAI itself with `pnpm dev:local`, stop a running design before you change server code: the restart does not end the tool.
 

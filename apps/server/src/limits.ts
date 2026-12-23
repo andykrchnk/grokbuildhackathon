@@ -28,6 +28,15 @@ export const maxRuns = (memory: number) => (isSmall(memory) ? 2 : 3);
 
 export const MAX_RUNS = maxRuns(MEMORY);
 
+/**
+ * Specialists at once, of all teams together, that are a command line tool each. A specialist that is done keeps
+ * its tool until the team ends. What the server itself and the tools of all runs take stays free. One always
+ * fits, so a small server has teams as well.
+ */
+export const maxSpecialistTools = (memory: number) => Math.max(1, Math.floor((memory - 1e9) / 450e6) - maxRuns(memory));
+
+export const MAX_SPECIALIST_TOOLS = maxSpecialistTools(MEMORY);
+
 export interface Shares {
     /** How many the team may have at once, where that is limited. */
     team?: number;

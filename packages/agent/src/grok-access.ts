@@ -145,3 +145,60 @@ export function closedPaths(folder: string, home: string): string[] {
 
     return patterns;
 }
+
+/**
+ * Patterns for the tools of every MCP server but the given one. An account can bring servers of its
+ * own, such as one for mail, and no setting of Grok 2.0.21 leaves those out of a conversation. The
+ * CLI does not tell letter cases apart here. A name with another sign is left to the question that the
+ * CLI asks when no rule fits, and the answer to that is no.
+ */
+function closedServers(open: string): string[] {
+
+    const start = open + '__';
+
+    return [...start].flatMap((own, at) => [...ALPHABET, '@'].filter((sign) => sign !== own && sign === sign.toLowerCase()).map((sign) => start.slice(0, at) + sign + '*'));
+}
+
+type Access = {
+    cwd: string;
+    home: string;
+    /** The model may read the design but not change it. */
+    reads: boolean;
+    /** The only MCP server it may use; none when left out. */
+    server?: string;
+};
+
+/** What a run may do, for the command line. No tool can start a program, and the file tools stay in the design folder. */
+export function limitArguments({ cwd, home, reads, server }: Access): string[] {
+
+    return [
+        // The rules below keep the file tools in the design folder, and no tool can start a program.
+        // With a sandbox of Grok 2.0.21 on top, the CLI does not start with that many rules, and on
+        // Linux it needs a program that containers rarely allow.
+        '--sandbox',
+        'off',
+        // The IDs from the CLI's guide. A name it does not know, such as `Edit`, would leave every tool available.
+        '--tools',
+        reads ? 'read_file' : 'read_file,write,search_replace',
+        // The tools for MCP servers stay available unless they are named here. The CLI calls them
+        // differently when it is signed in, and skips the names that it does not have.
+        '--disallowed-tools',
+        (server ? '' : 'search_tool,use_tool,CallMcpTool,GetMcpTools,') + 'ListMcpResources,FetchMcpResource,run_terminal_cmd,Execute',
+        ...(reads ? ['--deny', 'Write', '--deny', 'Edit'] : ['--allow', 'Write', '--allow', 'Edit']),
+        ...(server ? ['--allow', 'MCPTool(' + server + '__*)'] : []),
+        // The file tools get no further than the design, whatever the sandbox allows.
+        ...[
+            'Bash',
+            ...(server ? closedServers(server).map((pattern) => 'MCPTool(' + pattern + ')') : ['MCPTool']),
+            'WebFetch',
+            'WebSearch',
+            ...closedPaths(cwd, home).flatMap((path) => ['Read(' + path + ')', 'Edit(' + path + ')']),
+        ].flatMap((rule) => ['--deny', rule]),
+        '--permission-mode',
+        'acceptEdits',
+        '--no-memory',
+        '--no-plan',
+        '--no-subagents',
+        '--disable-web-search',
+    ];
+}

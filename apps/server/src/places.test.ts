@@ -11,7 +11,7 @@ import { $$experiment, $$harness, $$stressTest } from '@repo/harness';
 import { $$designs } from './designs.ts';
 import { exportResponse } from './export.ts';
 import { appRouter, createApp, createContext, type ServerContext } from './index.ts';
-import { MAX_DESIGNS, MAX_STORED_BYTES, MAX_WAITING, maxRuns, minFreeBytes, PLACES, placesWith } from './limits.ts';
+import { MAX_DESIGNS, MAX_STORED_BYTES, MAX_WAITING, maxRuns, maxSpecialistTools, minFreeBytes, PLACES, placesWith } from './limits.ts';
 import { sizeOfExperiment } from './locate.ts';
 import { MESSAGES_COLLECTION } from './messages.ts';
 import { createPlaces, type Places, type Work } from './places.ts';
@@ -89,6 +89,7 @@ describe('places', () => {
 
         expect([maxRuns(1e9), small.run.accounts]).toEqual([2, 1]);
         expect([maxRuns(8e9), large.run.accounts]).toEqual([3, 2]);
+        expect([1e9, 2e9, 4e9, 8e9].map(maxSpecialistTools)).toEqual([1, 1, 3, 12]);
 
         for (const work of Object.keys(large) as Work[])
             expect((small[work] as { accounts?: number }).accounts ?? 0).toBeLessThanOrEqual((large[work] as { accounts?: number }).accounts ?? 0);

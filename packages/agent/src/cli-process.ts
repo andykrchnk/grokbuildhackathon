@@ -4,6 +4,7 @@ import { userInfo } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 
+import { openChannel } from './channel.ts';
 import { makeFolder, removeFolder, removeFolders } from './cli-folder.ts';
 import { $$memory } from './cli-memory.ts';
 
@@ -20,6 +21,8 @@ export type Launch = {
     runAs?: RunAs;
     /** What the tool reads from its stdin, such as a prompt. The arguments of a program are visible to everybody on the computer. */
     input?: string;
+    /** Keeps stdin open, so that `write` can add to it until `endInput`. */
+    talks?: boolean;
     /** Called when a line arrives, even while nobody reads it yet. */
     onLine?: () => void;
     /** Called for every line on stderr, where a tool can write its sign-in link. */
@@ -39,6 +42,10 @@ export type Program = {
     diagnosis(): string;
     /** Notes what it has started so far. Once it is gone, nothing tells any more what belonged to it. */
     remember(): void;
+    /** Adds to the stdin of a tool that `talks`. */
+    write(text: string): void;
+    /** Closes that stdin, which tells the tool that nothing more comes. */
+    endInput(): void;
     stop(): void;
 };
 
@@ -102,6 +109,16 @@ export function cleanEnvironment({ executable, home, env = {}, keep = [], set = 
         ...set,
         HOME: home,
     };
+}
+
+/** The same environment, but a proxy of the user is not asked for an address on this computer. */
+export function withLoopback(env: Record<string, string>): Record<string, string> {
+
+    if (!Object.keys(env).some((name) => /_proxy$/i.test(name))) return env;
+
+    const direct = [env.NO_PROXY ?? env.no_proxy, '127.0.0.1'].filter(Boolean).join(',');
+
+    return { ...env, NO_PROXY: direct, no_proxy: direct };
 }
 
 // When the memory of the server is full, Linux should stop a tool and not the server with everybody's work. Whatever
@@ -175,11 +192,21 @@ function groupsBelow(program: number) {
 
 async function* nothing(): AsyncGenerator<string> {}
 
+const ignore = () => {};
+
 function notStarted(error: unknown): Program {
 
     const cause = error instanceof Error ? error : new Error('Unknown start failure');
 
-    return { lines: nothing, exited: Promise.resolve({ code: null, signal: null, error: cause }), diagnosis: () => '', remember: () => {}, stop: () => {} };
+    return {
+        lines: nothing,
+        exited: Promise.resolve({ code: null, signal: null, error: cause }),
+        diagnosis: () => '',
+        remember: ignore,
+        write: ignore,
+        endInput: ignore,
+        stop: ignore,
+    };
 }
 
 export function start(launch: Launch): Program {
@@ -195,7 +222,9 @@ export function start(launch: Launch): Program {
         const options = { cwd: launch.cwd, env: launch.env, detached: true };
 
         child =
-            launch.input === undefined ? spawn(file, args, { ...options, stdio: ['ignore', 'pipe', 'pipe'] }) : spawn(file, args, { ...options, stdio: ['pipe', 'pipe', 'pipe'] });
+            launch.input === undefined && !launch.talks
+                ? spawn(file, args, { ...options, stdio: ['ignore', 'pipe', 'pipe'] })
+                : spawn(file, args, { ...options, stdio: ['pipe', 'pipe', 'pipe'] });
     } catch (error) {
 
         // Some start failures, such as a program for another processor, are thrown and not sent as an event.
@@ -206,11 +235,7 @@ export function start(launch: Launch): Program {
 
     const reader = createInterface({ input: child.stdout });
 
-    const waiting: string[] = [];
-
-    let wake = () => {};
-
-    let closed = false;
+    const output = openChannel<string>();
 
     let finished = false;
 
@@ -269,16 +294,11 @@ export function start(launch: Launch): Program {
 
     reader.on('line', (line) => {
 
-        waiting.push(line);
+        output.push(line);
         launch.onLine?.();
-        wake();
     });
 
-    reader.on('close', () => {
-
-        closed = true;
-        wake();
-    });
+    reader.on('close', output.close);
 
     child.stderr.setEncoding('utf8').on('data', (text: string) => {
 
@@ -291,7 +311,10 @@ export function start(launch: Launch): Program {
 
     // A tool that ends early closes its stdin. Why it ended is what counts.
     child.stdin?.on('error', () => {});
-    child.stdin?.end(launch.input);
+
+    if (launch.input !== undefined) child.stdin?.write(launch.input);
+
+    if (!launch.talks) child.stdin?.end();
 
     child.once('exit', (code, signal) => {
 
@@ -302,18 +325,6 @@ export function start(launch: Launch): Program {
         child.once('close', () => finish({ code, signal }));
     });
 
-    async function* lines() {
-
-        while (true) {
-
-            const line = waiting.shift();
-
-            if (line !== undefined) yield line;
-            else if (closed) return;
-            else await new Promise<void>((next) => (wake = next));
-        }
-    }
-
     function stop() {
 
         if (finished || ending) return;
@@ -322,7 +333,15 @@ export function start(launch: Launch): Program {
         ending = setTimeout(killAll, STOP_GRACE);
     }
 
-    return { lines, exited, diagnosis: () => diagnosis, remember, stop };
+    return {
+        lines: output.read,
+        exited,
+        diagnosis: () => diagnosis,
+        remember,
+        write: (text) => void child.stdin?.write(text),
+        endInput: () => void child.stdin?.end(),
+        stop,
+    };
 }
 
 const MAX_OUTPUT = 200_000;
@@ -374,6 +393,12 @@ export async function capture(launch: Omit<Launch, 'cwd'>, timeoutMs: number, si
     }
 }
 
+/** A file can disappear while a folder is handed over, because others may still work in it. */
+function ignoreMissing(error: NodeJS.ErrnoException) {
+
+    if (error.code !== 'ENOENT') throw error;
+}
+
 /** Hands a folder and everything in it to another user. Links are changed themselves and never followed. */
 export async function give(folder: string, user: RunAs) {
 
@@ -383,7 +408,32 @@ export async function give(folder: string, user: RunAs) {
 
         const path = join(folder, entry.name);
 
-        if (entry.isDirectory()) await give(path, user);
-        else await lchown(path, user.uid, user.gid);
+        await (entry.isDirectory() ? give(path, user) : lchown(path, user.uid, user.gid)).catch(ignoreMissing);
     }
+}
+
+/** How many runs work in a folder right now. The agents of a team share one. */
+const guests = new Map<string, number>();
+
+/** Hands the folder of a run to the user of the tool, until `takeBack`. */
+export async function lend(folder: string, user: RunAs) {
+
+    guests.set(folder, (guests.get(folder) ?? 0) + 1);
+    await give(folder, user);
+}
+
+/** Once the last run is done, the host owns the folder again, out of reach of other runs of the same user. */
+export async function takeBack(folder: string) {
+
+    const left = (guests.get(folder) ?? 1) - 1;
+
+    if (left) {
+
+        guests.set(folder, left);
+
+        return;
+    }
+
+    guests.delete(folder);
+    await give(folder, { uid: process.getuid?.() ?? 0, gid: process.getgid?.() ?? 0 });
 }
