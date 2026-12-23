@@ -10,7 +10,7 @@ import { Button } from '@/shared/ui/button';
 import { closeProviderDialog } from '../model/dialog';
 import { describeFailure, useRemoveConnection } from '../model/connection';
 import { hasForm, optionOf } from '../model/problems';
-import { afterRemoving, currentName, ownership } from '../model/words';
+import { afterRemoving, currentName, modelInUse, ownership } from '../model/words';
 
 /** What the design agent runs on now, and how to change or remove it. */
 export function CurrentProvider({ status, onEdit }: { status: ConnectionStatus; onEdit: () => void }) {
@@ -38,7 +38,7 @@ export function CurrentProvider({ status, onEdit }: { status: ConnectionStatus; 
 
     const editable = hasForm(optionOf(status.options, status.provider));
 
-    const facts = [status.model, status.baseUrl].filter(Boolean).join(' at ');
+    const facts = modelInUse(status);
 
     return (
         <section aria-label="In use" className="flex flex-col gap-3 border-b border-border pb-5">

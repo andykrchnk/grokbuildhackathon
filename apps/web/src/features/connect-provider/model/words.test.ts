@@ -3,7 +3,7 @@ import { test } from 'node:test';
 
 import type { ConnectionStatus, ProviderOption } from '@repo/types';
 
-import { afterRemoving, beforeConnecting, currentName, formTitle, keyPlace, ownership } from './words.ts';
+import { afterRemoving, beforeConnecting, beforeUsing, currentName, formTitle, keyPlace, modelInUse, ownership, terminalTitle } from './words.ts';
 
 const options: ProviderOption[] = [
     { id: 'grok-build', name: 'Grok Build', detail: '', needs: 'sign-in', available: true },
@@ -39,6 +39,24 @@ test('whose connection it is never mixes up the user and the server', () => {
     assert.match(ownership({ ...status, provider: 'demo' }), /script/);
     assert.equal(currentName({ provider: 'openai', options }), 'OpenAI');
     assert.equal(currentName({ options }), undefined);
+});
+
+test('using a tool names who gets the work and whose limits it uses', () => {
+
+    assert.match(beforeUsing({ name: 'Codex' }), /designs go to Codex, and each run counts toward the limits of your account/);
+});
+
+test('commands for a tool on a server are not meant for the computer of the user', () => {
+
+    assert.equal(terminalTitle('computer'), 'Run in a terminal');
+    assert.match(terminalTitle('server'), /on the server/);
+});
+
+test('the model in use has a name also when the tool chooses it', () => {
+
+    assert.equal(modelInUse({ ...status, provider: 'grok-build', model: 'default' }), 'Default model of Grok Build');
+    assert.equal(modelInUse({ ...status, provider: 'custom', model: 'qwen3:8b', baseUrl: 'http://localhost:11434/v1' }), 'qwen3:8b at http://localhost:11434/v1');
+    assert.equal(modelInUse({ ...status, provider: 'demo' }), '');
 });
 
 test('removing says what comes next', () => {

@@ -1,7 +1,7 @@
 import { CliIdZod, type AgentProblem, type AgentProblemCode, type CliId, type ConnectionStatus, type ProviderId, type ProviderOption } from '@repo/types';
 
-/** What a button next to a problem does. `edit` opens the settings of the provider in use, `choose` all providers. */
-export type ProblemActionKind = 'sign-in' | 'check' | 'edit' | 'choose';
+/** What a button next to a problem does. `edit` opens the settings of the provider in use, `choose` all providers, and `accept` goes on with the one the server brings. */
+export type ProblemActionKind = 'sign-in' | 'check' | 'edit' | 'choose' | 'accept';
 
 export interface ProblemAction {
     kind: ProblemActionKind;
@@ -55,7 +55,9 @@ export function actionsFor({ code }: AgentProblem, current: Current): ProblemAct
     // Whoever runs the server set up its provider, so a user can only bring their own.
     const editable = current.source === 'own' && hasForm(option);
 
-    if (code === 'not_connected') return [{ kind: 'choose', label: 'Choose a provider' }];
+    // Without the second one the notice would stay for whoever is happy with what the server brings.
+    if (code === 'not_connected')
+        return [{ kind: 'choose', label: 'Choose a provider' }, ...(current.source === 'server' ? [{ kind: 'accept' as const, label: 'Use the provider of this server' }] : [])];
 
     // A tool the app cannot sign in to says how in its steps; the user comes back when it is done.
     if (code === 'not_signed_in') return option?.canSignIn ? [signIn, choose] : [check, choose];
@@ -74,9 +76,12 @@ export function actionsFor({ code }: AgentProblem, current: Current): ProblemAct
 /** What the empty composer says while no run can start. */
 export function placeholderFor({ code }: AgentProblem, { provider, options }: Pick<Current, 'provider' | 'options'>) {
 
-    const name = optionOf(options, provider)?.name ?? 'the AI provider';
+    const option = optionOf(options, provider);
 
-    if (code === 'not_connected') return 'Choose an AI provider to start…';
+    const name = option?.name ?? 'the AI provider';
+
+    // A tool that this server no longer offers leaves nothing behind to fix.
+    if (code === 'not_connected' || (code === 'not_allowed' && !option)) return 'Choose an AI provider to start…';
 
     if (code === 'cli_missing') return 'Install ' + name + ' to start…';
 
@@ -84,7 +89,8 @@ export function placeholderFor({ code }: AgentProblem, { provider, options }: Pi
 
     if (code === 'not_signed_in' || code === 'sign_in_failed') return 'Sign in to ' + name + ' to start…';
 
-    if (aboutKey.has(code)) return 'Fix the API key to start…';
+    // A tool has no key. Its account may not be allowed to use it.
+    if (aboutKey.has(code) && option?.needs !== 'sign-in') return 'Fix the API key to start…';
 
     return 'Fix the AI provider to start…';
 }
@@ -127,7 +133,7 @@ export function tellsProblem(status: ConnectionStatus) {
     return !lead || status.provider !== lead.id || toolState(status, lead).state === 'ready';
 }
 
-export type ToolState = 'ready' | 'waiting' | 'sign-in' | 'failed' | 'set-up';
+export type ToolState = 'ready' | 'waiting' | 'sign-in' | 'failed' | 'checking' | 'set-up';
 
 /** Where a command line tool stands, and what is in its way. */
 export function toolState({ signIn: open, problem: current }: Pick<ConnectionStatus, 'signIn' | 'problem'>, option: ProviderOption): { state: ToolState; problem?: AgentProblem } {
@@ -141,10 +147,16 @@ export function toolState({ signIn: open, problem: current }: Pick<ConnectionSta
 
     const { problem } = option;
 
+    if (option.pending) return { state: 'checking', problem };
+
     if (problem?.code === 'not_signed_in') return { state: 'sign-in', problem };
 
-    return { state: option.available ? 'ready' : 'set-up', problem };
+    // Available only means that it is installed. One that gave no answer may not work.
+    return { state: option.available && !problem ? 'ready' : 'set-up', problem };
 }
+
+/** Codes of a tool that is there but did not say how it stands. */
+const silent: ReadonlySet<AgentProblemCode | undefined> = new Set(['timed_out', 'unreachable', 'provider_failed', 'rate_limited']);
 
 /** The state of a tool in a word or two, and its color. */
 export function toolBadge({ state, problem }: ReturnType<typeof toolState>): { label: string; color: 'green' | 'amber' | 'red' | 'gray' | 'accent' } {
@@ -157,7 +169,13 @@ export function toolBadge({ state, problem }: ReturnType<typeof toolState>): { l
 
     if (state === 'failed') return { label: 'Sign-in failed', color: 'red' };
 
+    if (state === 'checking') return { label: 'Checking', color: 'gray' };
+
+    if (silent.has(problem?.code)) return { label: 'Not answering', color: 'amber' };
+
     if (problem?.code === 'cli_missing') return { label: 'Not installed', color: 'gray' };
+
+    if (problem?.code === 'not_allowed') return { label: 'Not available', color: 'gray' };
 
     return problem?.code === 'cli_outdated' ? { label: 'Update needed', color: 'amber' } : { label: 'Not working', color: 'red' };
 }

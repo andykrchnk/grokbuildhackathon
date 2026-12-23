@@ -1,0 +1,42 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import type { ProviderOption } from '@repo/types';
+
+import { groupProviders } from './groups.ts';
+
+const option = (id: ProviderOption['id'], needs: ProviderOption['needs'], change: Partial<ProviderOption> = {}): ProviderOption => ({
+    id,
+    name: id,
+    detail: '',
+    needs,
+    available: true,
+    ...change,
+});
+
+const options = [
+    option('grok-build', 'sign-in', { recommended: true, canSignIn: true }),
+    option('claude-code', 'sign-in'),
+    option('codex', 'sign-in', { available: false }),
+    option('xai', 'key'),
+    option('openai', 'key'),
+    option('custom', 'address'),
+    option('demo', 'nothing'),
+];
+
+const ids = (group: { options: readonly ProviderOption[] }) => group.options.map(({ id }) => id);
+
+test('tools come first in the order of the server, and one that is not installed stays in its place', () => {
+
+    const { tools, keys, servers } = groupProviders({ place: 'computer', options });
+
+    assert.deepEqual(ids(tools), ['grok-build', 'claude-code', 'codex']);
+    assert.deepEqual(ids(keys), ['xai', 'openai']);
+    assert.deepEqual(ids(servers), ['custom']);
+});
+
+test('on a server the tools are not on the computer of the user', () => {
+
+    assert.equal(groupProviders({ place: 'computer', options }).tools.title, 'Tools on your computer');
+    assert.equal(groupProviders({ place: 'server', options }).tools.title, 'Tools on this server');
+});

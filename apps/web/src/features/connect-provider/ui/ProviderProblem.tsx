@@ -1,17 +1,18 @@
 import { useState } from 'react';
 import { ArrowRight, ExternalLink } from 'lucide-react';
 
-import type { AgentProblem } from '@repo/types';
+import type { AgentProblem, ConnectionStatus } from '@repo/types';
 import { env } from '@/shared/config/env';
 import { CodeBlock } from '@/shared/ui/code-block';
 import { Banner, BannerAction, BannerActions, BannerDescription, BannerTitle } from '@/shared/ui/banner';
 
 import { openProviderDialog } from '../model/dialog';
-import { useConnection, useToolSignIn, type Connection } from '../model/connection';
+import { describeFailure, useConnection, useRemoveConnection, useToolSignIn } from '../model/connection';
 import { actionsFor, docsLabel, optionOf, signInTool, type ProblemAction, type ProblemActionKind } from '../model/problems';
+import { terminalTitle } from '../model/words';
 
 /** The commands that fix a problem, ready to be copied into a terminal. */
-export function ProblemSteps({ steps, title = 'Run in a terminal' }: { steps: readonly string[]; title?: string }) {
+export function ProblemSteps({ steps, title }: { steps: readonly string[]; title: string }) {
 
     return steps.length > 0 && <CodeBlock code={steps.join('\n')} language="bash" title={title} wrap size="compact" className="rounded-lg" />;
 }
@@ -26,6 +27,8 @@ export interface FailedRun {
 
 interface ProviderProblemProps {
     problem: AgentProblem;
+    /** Where TendonAI runs, and with it the tool that the steps are for. */
+    place?: ConnectionStatus['place'];
     /** Told together with the problem, so the same words do not stand in two boxes. */
     run?: FailedRun;
     /** Runs still work: a used-up limit, for example. */
@@ -41,9 +44,9 @@ interface ProviderProblemProps {
 }
 
 /** One problem of the provider: what it is, how it is fixed, and the buttons that help. */
-export function ProviderProblem({ problem, run, notice = false, leading = !notice, actions = [], pending, onAction, failure }: ProviderProblemProps) {
+export function ProviderProblem({ problem, place = 'computer', run, notice = false, leading = !notice, actions = [], pending, onAction, failure }: ProviderProblemProps) {
 
-    const { title, detail, steps, docsUrl } = problem;
+    const { title, detail, hint, steps, docsUrl } = problem;
 
     const onContinue = run?.onContinue;
 
@@ -53,6 +56,7 @@ export function ProviderProblem({ problem, run, notice = false, leading = !notic
                 <BannerTitle>{run ? 'This run did not finish' : title}</BannerTitle>
                 <BannerDescription className="break-words">
                     {run?.reason ?? detail}
+                    {hint ? ' ' + hint : ''}
                     {failure ? ' ' + failure : ''}
                 </BannerDescription>
                 {(actions.length > 0 || onContinue || docsUrl) && (
@@ -82,7 +86,7 @@ export function ProviderProblem({ problem, run, notice = false, leading = !notic
                     </BannerActions>
                 )}
             </Banner>
-            <ProblemSteps steps={steps} />
+            <ProblemSteps steps={steps} title={terminalTitle(place)} />
         </div>
     );
 }
@@ -107,7 +111,7 @@ function SignInWaiting({ name, url, onCancel, cancelling }: { name: string; url:
 }
 
 /** Asks again on request. Apart from the checks that run by themselves, which show nothing. */
-export function useCheckAgain(refresh: Connection['refresh']) {
+export function useCheckAgain(refresh: () => Promise<void>) {
 
     const [checking, setChecking] = useState(false);
 
@@ -137,6 +141,8 @@ export function ConnectionNotice({ run, onEdit, onChoose }: ConnectionNoticeProp
     const { checking, check } = useCheckAgain(recheck);
 
     const signIn = useToolSignIn(status && signInTool(status));
+
+    const remove = useRemoveConnection();
 
     if (offline)
         return (
@@ -168,15 +174,18 @@ export function ConnectionNotice({ run, onEdit, onChoose }: ConnectionNoticeProp
     return (
         <ProviderProblem
             problem={problem}
+            place={status.place}
             run={run}
             notice={status.ready}
             actions={actionsFor(problem, status)}
-            pending={signIn.starting ? 'sign-in' : checking ? 'check' : undefined}
-            failure={signIn.failure}
+            pending={signIn.starting ? 'sign-in' : checking ? 'check' : remove.isPending ? 'accept' : undefined}
+            failure={signIn.failure ?? (remove.error ? describeFailure(remove.error) : undefined)}
             onAction={(kind) => {
 
                 if (kind === 'sign-in') signIn.start();
                 else if (kind === 'check') check();
+                // Nothing of the user's own works any more, so forgetting it leaves the server's.
+                else if (kind === 'accept') remove.mutate();
                 else if (kind === 'edit' && onEdit) onEdit();
                 else if (kind === 'choose' && onChoose) onChoose();
                 else openProviderDialog(kind === 'edit' ? status.provider : undefined);

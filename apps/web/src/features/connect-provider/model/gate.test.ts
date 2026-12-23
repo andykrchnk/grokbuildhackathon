@@ -37,6 +37,15 @@ test('somebody who was in before does not wait, unless the choice is gone', () =
     assert.equal(gateFor(status({ chosen: false }), { failed: false, before: true }), 'choose');
 });
 
+test('a tool that has not answered yet is asked about again soon', () => {
+
+    const codex = { id: 'codex' as const, name: 'Codex', detail: '', needs: 'sign-in' as const, available: true, problem: { ...problem, code: 'timed_out' as const } };
+
+    assert.equal(pollEvery({ status: status({ options: [{ ...codex, pending: true }] }), failed: false }), 3000);
+    // One that gave up waits for the user.
+    assert.equal(pollEvery({ status: status({ options: [codex] }), failed: false }), false);
+});
+
 test('the status is asked for often only while a sign-in waits', () => {
 
     const often = pollEvery({ status: status({ ready: false, signIn: { provider: 'grok-build', url: 'https://auth.x.ai/device' } }), failed: false });

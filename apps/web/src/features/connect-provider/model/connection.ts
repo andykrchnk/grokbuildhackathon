@@ -47,14 +47,19 @@ export function useConnection() {
 
     const model = status?.model;
 
-    // The server remembers what the last run met. Only asking the provider shows that it is over.
-    const recheck = useCallback(async () => {
+    // The server remembers what the last run met, and for some seconds what a tool said. Only asking again shows that it is over.
+    const recheck = useCallback(
+        async (tool?: CliId) => {
 
-        // A failure needs no words of its own: the status that follows tells what is wrong.
-        if (own) await checkConnection({ provider: own, model }).catch(() => undefined);
+            const input = tool ? { provider: tool } : own && { provider: own, model };
 
-        await refresh();
-    }, [own, model, refresh]);
+            // A failure needs no words of its own: the status that follows tells what is wrong.
+            if (input) await checkConnection(input).catch(() => undefined);
+
+            await refresh();
+        },
+        [own, model, refresh],
+    );
 
     return {
         status,
@@ -69,12 +74,10 @@ export function useConnection() {
         failed: status === undefined && query.failureCount > 0,
         checking: query.isFetching,
         refresh,
-        /** The same after a new look at the user's own provider. Free of charge. */
+        /** The same after a new look at one command line tool, else at the user's own provider. Free of charge. */
         recheck,
     };
 }
-
-export type Connection = ReturnType<typeof useConnection>;
 
 /** Shows a new status, or reads it again and waits for it. */
 export function useStatusUpdate() {

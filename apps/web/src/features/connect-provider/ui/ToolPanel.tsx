@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ExternalLink } from 'lucide-react';
 
 import { CliIdZod, type ConnectionStatus, type ProviderOption } from '@repo/types';
@@ -11,6 +11,7 @@ import { FieldError } from '@/shared/ui/field';
 
 import { useConnect, useConnection, useToolSignIn } from '../model/connection';
 import { docsLabel, toolBadge, toolState } from '../model/problems';
+import { beforeUsing, ownership, terminalTitle } from '../model/words';
 
 import { ProblemSteps, useCheckAgain } from './ProviderProblem';
 
@@ -26,16 +27,19 @@ interface ToolPanelProps {
 }
 
 /**
- * A command line tool on this computer: where it stands, and the one thing to do next. The
- * text and the buttons keep their height, so signing in moves nothing below.
+ * A command line tool: where it stands, and the one thing to do next. The text and the
+ * buttons keep their height, so signing in moves nothing below.
  */
 export function ToolPanel({ status, option, titled = true, focus = false, onConnected, children }: ToolPanelProps) {
 
-    const { refresh } = useConnection();
+    const { refresh, recheck } = useConnection();
 
-    const { checking, check } = useCheckAgain(refresh);
+    const tool = CliIdZod.safeParse(option.id).data;
 
-    const signIn = useToolSignIn(CliIdZod.safeParse(option.id).data);
+    // The status looks at the sign-in of Grok Build each time. What the other tools said counts for some seconds, so they are asked again.
+    const { checking, check } = useCheckAgain(() => (option.canSignIn ? refresh() : recheck(tool)));
+
+    const signIn = useToolSignIn(tool);
 
     const { connect, connecting, reset, problem: refused, failure } = useConnect(onConnected);
 
@@ -54,7 +58,8 @@ export function ToolPanel({ status, option, titled = true, focus = false, onConn
         if (!current) connect(option.id);
     }, [connect, current, option.id, state]);
 
-    const shown = refused ?? problem;
+    // The one in use works until it says otherwise.
+    const shown = refused ?? (current && state === 'checking' ? undefined : problem);
 
     // The app can sign in by itself, so the commands are only another way to the same end.
     // They stay through the whole sign-in: nothing below should move.
@@ -71,12 +76,38 @@ export function ToolPanel({ status, option, titled = true, focus = false, onConn
 
     const badge = current ? { label: 'In use', color: 'green' as const } : toolBadge({ state, problem });
 
+    const action = useRef<HTMLButtonElement>(null);
+
+    const busy = signIn.starting || connecting || checking;
+
+    /** Whether the button was pressed with the keyboard on it. It is disabled while it works, which drops the focus. */
+    const held = useRef(false);
+
+    /** After the first check on request, its end is said also when it changed nothing. */
+    const [asked, setAsked] = useState(false);
+
+    useEffect(() => {
+
+        if (busy || !held.current) return;
+        held.current = false;
+        action.current?.focus();
+    }, [busy]);
+
+    const press = (work: () => void) => () => {
+
+        held.current = document.activeElement === action.current;
+        work();
+    };
+
+    // Where the name stands above, so does what the tool is.
+    const intro = titled ? option.detail : current ? ownership(status) + '.' : beforeUsing(option);
+
     const text =
         state === 'waiting'
             ? 'Finish signing in in the browser tab that opened. This page goes on by itself.'
             : shown
-              ? [shown.title, shown.detail].filter(Boolean).join('. ').replaceAll('..', '.')
-              : option.detail;
+              ? [shown.title, shown.detail, shown.hint].filter(Boolean).join('. ').replaceAll('..', '.')
+              : intro;
 
     const error = signIn.failure ?? failure;
 
@@ -85,9 +116,9 @@ export function ToolPanel({ status, option, titled = true, focus = false, onConn
             <div className="flex flex-col gap-1">
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                     {titled && (
-                        <h2 className={typeClass('subtitle')} style={{ fontVariationSettings: fontWeights.semibold }}>
+                        <h3 className={typeClass('subtitle')} style={{ fontVariationSettings: fontWeights.semibold }}>
                             {option.name}
-                        </h2>
+                        </h3>
                     )}
                     {option.recommended && (
                         <Badge size="compact" color="gray">
@@ -102,7 +133,7 @@ export function ToolPanel({ status, option, titled = true, focus = false, onConn
                     {text}
                 </p>
             </div>
-            {!signingIn && <ProblemSteps steps={steps} />}
+            {!signingIn && <ProblemSteps steps={steps} title={terminalTitle(status.place)} />}
             <div className="flex min-h-9 flex-wrap items-center gap-2">
                 {state === 'waiting' ? (
                     <>
@@ -127,15 +158,27 @@ export function ToolPanel({ status, option, titled = true, focus = false, onConn
                         </Button>
                     </>
                 ) : current ? null : state === 'ready' ? (
-                    <Button autoFocus={focus} loading={connecting} onClick={() => connect(option.id)}>
+                    <Button ref={action} autoFocus={focus} loading={connecting} onClick={press(() => connect(option.id))}>
                         {refused ? 'Try again' : 'Use ' + option.name}
                     </Button>
                 ) : option.canSignIn && (state === 'sign-in' || state === 'failed') ? (
-                    <Button autoFocus={focus} loading={signIn.starting || connecting} onClick={start}>
+                    <Button ref={action} autoFocus={focus} loading={signIn.starting || connecting} onClick={press(start)}>
                         {state === 'failed' ? 'Try again' : 'Sign in to ' + option.name}
                     </Button>
                 ) : (
-                    <Button autoFocus={focus} variant="secondary" loading={checking} onClick={check}>
+                    <Button
+                        ref={action}
+                        autoFocus={focus}
+                        variant="secondary"
+                        loading={checking}
+                        onClick={press(() => {
+
+                            // What the last try met may be solved by now.
+                            reset();
+                            setAsked(true);
+                            check();
+                        })}
+                    >
                         Check again
                     </Button>
                 )}
@@ -148,6 +191,9 @@ export function ToolPanel({ status, option, titled = true, focus = false, onConn
             </div>
             {signingIn && <ProblemSteps steps={steps} title="Or in a terminal" />}
             {error && <FieldError errors={[{ message: error }]} />}
+            <span role="status" className="sr-only">
+                {asked && !checking ? 'Checked. ' + badge.label : ''}
+            </span>
         </section>
     );
 }

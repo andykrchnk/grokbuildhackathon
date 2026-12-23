@@ -9,7 +9,7 @@ import { Button } from '@/shared/ui/button';
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '@/shared/ui/field';
 import { Input } from '@/shared/ui/input';
 
-import { LOCAL_SERVERS } from '../model/form';
+import { LOCAL_SERVERS, typesModel } from '../model/form';
 import { useProviderForm } from '../model/provider-form';
 import { beforeConnecting, formTitle, keyPlace } from '../model/words';
 
@@ -39,9 +39,13 @@ export function ProviderForm({ status, option, onConnected, onBack }: ProviderFo
 
     const loaded = stage === 'checked' || stage === 'saving' || stage === 'done';
 
+    const typed = typesModel(state);
+
     const keyRef = useRef<HTMLInputElement>(null);
 
     const addressRef = useRef<HTMLInputElement>(null);
+
+    const modelRef = useRef<HTMLInputElement>(null);
 
     // The keyboard goes to what has to be changed; on a phone it stays away until it is asked for.
     useEffect(() => {
@@ -51,11 +55,15 @@ export function ProviderForm({ status, option, onConnected, onBack }: ProviderFo
         (withAddress ? addressRef : keyRef).current?.focus();
     }, [withAddress]);
 
-    const wrong = invalid?.field ?? (problem?.code === 'key_refused' || problem?.code === 'key_missing' ? 'apiKey' : undefined);
+    const wrong =
+        invalid?.field ?? (problem?.code === 'key_refused' || problem?.code === 'key_missing' ? 'apiKey' : typed && problem?.code === 'model_unavailable' ? 'model' : undefined);
 
     useEffect(() => {
 
         if (wrong === 'baseUrl') addressRef.current?.focus();
+
+        // Only there when the name is typed.
+        if (wrong === 'model') modelRef.current?.focus();
 
         if (wrong !== 'apiKey') return;
         keyRef.current?.focus();
@@ -74,18 +82,26 @@ export function ProviderForm({ status, option, onConnected, onBack }: ProviderFo
     /** Whether the button was pressed with the keyboard on it. It is disabled while it works, which drops the focus. */
     const held = useRef(false);
 
+    /** Whether somebody asked for the check that just ended; the one that runs when the form opens leaves the keyboard where it is. */
+    const pressed = useRef(false);
+
+    // Without a list, nothing can go on before a model is named.
+    const nameless = stage === 'checked' && typed && !state.model;
+
     useEffect(() => {
 
-        if (busy || !held.current) return;
-        held.current = false;
+        if (busy || !pressed.current) return;
+        pressed.current = false;
 
-        if (!wrong) submitRef.current?.focus();
-    }, [busy, wrong]);
+        if (nameless) modelRef.current?.focus();
+        else if (held.current && !wrong) submitRef.current?.focus();
+    }, [busy, nameless, wrong]);
 
     function onSubmit(event: FormEvent) {
 
         event.preventDefault();
         held.current = document.activeElement === submitRef.current;
+        pressed.current = true;
         void submit();
     }
 
@@ -94,7 +110,7 @@ export function ProviderForm({ status, option, onConnected, onBack }: ProviderFo
             ? 'Checking'
             : stage === 'saving'
               ? 'Testing the connection'
-              : stage === 'checked'
+              : stage === 'checked' && models.length > 0
                 ? (models.length === 1 ? '1 model' : models.length + ' models') + ' loaded' + (picked ? '. ' + picked.label + ' is picked.' : '.')
                 : '';
 
@@ -179,18 +195,30 @@ export function ProviderForm({ status, option, onConnected, onBack }: ProviderFo
                         <FieldDescription>{keyPlace(status.place)}</FieldDescription>
                     )}
                 </Field>
-                <Field data-invalid={messageFor('model') ? true : undefined}>
+                <Field data-invalid={wrong === 'model' ? true : undefined}>
                     <FieldLabel htmlFor={id + 'model'}>Model</FieldLabel>
-                    <ModelChoice id={id + 'model'} loaded={loaded} models={models} value={state.model} disabled={busy} invalid={Boolean(messageFor('model'))} onChange={pick} />
+                    <ModelChoice
+                        id={id + 'model'}
+                        loaded={loaded}
+                        typed={typed}
+                        fieldRef={modelRef}
+                        models={models}
+                        value={state.model}
+                        disabled={busy}
+                        invalid={wrong === 'model'}
+                        onChange={pick}
+                    />
                     {messageFor('model') ? (
                         <FieldError errors={[{ message: messageFor('model') }]} />
                     ) : (
                         <FieldDescription className="min-h-[1lh]">
                             {picked
                                 ? picked.detail + (picked.recommended ? (picked.detail ? ', recommended' : 'Recommended') : '')
-                                : loaded && !models.length
-                                  ? 'This server names no models, so enter one.'
-                                  : 'The check loads the models you can use.'}
+                                : state.unlisted
+                                  ? 'If your server runs but has no list of models, enter the name of one.'
+                                  : typed
+                                    ? 'This server names no models, so enter one.'
+                                    : 'The check loads the models you can use.'}
                         </FieldDescription>
                     )}
                 </Field>

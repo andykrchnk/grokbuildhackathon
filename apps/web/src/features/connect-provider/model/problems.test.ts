@@ -67,6 +67,15 @@ test('a tool the app cannot sign in to is checked after its steps were followed'
     assert.equal(signInTool({ provider: 'openai', options: [codex] }), undefined);
 });
 
+test('a notice about a lost tool can be ended where the server brings a provider', () => {
+
+    assert.deepEqual(kinds('not_connected', 'openai', 'server'), ['choose', 'accept']);
+    assert.deepEqual(kinds('not_connected', undefined), ['choose']);
+
+    // For everything else that provider is what does not work.
+    for (const code of AgentProblemCodeZod.options) if (code !== 'not_connected') assert.ok(!kinds(code, 'openai', 'server').includes('accept'), code);
+});
+
 test('nobody is sent to change a key that is not theirs', () => {
 
     for (const code of AgentProblemCodeZod.options) assert.ok(!kinds(code, 'openai', 'server').includes('edit'), code);
@@ -86,6 +95,10 @@ test('the composer names the tool to install, update or sign in to', () => {
     assert.equal(placeholderFor(problem('cli_missing'), { provider: 'codex', options }), 'Install Codex to start…');
     assert.equal(placeholderFor(problem('not_signed_in'), { provider: 'grok-build', options }), 'Sign in to Grok Build to start…');
     assert.equal(placeholderFor(problem('not_connected'), { options }), 'Choose an AI provider to start…');
+    assert.equal(placeholderFor(problem('key_refused'), { provider: 'openai', options }), 'Fix the API key to start…');
+    // Neither has a key to fix: a tool whose account may not use it, and one that is no longer offered.
+    assert.equal(placeholderFor(problem('not_allowed'), { provider: 'codex', options }), 'Fix the AI provider to start…');
+    assert.equal(placeholderFor(problem('not_allowed'), { options }), 'Choose an AI provider to start…');
 });
 
 test('a connection that is not ready always has a reason to show', () => {
@@ -139,6 +152,12 @@ test('a tool shows where it stands', () => {
     assert.equal(label({}, { available: false, problem: problem('cli_missing') }), 'Not installed');
     assert.equal(label({}, { available: false, problem: problem('cli_outdated') }), 'Update needed');
     assert.equal(label({}, { available: false, problem: problem('cli_broken') }), 'Not working');
+    assert.equal(label({}, { available: false, problem: problem('not_allowed') }), 'Not available');
+    // It is installed, but nothing says that it works.
+    assert.equal(label({}, { pending: true, problem: problem('timed_out') }), 'Checking');
+    assert.equal(label({}, { problem: problem('timed_out') }), 'Not answering');
+    assert.equal(label({}, { problem: problem('provider_failed') }), 'Not answering');
+    assert.notEqual(toolState(status, { ...codex, problem: problem('timed_out') }).state, 'ready');
     // The failure is told on the status, while the option only knows that nobody is signed in.
     assert.equal(label({ ready: false, problem: problem('sign_in_failed') }, signedOut), 'Sign-in failed');
     assert.equal(label({ ready: false, problem: problem('sign_in_failed') }, { ...signedOut, canSignIn: false }), 'Signed out');

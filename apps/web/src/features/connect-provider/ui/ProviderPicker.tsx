@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef } from 'react';
+import { useEffect, useId, useRef, type ReactNode } from 'react';
 import { ChevronRight } from 'lucide-react';
 
 import type { ConnectionStatus, ProviderId, ProviderOption } from '@repo/types';
@@ -12,6 +12,7 @@ import { Button } from '@/shared/ui/button';
 import { FieldError } from '@/shared/ui/field';
 
 import { useConnect } from '../model/connection';
+import { groupProviders } from '../model/groups';
 import { leadTool, toolBadge, toolState } from '../model/problems';
 
 import { ProviderProblem } from './ProviderProblem';
@@ -50,14 +51,17 @@ function Row({ option, badge, index, registerItem, onOpen }: RowProps) {
                 className="relative flex min-h-13 w-full items-center gap-3 rounded-lg px-3 py-2 text-left outline-none transition-colors duration-80 focus-visible:ring-1 focus-visible:ring-(--focus-ring) active:bg-active"
             >
                 <span className="flex min-w-0 flex-1 flex-col">
-                    <span className={cn('truncate text-foreground', typeClass('body'))}>{option.name}</span>
-                    <span className={cn('line-clamp-2 text-pretty text-muted-foreground', typeClass('caption'))}>{option.detail}</span>
+                    {/* The state stands on the line of the name, so the text below it has the whole width. */}
+                    <span className="flex min-w-0 items-center justify-between gap-3">
+                        <span className={cn('truncate text-foreground', typeClass('body'))}>{option.name}</span>
+                        {badge && (
+                            <Badge variant="ghost" size="compact" color={badge.color} className="shrink-0">
+                                {badge.label}
+                            </Badge>
+                        )}
+                    </span>
+                    <span className={cn('text-pretty text-muted-foreground', typeClass('caption'))}>{option.detail}</span>
                 </span>
-                {badge && (
-                    <Badge variant="ghost" size="compact" color={badge.color} className="shrink-0">
-                        {badge.label}
-                    </Badge>
-                )}
                 <ChevronRight size={16} strokeWidth={1.5} aria-hidden className="shrink-0 text-muted-foreground" />
             </button>
         </li>
@@ -65,34 +69,51 @@ function Row({ option, badge, index, registerItem, onOpen }: RowProps) {
 }
 
 interface ListProps {
-    title: string;
     options: readonly ProviderOption[];
     status: ConnectionStatus;
     onOpen: (id: ProviderId) => void;
 }
 
-function ProviderList({ title, options, status, onOpen }: ListProps) {
-
-    const heading = useId();
+function ProviderList({ options, status, onOpen }: ListProps) {
 
     const list = useRef<HTMLUListElement>(null);
 
     const hover = useFluidHover(list, { axis: 'y' });
 
-    if (!options.length) return null;
+    return (
+        // The names stand in line with the heading, the highlight reaches past them.
+        <ul ref={list} className="relative -mx-3 flex flex-col" {...hover.handlers}>
+            <FluidHoverHighlight hover={hover} className="rounded-lg" />
+            {options.map((option, index) => (
+                <Row key={option.id} option={option} badge={badgeFor(status, option)} index={index} registerItem={hover.registerItem} onOpen={() => onOpen(option.id)} />
+            ))}
+        </ul>
+    );
+}
+
+interface GroupProps extends ListProps {
+    title?: string;
+    /** Stands above the list, inside the group. */
+    children?: ReactNode;
+}
+
+function Group({ title, options, status, onOpen, children }: GroupProps) {
+
+    const heading = useId();
+
+    if (!children && !options.length) return null;
+
+    const list = options.length > 0 && <ProviderList options={options} status={status} onOpen={onOpen} />;
+
+    if (!title) return list;
 
     return (
         <section aria-labelledby={heading} className="flex min-w-0 flex-col gap-1">
             <h2 id={heading} className={cn('text-muted-foreground', typeClass('caption'))}>
                 {title}
             </h2>
-            {/* The names stand in line with the heading, the highlight reaches past them. */}
-            <ul ref={list} className="relative -mx-3 flex flex-col" {...hover.handlers}>
-                <FluidHoverHighlight hover={hover} className="rounded-lg" />
-                {options.map((option, index) => (
-                    <Row key={option.id} option={option} badge={badgeFor(status, option)} index={index} registerItem={hover.registerItem} onOpen={() => onOpen(option.id)} />
-                ))}
-            </ul>
+            {children}
+            {list}
         </section>
     );
 }
@@ -132,7 +153,7 @@ interface ProviderPickerProps {
     onConnected?: () => void;
 }
 
-/** All providers: the recommended tool with its live state, then keys, then what runs on this computer, and the demo apart from them. */
+/** All providers by what they need: command line tools with the recommended one first and in full, API keys, an own server, and the demo apart from them. */
 export function ProviderPicker({ status, from, onOpen, onConnected }: ProviderPickerProps) {
 
     const root = useRef<HTMLDivElement>(null);
@@ -142,30 +163,29 @@ export function ProviderPicker({ status, from, onOpen, onConnected }: ProviderPi
         if (from) root.current?.querySelector<HTMLElement>(`[data-provider="${from}"]`)?.focus();
     }, [from]);
 
-    const { options } = status;
-
-    const lead = leadTool(options);
+    const lead = leadTool(status.options);
 
     // Once it is in use and well, what stands above the list says the same.
     const settled = lead && status.source === 'own' && status.provider === lead.id && toolState(status, lead).state === 'ready';
 
-    const demo = options.find((option) => option.id === 'demo');
+    const { tools, keys, servers } = groupProviders(status);
+
+    const demo = status.options.find((option) => option.id === 'demo');
 
     return (
         <div ref={root} className="@container flex min-w-0 flex-col gap-6">
-            {lead && !settled && (
-                <div className="rounded-xl p-4 shadow-[0_0_0_1px_var(--border)]">
-                    <ToolPanel status={status} option={lead} onConnected={onConnected} />
-                </div>
-            )}
             <div className="grid min-w-0 gap-x-10 gap-y-6 @2xl:grid-cols-2">
-                <ProviderList title="With an API key" options={options.filter(({ needs }) => needs === 'key')} status={status} onOpen={onOpen} />
-                <ProviderList
-                    title="On this computer"
-                    options={options.filter((option) => option !== lead && (option.needs === 'sign-in' || option.needs === 'address'))}
-                    status={status}
-                    onOpen={onOpen}
-                />
+                <Group title={tools.title} options={tools.options.filter((option) => option !== lead)} status={status} onOpen={onOpen}>
+                    {lead && !settled && (
+                        <div className="my-1 rounded-xl p-4 shadow-[0_0_0_1px_var(--border)]">
+                            <ToolPanel status={status} option={lead} onConnected={onConnected} />
+                        </div>
+                    )}
+                </Group>
+                <div className="flex min-w-0 flex-col gap-6">
+                    <Group {...keys} status={status} onOpen={onOpen} />
+                    <Group {...servers} status={status} onOpen={onOpen} />
+                </div>
             </div>
             {demo && <DemoLine status={status} option={demo} onConnected={onConnected} />}
         </div>

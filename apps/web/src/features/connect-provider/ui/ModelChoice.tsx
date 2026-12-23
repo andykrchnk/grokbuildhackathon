@@ -6,6 +6,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger } from '@/shared/ui/se
 
 import { SEARCH_FROM } from '../model/form';
 
+import type { Ref } from 'react';
+
 const matches = (item: { value: string; label: string }, query: string) => {
 
     const text = (item.label + ' ' + item.value).toLowerCase();
@@ -69,6 +71,10 @@ interface ModelChoiceProps {
     id: string;
     /** False until the models were loaded once. The field is there from the start, so nothing moves. */
     loaded: boolean;
+    /** There is no list, so the name is typed. */
+    typed: boolean;
+    /** The field to type in. */
+    fieldRef?: Ref<HTMLInputElement>;
     models: readonly AgentModel[];
     value: string;
     onChange: (id: string) => void;
@@ -77,11 +83,12 @@ interface ModelChoiceProps {
 }
 
 /** A list for a few models, a search for many, and a plain field for a server that names none. */
-export function ModelChoice({ id, loaded, models, value, onChange, disabled, invalid }: ModelChoiceProps) {
+export function ModelChoice({ id, loaded, typed, fieldRef, models, value, onChange, disabled, invalid }: ModelChoiceProps) {
 
-    if (loaded && models.length === 0)
+    if (typed)
         return (
             <Input
+                ref={fieldRef}
                 id={id}
                 autoComplete="off"
                 autoCapitalize="none"
@@ -89,7 +96,8 @@ export function ModelChoice({ id, loaded, models, value, onChange, disabled, inv
                 spellCheck={false}
                 placeholder="qwen3:8b"
                 aria-invalid={invalid ? true : undefined}
-                disabled={disabled}
+                // A disabled field would lose the keyboard of whoever pressed Enter in it.
+                readOnly={disabled}
                 value={value}
                 onChange={(event) => onChange(event.target.value)}
             />

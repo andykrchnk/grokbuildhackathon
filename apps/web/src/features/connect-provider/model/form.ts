@@ -25,6 +25,11 @@ export interface FormState {
     stage: 'edit' | 'checking' | 'checked' | 'saving' | 'done';
     /** Offered by the last check; empty when the provider names none, so the user types one. */
     models: readonly AgentModel[];
+    /**
+     * The own server did not answer the question for its models as expected. Usually it is down or has another address,
+     * but one that works can also get only this wrong. So a model can be named and tried without a list.
+     */
+    unlisted: boolean;
     problem?: AgentProblem;
     invalid?: { field: FormField; message: string };
     /** The request itself failed, which says nothing about the provider. */
@@ -78,8 +83,21 @@ export function startForm(id: ProviderId, status: ConnectionStatus): FormState {
         model: (current && status.model) || '',
         stage: 'edit',
         models: [],
+        unlisted: false,
         turn: 0,
     };
+}
+
+/** Whether the name of the model has to be typed, because there is no list to pick from. */
+export function typesModel({ stage, models, unlisted }: FormState) {
+
+    return unlisted || ((stage === 'checked' || stage === 'saving' || stage === 'done') && !models.length);
+}
+
+/** Where a changed entry stands. Without a list there is nothing to check first, so a named model is tried right away. */
+function changed(state: FormState): FormState {
+
+    return { ...state, stage: state.unlisted && state.model.trim() ? 'checked' : 'edit' };
 }
 
 /** Problems a new key or address solves; the others leave the checked entry as it is. */
@@ -89,12 +107,20 @@ function answered(state: FormState, check: ConnectionCheck): FormState {
 
     const saving = state.stage === 'saving';
 
-    if (!check.ok) return { ...state, stage: saving && !reopens.has(check.problem.code) ? 'checked' : 'edit', problem: check.problem };
+    if (!check.ok) {
+
+        const { problem } = check;
+
+        // The other providers always have a list.
+        if (!saving) return { ...state, stage: 'edit', problem, unlisted: state.unlisted || (state.provider === 'custom' && problem.code === 'unreachable') };
+
+        return reopens.has(problem.code) ? changed({ ...state, problem }) : { ...state, stage: 'checked', problem };
+    }
 
     // From here on only the server has the key.
     if (saving) return { ...state, stage: 'done', apiKey: '' };
 
-    return { ...state, stage: 'checked', models: check.models, model: pickModel(check.models, check.model, state.model) };
+    return { ...state, stage: 'checked', models: check.models, unlisted: false, model: pickModel(check.models, check.model, state.model) };
 }
 
 export function formReducer(state: FormState, event: FormEvent): FormState {
@@ -103,17 +129,16 @@ export function formReducer(state: FormState, event: FormEvent): FormState {
 
     switch (event.type) {
         case 'edit':
-            return {
+            return changed({
                 ...clean,
                 [event.field]: event.value,
-                stage: 'edit',
                 models: [],
                 // Another server has other models, and one that lists none would keep the old name.
-                model: event.field === 'baseUrl' ? '' : state.model,
+                ...(event.field === 'baseUrl' ? { model: '', unlisted: false } : {}),
                 turn: state.turn + 1,
-            };
+            });
         case 'model':
-            return { ...clean, model: event.value };
+            return state.unlisted ? changed({ ...clean, model: event.value }) : { ...clean, model: event.value };
         case 'invalid':
             return { ...clean, invalid: { field: event.field, message: event.message } };
         case 'check':
@@ -142,7 +167,7 @@ export function readForm(state: FormState, { option, stored }: { option: Provide
     };
 
     if (state.stage === 'checked' && !ModelIdZod.safeParse(state.model.trim()).success)
-        return { field: 'model', message: state.model.trim() ? 'This is not a model name.' : 'Choose a model first.' };
+        return { field: 'model', message: state.model.trim() ? 'This is not a model name.' : typesModel(state) ? 'Enter the name of a model first.' : 'Choose a model first.' };
 
     const parsed = ConnectionInputZod.safeParse(input);
 

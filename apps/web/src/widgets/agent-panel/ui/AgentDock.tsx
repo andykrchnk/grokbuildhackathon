@@ -86,6 +86,10 @@ import type { Activity } from './ActivityLog';
 const modelIcons: [prefix: string, icon: LucideIcon][] = [
     ['claude-fable-', Brain],
     ['claude-sonnet-', Zap],
+    // Claude Code knows them by their short names.
+    ['fable', Brain],
+    ['sonnet', Zap],
+    ['haiku', Zap],
 ];
 
 const modelIcon = (id: string) => modelIcons.find(([prefix]) => id.startsWith(prefix))?.[1] ?? Sparkles;
@@ -224,9 +228,15 @@ function stepWord(step: ToolStep | undefined) {
         Write: 'Writing',
         search_replace: 'Editing',
         Edit: 'Editing',
+        edit_file: 'Editing',
+        write_file: 'Writing',
+        apply_patch: 'Writing',
+        Glob: 'Searching',
         Grep: 'Searching',
         Search: 'Searching',
         Bash: 'Running',
+        shell: 'Running',
+        view_image: 'Looking',
         check_design: 'Checking',
         run_simulation: 'Simulating',
         set_environment: 'Building',

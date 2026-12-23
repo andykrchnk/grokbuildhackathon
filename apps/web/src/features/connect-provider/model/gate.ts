@@ -28,6 +28,9 @@ export function pollEvery({ status, failed }: { status?: ConnectionStatus; faile
 
     if (failed) return 5000;
 
+    // A tool that takes its time answers within seconds, and until then nobody can use it.
+    if (status?.options.some((option) => option.pending)) return 3000;
+
     // The cause may go away outside of this page, such as a finished install or a limit that is over.
     if (status && !status.ready) return 10_000;
 

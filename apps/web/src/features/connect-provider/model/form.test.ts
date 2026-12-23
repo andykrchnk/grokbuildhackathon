@@ -3,7 +3,7 @@ import { test } from 'node:test';
 
 import type { AgentModel, ConnectionStatus, ProviderOption } from '@repo/types';
 
-import { doubtKey, formReducer, hasStoredKey, pickModel, readForm, startForm, type FormEvent, type FormState } from './form.ts';
+import { doubtKey, formReducer, hasStoredKey, pickModel, readForm, startForm, typesModel, type FormEvent, type FormState } from './form.ts';
 
 const key = 'sk-secret-1234567890';
 
@@ -133,6 +133,74 @@ test('another server starts without the model of the one before, another key kee
 
     // It lists no models, so the user enters one.
     assert.equal(formReducer(moved, { type: 'answer', turn: moved.turn, check: { ok: true, models: [] } }).model, '');
+});
+
+const unreachable = { code: 'unreachable' as const, title: 'The provider cannot be reached', detail: '', steps: [] };
+
+/** An own server that is not there, or that says something else when it is asked for its models. */
+const unlisted = (id: 'custom' | 'openai' = 'custom') => {
+
+    const asked = run(startForm(id, status), { type: 'edit', field: 'apiKey', value: key }, { type: 'check' });
+
+    return formReducer(asked, { type: 'answer', turn: asked.turn, check: { ok: false, problem: unreachable } });
+};
+
+test('a server that gives no list can be tried with a model the user names', () => {
+
+    const asked = unlisted();
+
+    assert.deepEqual([asked.stage, typesModel(asked), asked.problem?.code], ['edit', true, 'unreachable']);
+
+    const named = run(asked, { type: 'model', value: 'qwen3:8b' });
+
+    assert.equal(named.stage, 'checked');
+    assert.deepEqual(readForm(named, { option: custom, stored: false }), {
+        input: { provider: 'custom', apiKey: key, baseUrl: 'http://localhost:11434/v1', model: 'qwen3:8b' },
+    });
+
+    // Without a name only a new check can help, for a server that was started in the meantime.
+    assert.equal(run(named, { type: 'model', value: ' ' }).stage, 'edit');
+
+    const listed = run(asked, { type: 'check' });
+
+    const answered = formReducer(listed, { type: 'answer', turn: listed.turn, check: { ok: true, models } });
+
+    assert.deepEqual([answered.stage, typesModel(answered), answered.model], ['checked', false, 'gpt-6.2-sol']);
+});
+
+test('a named model stays while the key changes or the try fails, but not for another address', () => {
+
+    const named = run(unlisted(), { type: 'model', value: 'qwen3:8b' });
+
+    const saving = run(named, { type: 'save' });
+
+    const refused = formReducer(saving, { type: 'answer', turn: saving.turn, check: { ok: false, problem: unreachable } });
+
+    assert.deepEqual([refused.stage, refused.model, refused.problem?.code], ['checked', 'qwen3:8b', 'unreachable']);
+
+    const other = run(refused, { type: 'edit', field: 'apiKey', value: key + '2' });
+
+    assert.deepEqual([other.stage, other.model], ['checked', 'qwen3:8b']);
+
+    const moved = run(other, { type: 'edit', field: 'baseUrl', value: 'http://localhost:1234/v1' });
+
+    assert.deepEqual([moved.stage, moved.model, typesModel(moved)], ['edit', '', false]);
+});
+
+test('a provider with a known address always has a list', () => {
+
+    assert.equal(typesModel(unlisted('openai')), false);
+});
+
+test('a missing model is asked for in the way it is entered', () => {
+
+    const asked = run(startForm('custom', status), { type: 'check' });
+
+    const empty = formReducer(asked, { type: 'answer', turn: asked.turn, check: { ok: true, models: [] } });
+
+    assert.equal(typesModel(empty), true);
+    assert.deepEqual(readForm(empty, { option: custom, stored: false }), { field: 'model', message: 'Enter the name of a model first.' });
+    assert.deepEqual(readForm({ ...checked(), model: '' }, { option: openai, stored: false }), { field: 'model', message: 'Choose a model first.' });
 });
 
 test('a key of another company is noticed before it is sent there', () => {

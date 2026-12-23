@@ -25,6 +25,29 @@ export function beforeConnecting({ needs, name }: ProviderOption) {
     };
 }
 
+/** What using a command line tool means, where its name and what it is stand above already. */
+export function beforeUsing({ name }: Pick<ProviderOption, 'name'>) {
+
+    return 'Installed and signed in. Once you use it, your prompts and designs go to ' + name + ', and each run counts toward the limits of your account.';
+}
+
+/** Where the commands that fix a tool have to run. */
+export function terminalTitle(place: ConnectionStatus['place']) {
+
+    return place === 'computer' ? 'Run in a terminal' : 'Run in a terminal on the server';
+}
+
+/** Stands for no choice of a model: the tool then takes its own. */
+const OWN_MODEL = 'default';
+
+/** The model in use, and the address of an own server. */
+export function modelInUse({ model, baseUrl, provider, options }: Pick<ConnectionStatus, 'model' | 'baseUrl' | 'provider' | 'options'>) {
+
+    const name = model === OWN_MODEL ? 'Default model of ' + (currentName({ provider, options }) ?? 'the provider') : model;
+
+    return [name, baseUrl].filter(Boolean).join(' at ');
+}
+
 export function currentName({ provider, options }: Pick<ConnectionStatus, 'provider' | 'options'>) {
 
     return optionOf(options, provider)?.name;
