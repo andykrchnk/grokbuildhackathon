@@ -391,6 +391,11 @@ const answers = [
     ['rest', { word: '', rest: ' and check that nothing collides while it drives' }],
 ] as const;
 
+// For a design of another provider: the one thing the script does to all of them.
+const anyDesign = {
+    suggestions: [{ kind: 'material', title: 'Change a color', prompt: 'Give one part another color and run the simulation again.' }],
+};
+
 // The spokesperson: enough of a conversation to try listening, speaking, passing a request on and stopping.
 function talkAnswer(message: string) {
 
@@ -612,7 +617,10 @@ export function createDemoProvider({ pace = 1 }: { pace?: number } = {}): AgentP
 
             if (fields.includes('say')) return JSON.stringify(talkAnswer(message));
 
-            const answer = answers.find(([field]) => fields.includes(field))?.[1];
+            const planned = answers.find(([field]) => fields.includes(field))?.[1];
+
+            // The others speak of the wheels, the mast and the chassis of the demo rover.
+            const answer = planned && 'suggestions' in planned && !/\bchassis\b/i.test(message) ? anyDesign : planned;
 
             // Enhance has no schema and wants the better prompt itself.
             return answer

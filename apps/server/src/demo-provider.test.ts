@@ -177,3 +177,25 @@ test('the review of a demo change looks at it and leaves it alone', async () => 
         await rm(workspace, { recursive: true, force: true });
     }
 });
+
+test('the demo suggests work on its rover only when the design is that rover', async () => {
+
+    const { ask } = createDemoProvider({ pace: 0 });
+
+    const titles = async (message: string) => {
+
+        const answer = await ask!({
+            system: '',
+            message,
+            schema: { type: 'object', properties: { suggestions: {} } },
+            effort: 'low',
+            maxTokens: 4000,
+            signal: AbortSignal.timeout(5000),
+        });
+
+        return (JSON.parse(answer) as { suggestions: { title: string }[] }).suggestions.map(({ title }) => title);
+    };
+
+    expect(await titles('- Chassis: 200 x 40 x 120 mm\n- Mast: 10 x 90 x 10 mm')).toContain('Add wheel suspension');
+    expect(await titles('- Base: 90 x 10 x 80 mm\n- Back rest [back_rest]: 90 x 110 x 6 mm')).toEqual(['Change a color']);
+});
