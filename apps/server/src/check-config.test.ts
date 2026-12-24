@@ -1,11 +1,15 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 import { describe, expect, test } from 'bun:test';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 
-const railway = JSON.parse(readFileSync(root + 'railway.json', 'utf8')) as { deploy: { preDeployCommand: [string] } };
+type RailwayProject = { resources: { address: string; deploy?: { preDeployCommand?: string[] } }[] };
+
+const railway = (await import(root + '.railway/railway.ts')) as { default: (context: object) => RailwayProject | Promise<RailwayProject> };
+
+const web = (await railway.default({})).resources.find((resource) => resource.address === 'service.web');
 
 const hash = Bun.password.hashSync('correct horse battery');
 
@@ -25,7 +29,7 @@ const PASSWORDS = 'Sign-in with a username and password is on.\n';
 // Runs the command Railway runs, with these variables only.
 function check(env: Record<string, string>) {
 
-    const [command] = railway.deploy.preDeployCommand;
+    const [command = ''] = web?.deploy?.preDeployCommand ?? [];
 
     const [bun, script] = command.split(' ');
 
