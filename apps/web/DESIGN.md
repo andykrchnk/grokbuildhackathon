@@ -171,7 +171,7 @@ Neutral graphite or cool paper, one blue, and a strict status vocabulary.
 
 Fluid's ladder (`src/shared/lib/type-scale.ts`), each role with a compact step one notch down:
 
-- **Display** (600, 28px/34px): page titles. In the workspace chrome only the safety factor of a stress test has this size, in the mono font.
+- **Display** (600, 28px/34px): page titles. Only the title of the sign-in screen is larger. In the workspace chrome only the safety factor of a stress test has this size, in the mono font.
 - **Title** (600, 16px/22px): dialog and section headings. `h1-h3` are forced to 600 with -0.005em tracking (`theme.css:99-107`).
 - **Subtitle** (550 variation, 14px/20px): empty-state heading, card titles.
 - **Body** (400, 13px/20px): control labels and running text. The conversation loosens leading to 22px (`AgentDock.tsx:351`).
@@ -325,6 +325,18 @@ Three tiers only: **fast** 80ms (icon swaps, hovers), **moderate** 160ms critica
 ### Home screen
 
 `src/pages/home/**` shares these tokens, the glass material and Fluid components. Its layout is owned elsewhere and is not specified here.
+
+### Sign-in screen (`src/features/sign-in/ui/SignInScreen.tsx`, `Showcase.tsx`)
+
+The machine owns this screen too. It stands on `--stage` across the whole window, and signing in lies on top of it without a panel.
+
+- **Layout:** the `beside:` variant in `global.css` (≥960px wide, or a phone on its side) puts the words and the form at the left and the machine at the right. Otherwise the machine takes the upper 46% of the screen and the form follows below. The brand mark is at the top left, the award at the top right.
+- **Form:** as wide as the paragraph above it, 28rem at most. Google and GitHub are filled buttons without a border, the passkey is an outline.
+- **Title:** the promise of the product at `clamp(1.75rem, min(3.7vw, 6.6dvh), 4rem)`, the one text above the Display size. "Sign in to TendonAI" is a Title right above the buttons.
+- **Machines:** only designs that people made in the app, with their real request in a glass caption. The crane is built from its ten parts and lifts its hook. The rover repeats its recorded physics run, and the caption counts the meters it really drove.
+- **Order:** the form first, then a still picture of the first moment, then the scene, which fades in over the same picture. Without WebGL, on a computer that is too slow for it, or after a lost context the still picture stays.
+- **Calm:** with reduced motion or Save-Data the scene is not even downloaded until somebody presses play. The button that pauses it is always there. It stops in a hidden tab, and by itself after three minutes.
+- **New pictures:** `scripts/pack-machine.mjs` packs a design. The still pictures come from the scene itself, so a change of the crane, the lamps or the floor needs new ones.
 
 ## Do's and Don'ts
 

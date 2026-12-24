@@ -1,6 +1,13 @@
 @import '../../shared/fluid.css';
 @import '../../shared/theme.css';
 
+/* Room for two things side by side: a wide window, or a phone on its side. */
+@custom-variant beside {
+    @media (min-width: 960px), (min-width: 640px) and (max-height: 500px) {
+        @slot;
+    }
+}
+
 /* Phones and low windows, where the floating panels must leave room for the model. */
 @custom-variant cramped {
     @media (max-height: 719px), (max-width: 639px) {
