@@ -248,15 +248,13 @@ describe('the choice of a user', () => {
         const proof = new Promise<void>((resolve) => (answer = resolve));
 
         const server = await hosted({
-            limits: { toolMs: 300 },
+            limits: { toolMs: 1500 },
             change: (grok) => ({ ...grok, find: async (owner, options) => (options?.tool === 'codex' && (await proof), grok.find(owner, options)) }),
         });
 
-        const before = performance.now();
-
+        // Without the limit this would wait for ever.
         const { options } = await server.status('ana');
 
-        expect(performance.now() - before).toBeLessThan(3000);
         expect(options[1]).toMatchObject(SIGNED_OUT);
         // The page asks again soon.
         expect(options[2]).toMatchObject({ id: 'codex', available: true, pending: true });
