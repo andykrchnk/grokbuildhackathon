@@ -13,6 +13,7 @@ export {
     designInstructions,
     specialistRoles,
     teamInstructions,
+    ownTeamInstructions,
     noToolInstructions,
     toolInstructions,
     specialistInstructions,

@@ -5,6 +5,7 @@ import {
     conversationInstructions,
     designInstructions,
     noToolInstructions,
+    ownTeamInstructions,
     planningInstructions,
     sketchInstructions,
     specialistInstructions,
@@ -50,6 +51,20 @@ test('a team the user asked for overrides the rule to build small changes alone'
     assert.match(toolInstructions, /build small designs and changes yourself/);
     assert.match(teamInstructions, /This replaces every rule about building small designs and changes yourself/);
     assert.match(teamInstructions, /questions .*still need no team/);
+});
+
+test('the lead hears whom the user put in the team, what the user told them, and that nobody else joins', () => {
+
+    const rules = ownTeamInstructions([
+        { name: 'Frame', role: 'modeler', note: 'Use aluminum profiles,\nno welding' },
+        { name: 'Critic', role: 'reviewer' },
+    ]);
+
+    assert.match(rules, /^- "Frame" \(modeler\)\. The user told it: Use aluminum profiles, no welding$/m);
+    assert.match(rules, /^- "Critic" \(reviewer\)$/m);
+    assert.match(rules, /Start nobody else/);
+    assert.match(rules, /This replaces every rule about building small designs and changes yourself/);
+    assert.match(rules, /questions .*still need no team/);
 });
 
 test('the lead and its specialists know when to stress test and that it is only an estimate', () => {

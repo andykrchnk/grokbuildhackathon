@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 
 import { $$agent, type AgentProvider, type HostTool, type RunOptions } from '@repo/agent';
-import { recordActivity, type ActivityEntry, type AgentEvent, type AgentRequest, type TeamMember } from '@repo/types';
+import { recordActivity, type ActivityEntry, type AgentEvent, type AgentRequest, type TeamAgent, type TeamMember } from '@repo/types';
 
 import { createSeats, createTeam, MAX_RETURNS, type TeamHost } from './team.ts';
 
@@ -13,6 +13,7 @@ type Script = (step: {
     rest: (report: string) => Promise<string | undefined>;
     tools: string[];
     instructions: string;
+    model?: string;
     stopped: Promise<void>;
 }) => Promise<void>;
 
@@ -63,6 +64,7 @@ function setup(scripts: Record<string, Script>, options: Partial<TeamHost> = {})
             const script = scripts[name]({
                 tools: tools.map((tool) => tool.name),
                 instructions: input.instructions,
+                model: input.model,
                 stopped: stopped.promise,
                 news: () => inbox?.() ?? '',
                 async use(tool, value = {}) {
@@ -455,6 +457,103 @@ describe('team', () => {
         await Bun.sleep(30);
         expect((await lead('delegate', { tasks: [task('F'), task('G')] })).text).toContain('6 specialists');
         expect((await team.close()).find((item) => item.name === 'A')?.status).toBe('stopped');
+    });
+
+    test('the lead can only bring in the agents of the user, who keep the role, the note and the model the user gave them', async () => {
+
+        const seen: Record<string, { tools: string[]; instructions: string; model?: string }> = {};
+
+        const script =
+            (name: string): Script =>
+            async ({ tools, instructions, model, rest }) => {
+
+                seen[name] = { tools, instructions, model };
+                await rest(name + ' is done');
+            };
+
+        const { team, lead, member } = setup(
+            { Frame: script('Frame'), Critic: script('Critic') },
+            {
+                request: { experimentId: 'design', sessionId: 'run', workspace: '/tmp', task: { requirements: 'Build a cart' }, model: 'of-the-lead' },
+                chosen: [
+                    { name: 'Frame', role: 'modeler', note: 'Use aluminum profiles', model: 'of-the-frame' },
+                    { name: 'Critic', role: 'reviewer' },
+                ],
+            },
+        );
+
+        const { inputSchema } = team.tools.find((tool) => tool.name === 'delegate')!;
+
+        const { items } = (inputSchema.properties as { tasks: { items: { properties: Record<string, unknown>; required: string[] } } }).tasks;
+
+        expect(items.properties).toMatchObject({ name: { enum: ['Frame', 'Critic'] } });
+        expect(Object.keys(items.properties)).not.toContain('role');
+        expect(items.required).not.toContain('role');
+
+        const refused = await lead('delegate', { tasks: [task('Frame'), task('Wheel')] });
+
+        expect(refused.isError).toBe(true);
+        expect(refused.text).toContain('Frame, Critic');
+        expect(member('Frame')).toBeUndefined();
+
+        // A model that writes the name in its own way or adds a role still gets the agent of the user.
+        const { role: _role, ...frame } = task('frame');
+
+        expect((await lead('delegate', { tasks: [frame, task('Critic', 'modeler')] })).text).toContain('Frame, Critic started');
+        await lead('wait_for_team');
+        await team.close();
+
+        expect([member('Frame')?.role, member('Critic')?.role]).toEqual(['modeler', 'reviewer']);
+        expect(seen.Frame.model).toBe('of-the-frame');
+        expect(seen.Critic.model).toBe('of-the-lead');
+        expect(seen.Frame.tools).toContain('apply_edits');
+        expect(seen.Critic.tools).not.toContain('apply_edits');
+        expect(seen.Frame.instructions).toContain('Use aluminum profiles');
+        expect(seen.Critic.instructions).not.toContain('Use aluminum profiles');
+    });
+
+    test('the lead hears which agents of the user have not started', async () => {
+
+        const done: Script = async ({ rest }) => void (await rest('Done'));
+
+        const { team, lead } = setup(
+            { Frame: done, Critic: done },
+            {
+                chosen: [
+                    { name: 'Frame', role: 'modeler' },
+                    { name: 'Critic', role: 'reviewer' },
+                ],
+            },
+        );
+
+        expect((await lead('wait_for_team')).isError).toBe(true);
+        await lead('delegate', { tasks: [task('Frame')] });
+        expect((await lead('wait_for_team')).text).toContain('Not started yet: Critic');
+        await lead('delegate', { tasks: [task('Critic')] });
+        expect((await lead('wait_for_team')).text).not.toContain('Not started yet');
+        await team.close();
+    });
+
+    test('the lead is not told to start agents that cannot join or have done their work in an earlier attempt', async () => {
+
+        const chosen: TeamAgent[] = [
+            { name: 'Frame', role: 'modeler' },
+            { name: 'Critic', role: 'reviewer' },
+        ];
+
+        const earlier: TeamMember[] = [
+            { name: 'Lead', role: 'lead', task: 'Leads', status: 'done', parts: [], focus: [] },
+            { name: 'Critic', role: 'reviewer', task: 'Review it', status: 'done', parts: [], focus: [] },
+        ];
+
+        for (const extra of [{ seats: createSeats(1) }, { earlier }]) {
+
+            const { team, lead } = setup({ Frame: async ({ rest }) => void (await rest('Done')) }, { chosen, ...extra });
+
+            expect((await lead('delegate', { tasks: [task('Frame')] })).isError).toBeUndefined();
+            expect((await lead('wait_for_team')).text).not.toContain('Not started yet');
+            await team.close();
+        }
     });
 
     test('teams share the places for specialists, and a specialist holds its place until it has left', async () => {

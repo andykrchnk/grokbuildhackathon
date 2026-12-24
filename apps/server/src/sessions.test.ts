@@ -966,6 +966,96 @@ test('the lead is told to bring in a team only when the user asked for one', asy
     });
 });
 
+test('a team that the user set up replaces the free choice of the lead, and nobody else gets in', async () => {
+
+    const answers: string[] = [];
+
+    let rules = '';
+
+    const { last, cleanup } = await toolRun(
+        async function* (input, tools, { standby }) {
+
+            const { signal } = new AbortController();
+
+            if (input.role === 'specialist') {
+
+                answers.push(input.model + ': ' + input.instructions.includes('Use aluminum'));
+                yield { type: 'agent.message', message: 'Built it.' };
+                await standby!(signal);
+
+                return;
+            }
+
+            rules = input.instructions;
+
+            const delegate = tools.find((tool) => tool.name === 'delegate')!;
+
+            for (const name of ['Wheels', 'Frame']) answers.push((await delegate.run({ tasks: [{ name, title: 'Build', goal: 'Build it' }] }, signal)).text);
+            await standby!(signal);
+            yield { type: 'agent.message', message: 'Done.' };
+        },
+        undefined,
+        undefined,
+        { withTeam: true, model: 'of-the-lead', agents: [{ name: 'Frame', role: 'modeler', note: 'Use aluminum', model: 'of-the-frame' }] },
+    );
+
+    try {
+
+        await last;
+        expect(rules).toContain('- "Frame" (modeler). The user told it: Use aluminum');
+        expect(rules).not.toContain(teamInstructions);
+        expect(answers).toHaveLength(3);
+        expect(answers[0]).toContain('Wheels is not in it');
+        expect(answers.slice(1).sort()).toEqual([expect.stringContaining('Frame started'), 'of-the-frame: true']);
+    } finally {
+
+        await cleanup();
+    }
+});
+
+test('the team is asked for once in a run, also when the lead corrects alone in between', async () => {
+
+    const asked: boolean[] = [];
+
+    const plan = { seconds: 1, part: 'axle', axis: 'x', driver: null, checks: [{ metric: 'width', operator: 'atLeast', target: 5000 }], unsupported: [] };
+
+    const { last, cleanup } = await toolRun(
+        async function* (input, tools, { standby }) {
+
+            const { signal } = new AbortController();
+
+            if (input.role === 'planner') yield { type: 'agent.message', message: JSON.stringify(plan) };
+            else if (input.role === 'reviewer') yield { type: 'agent.message', message: JSON.stringify({ part: 'axle', driver: null, covered: ['test-0'] }) };
+            else if (input.role === 'specialist') await standby!(signal);
+            else if (input.role !== 'observer') {
+
+                asked.push(input.instructions.includes('The user put together the team'));
+
+                if (asked.length === 1) {
+
+                    await call(tools, 'apply_edits', firstVersion);
+                    await call(tools, 'delegate', { tasks: [{ name: 'Frame', title: 'Build', goal: 'Build it' }] });
+                    await standby!(signal);
+                }
+
+                yield { type: 'agent.message', message: 'Done.' };
+            }
+        },
+        undefined,
+        undefined,
+        { withTeam: true, autoEvaluate: true, agents: [{ name: 'Frame', role: 'modeler' }] },
+    );
+
+    try {
+
+        await last;
+        expect(asked).toEqual([true, false, false]);
+    } finally {
+
+        await cleanup();
+    }
+});
+
 test('specialists that are programs of their own only start while the server has room for them, and another run waits for its place', async () => {
 
     const isFull = (ownProcess: boolean) => run.sessions.isFull({ ownProcess });

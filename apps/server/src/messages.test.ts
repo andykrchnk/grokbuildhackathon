@@ -14,6 +14,7 @@ import { $$messages } from './messages.ts';
 import { testBackends, type TestDatabase } from './test-db.ts';
 
 import type { ServerContext } from './router.ts';
+import type { GenerationOptions } from './sessions.ts';
 
 type Mode = 'complete' | 'fail' | 'hang';
 
@@ -151,6 +152,57 @@ for (const backend of testBackends()) {
             expect(messages).toHaveLength(2);
             expect(messages[1]).toMatchObject({ content: 'Hello\n\nDone', status: 'complete', tools: [{ callId: 'call-1', tool: 'Write', status: 'complete' }] });
             expect(JSON.stringify(messages)).not.toContain('rawInput');
+        });
+
+        test('the agents that the user set up reach the lead while the team is on, and only with models the provider has', async () => {
+
+            const models = [{ id: 'small', label: 'Small', detail: 'Quick' }];
+
+            const ctx = createContext(root, { ...createProvider().provider, models });
+
+            const sessions = ctx.sessions!;
+
+            const started: GenerationOptions[] = [];
+
+            const caller = appRouter.createCaller({
+                ...ctx,
+                db: database.db,
+                sessions: {
+                    ...sessions,
+                    sendMessage(id, message, options = {}) {
+
+                        started.push(options);
+
+                        return sessions.sendMessage(id, message, options);
+                    },
+                },
+            });
+
+            const { id: designId } = await caller.design.create({ name: 'Lever' });
+
+            const agents = [{ name: 'Frame', role: 'modeler' as const, model: 'small' }];
+
+            const send = (id: string, more: object) => caller.agent.sendMessage({ designId, clientMessageId: id, message: 'Design a lever', ...more });
+
+            await expect(send('client-1', { team: true, agents: [{ ...agents[0], model: 'gone' }] })).rejects.toMatchObject({
+                code: 'BAD_REQUEST',
+                message: expect.stringContaining('Frame'),
+            });
+            await expect(send('client-1', { team: true, agents: [...agents, { name: 'frame', role: 'reviewer' }] })).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+            await expect(send('client-1', { team: true, agents: [{ name: 'Lead', role: 'reviewer' }] })).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+            await expect(send('client-1', { team: true, agents: [{ name: 'Boss', role: 'lead' }] })).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+            expect(await caller.chat.history({ designId })).toHaveLength(0);
+
+            await send('client-1', { team: true, agents });
+            await settled(caller, designId);
+            expect(started.at(-1)).toMatchObject({ withTeam: true, agents });
+            await idle(caller, designId);
+
+            // With the switch off nobody asks for them, so a model that went away does no harm either.
+            await send('client-2', { agents: [{ ...agents[0], model: 'gone' }] });
+            await settled(caller, designId);
+            expect(started).toHaveLength(2);
+            expect(started.at(-1)?.agents).toBeUndefined();
         });
 
         test('a second message reuses the experiment and sends recent history', async () => {

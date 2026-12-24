@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { ActivityEntryZod } from './activity.ts';
 import { AdditionZod, CHAT_MESSAGE_MAX } from './addition.ts';
 import { IdentifierZod, ModelIdZod } from './common.ts';
-import { TeamMemberZod } from './team.ts';
+import { TeamMemberZod, TeamSetupZod } from './team.ts';
 
 // A named design: the project shown on the home screen and in the switcher. It links to
 // a harness experiment once engineering inputs exist; a name alone is valid.
@@ -101,6 +101,8 @@ export const SendMessageInputZod = z.object({
     model: ModelIdZod.optional(),
     /** The lead brings in specialists for this run even when it would build alone. */
     team: z.boolean().optional(),
+    /** Who is in that team. Without them the lead chooses. */
+    agents: TeamSetupZod.optional(),
 });
 export type SendMessageInput = z.infer<typeof SendMessageInputZod>;
 
