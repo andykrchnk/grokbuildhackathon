@@ -241,6 +241,35 @@ describe('the choice of a user', () => {
         expect(Bun.inspect(log)).toContain('Users cannot sign in with their own Codex: there is no program at CODEX_BIN.');
     });
 
+    test('does not wait for a tool that hangs while the server starts', async () => {
+
+        let answer = () => {};
+
+        const proof = new Promise<void>((resolve) => (answer = resolve));
+
+        const server = await hosted({
+            limits: { toolMs: 300 },
+            change: (grok) => ({ ...grok, find: async (owner, options) => (options?.tool === 'codex' && (await proof), grok.find(owner, options)) }),
+        });
+
+        const before = performance.now();
+
+        const { options } = await server.status('ana');
+
+        expect(performance.now() - before).toBeLessThan(3000);
+        expect(options[1]).toMatchObject(SIGNED_OUT);
+        // The page asks again soon.
+        expect(options[2]).toMatchObject({ id: 'codex', available: true, pending: true });
+        expect(options[2]?.problem).toBeUndefined();
+
+        answer();
+
+        const codex = await optionOf(server, 'ana', 'codex');
+
+        expect(codex).toMatchObject(SIGNED_OUT);
+        expect(codex?.pending).toBeUndefined();
+    });
+
     test('keeps the other tools of the operator, whose own Claude Code counts no more', async () => {
 
         const home = await mkdtemp(join(folder, 'operator-'));

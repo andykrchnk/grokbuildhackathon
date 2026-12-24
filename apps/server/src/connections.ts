@@ -881,8 +881,10 @@ export function createConnections({ store, server: shared, mayUseServer = (owner
         return status(user);
     }
 
+    type HomeState = { option: Pick<ProviderOption, 'available' | 'problem' | 'pending'>; setup?: CliSetup };
+
     /** How a tool stands that this user signs in to in the app. Looks at files only. */
-    async function lookAtHome(owner: string, tool: HomeToolId): Promise<{ option: Pick<ProviderOption, 'available' | 'problem'>; setup?: CliSetup }> {
+    async function lookAtHome(owner: string, tool: HomeToolId): Promise<HomeState> {
 
         const found = await grok.find(owner, { tool });
 
@@ -892,6 +894,10 @@ export function createConnections({ store, server: shared, mayUseServer = (owner
 
         return { option: { available: true, problem: signedIn ? undefined : checker.notSignedIn(tool, found) }, setup: found };
     }
+
+    /** The same for the page. While the server starts, a tool that hangs must not keep it from everybody. */
+    const waitForHome = (owner: string, tool: HomeToolId): Promise<HomeState> =>
+        Promise.race([lookAtHome(owner, tool), Bun.sleep(toolMs).then(() => ({ option: { available: true, pending: true } }))]);
 
     /** The person's own tools that this user may use, as they stand. */
     async function lookAtTools(owner: string, state: UserState) {
@@ -963,7 +969,7 @@ export function createConnections({ store, server: shared, mayUseServer = (owner
         const inHomes = closed ? [] : HOME_TOOLS.filter((tool) => offered.some((option) => option.id === tool && homeTool(tool)));
 
         const [homes, own] = await Promise.all([
-            Promise.all(inHomes.map(async (tool) => [tool, await lookAtHome(owner, tool)] as const)).then((entries) => new Map<ProviderId, (typeof entries)[number][1]>(entries)),
+            Promise.all(inHomes.map(async (tool) => [tool, await waitForHome(owner, tool)] as const)).then((entries) => new Map<ProviderId, (typeof entries)[number][1]>(entries)),
             closed ? new Map<ProviderId, ToolState>() : lookAtTools(owner, state),
         ]);
 
