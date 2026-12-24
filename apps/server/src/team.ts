@@ -27,7 +27,7 @@ export interface TeamLimits {
     waitMs: number;
 }
 
-/** Places for specialists that all teams share. Each one is held until the specialist has left. */
+/** Places for command line tools that all runs and their teams share. Each one is held until the tool has left. */
 export interface Seats {
     free(): number;
     take(count: number): void;
@@ -103,7 +103,7 @@ export interface TeamHost {
     called?: () => boolean;
     /** Specialists of earlier attempts in the same run, kept on show. */
     earlier?: readonly TeamMember[];
-    /** Absent when a specialist takes nothing of this computer. */
+    /** Absent when a specialist takes nothing of this computer. The run itself has taken its place. */
     seats?: Seats;
     limits?: Partial<TeamLimits>;
 }
@@ -696,16 +696,19 @@ export function createTeam({ agent, request, tools, emit, show, review, signal, 
 
             const free = seats?.free() ?? tasks.length;
 
-            if (tasks.length > free)
+            if (tasks.length > free) {
+
+                const room = (free || 'no') + ' more specialist' + (free === 1 ? '' : 's');
+
                 return {
                     text:
                         'This server has room for ' +
-                        (free || 'no') +
-                        ' more specialist' +
-                        (free === 1 ? '' : 's') +
+                        room +
                         ' right now, and one that is done keeps its place. Start fewer, give more work to one that is done with send_message, or do the rest yourself.',
                     isError: true,
+                    detail: 'The server has room for ' + room,
                 };
+            }
 
             seats?.take(tasks.length);
 

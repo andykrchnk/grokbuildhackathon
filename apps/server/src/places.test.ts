@@ -11,7 +11,7 @@ import { $$experiment, $$harness, $$stressTest } from '@repo/harness';
 import { $$designs } from './designs.ts';
 import { exportResponse } from './export.ts';
 import { appRouter, createApp, createContext, type ServerContext } from './index.ts';
-import { MAX_DESIGNS, MAX_SIGN_INS, MAX_STORED_BYTES, MAX_WAITING, maxClaudeSignIns, maxRuns, maxSpecialistTools, minFreeBytes, PLACES, placesWith } from './limits.ts';
+import { MAX_DESIGNS, MAX_SIGN_INS, MAX_STORED_BYTES, MAX_WAITING, maxClaudeSignIns, maxRuns, maxTools, minFreeBytes, PLACES, placesWith } from './limits.ts';
 import { sizeOfExperiment } from './locate.ts';
 import { MESSAGES_COLLECTION } from './messages.ts';
 import { createPlaces, type Places, type Work } from './places.ts';
@@ -89,7 +89,8 @@ describe('places', () => {
 
         expect([maxRuns(1e9), small.run.accounts]).toEqual([2, 1]);
         expect([maxRuns(8e9), large.run.accounts]).toEqual([3, 2]);
-        expect([1e9, 2e9, 4e9, 8e9].map(maxSpecialistTools)).toEqual([1, 1, 3, 12]);
+        // With 1 GB a specialist only works while no other run needs its place.
+        expect([1e9, 2e9, 4e9, 8e9].map(maxTools)).toEqual([2, 2, 5, 14]);
         expect([maxClaudeSignIns(1e9), maxClaudeSignIns(8e9)]).toEqual([2, MAX_SIGN_INS]);
 
         for (const work of Object.keys(large) as Work[])
@@ -338,9 +339,9 @@ describe('the work of accounts', () => {
         expect(await third.caller.chat.history({ designId: third.designId })).toEqual([]);
 
         expect((await (await start('team')).send()).sessionId).toBeString();
-        expect(context.sessions!.isFull()).toBe(true);
+        expect(context.sessions!.isFull({})).toBe(true);
         await Promise.all([...accounts, 'admin'].map((user) => context.sessions!.stopOf(user)));
-        expect(context.sessions!.isFull()).toBe(false);
+        expect(context.sessions!.isFull({})).toBe(false);
     });
 
     test('a run gives its place back when it fails, is stopped or could not start', async () => {

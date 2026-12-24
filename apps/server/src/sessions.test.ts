@@ -162,7 +162,7 @@ test('enhance rewrites a draft without touching any experiment', async () => {
     try {
 
         expect(await sessions.enhance('make a wheel')).toBe('Design a 300 mm aluminium wheel.');
-        expect(sessions.isFull()).toBe(false);
+        expect(sessions.isFull(provider)).toBe(false);
     } finally {
 
         await rm(root, { force: true, recursive: true });
@@ -223,11 +223,11 @@ test('a full assistant refuses new sessions until one ends', async () => {
 
         const { sessionId } = await sessions.sendMessage('first', 'Design a lever');
 
-        expect(sessions.isFull()).toBe(true);
+        expect(sessions.isFull(provider)).toBe(true);
         await expect(sessions.sendMessage('second', 'Design a lever')).rejects.toMatchObject({ code: 'TOO_MANY_REQUESTS' });
         await sessions.cancel('first', sessionId);
         await Bun.sleep(50);
-        expect(sessions.isFull()).toBe(false);
+        expect(sessions.isFull(provider)).toBe(false);
     } finally {
 
         await rm(root, { force: true, recursive: true });
@@ -513,7 +513,7 @@ async function toolRun(
     await $$experiment.create(target, { task: { requirements: 'Build an axle' }, environment: { gravity: { x: 0, y: -9.81, z: 0 }, objects: [] }, objectives: [] });
     await before?.(target);
 
-    const sessions = createSessions(store, provider, { compile: fakeCompile }, { limits, maxSpecialistTools: 1 });
+    const sessions = createSessions(store, provider, { compile: fakeCompile }, { limits, maxTools: 2 });
 
     const { sessionId } = await sessions.sendMessage('draft', 'Build an axle', options);
 
@@ -966,7 +966,9 @@ test('the lead is told to bring in a team only when the user asked for one', asy
     });
 });
 
-test('specialists that are programs of their own only start while the server has room for them', async () => {
+test('specialists that are programs of their own only start while the server has room for them, and another run waits for its place', async () => {
+
+    const isFull = (ownProcess: boolean) => run.sessions.isFull({ ownProcess });
 
     const run = await toolRun(
         async function* (input, tools, { standby }) {
@@ -985,7 +987,10 @@ test('specialists that are programs of their own only start while the server has
 
             await call(tools, 'apply_edits', firstVersion);
             expect((await call(tools, 'delegate', { tasks: [task('Wheel'), task('Axle')] })).text).toContain('room for 1 more specialist right now');
+            expect(isFull(true)).toBe(false);
             expect((await call(tools, 'delegate', { tasks: [task('Wheel')] })).text).toContain('Wheel started');
+            // A provider without a program needs no place of this kind.
+            expect([isFull(true), isFull(false)]).toEqual([true, false]);
             yield { type: 'agent.progress', message: 'Waiting', kind: 'thought' };
             expect(await standby!(signal)).toContain('Built it.');
         },
@@ -998,6 +1003,7 @@ test('specialists that are programs of their own only start while the server has
     try {
 
         expect(await run.last).toMatchObject({ type: 'agent.completed' });
+        expect(isFull(true)).toBe(false);
     } finally {
 
         await run.cleanup();

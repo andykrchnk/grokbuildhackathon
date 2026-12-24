@@ -308,7 +308,7 @@ async function dispatch({ ctx, input, intervalMs = CHAT_WRITE_INTERVAL_MS, reser
     // Refuse a new message while the design runs, before storing anything.
     if (!known && design.experimentId && sessions.isActive(design.experimentId)) throw new TRPCError({ code: 'CONFLICT', message: 'Experiment already has an active session' });
 
-    if (!known && sessions.isFull()) throw new TRPCError({ code: 'TOO_MANY_REQUESTS', message: 'The assistant is working on other designs. Try again in a few minutes.' });
+    if (!known && sessions.isFull(provider)) throw new TRPCError({ code: 'TOO_MANY_REQUESTS', message: 'The assistant is working on other designs. Try again in a few minutes.' });
 
     if (!known) await reserve();
 

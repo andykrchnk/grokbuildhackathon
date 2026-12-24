@@ -473,6 +473,7 @@ describe('team', () => {
 
         expect(refused.isError).toBe(true);
         expect(refused.text).toContain('room for 1 more specialist right now');
+        expect(refused.detail).toBe('The server has room for 1 more specialist');
         expect(second.shows).toEqual([]);
 
         expect((await second.lead('delegate', { tasks: [task('C')] })).isError).toBeUndefined();
