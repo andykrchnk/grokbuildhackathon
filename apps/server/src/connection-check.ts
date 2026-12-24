@@ -2,8 +2,8 @@ import { $$claude, $$grok, $$openai, AgentError, type AgentProvider, type CliSet
 import type { AgentModel, AgentProblem, CliId, ConnectionInput, ProviderId } from '@repo/types';
 
 import { listClaudeModels } from './claude-models.ts';
-import { isCli, isOwnTool, TOOLS, type OwnToolId } from './cli-tools.ts';
-import { explain, NOT_OFFERED, onServer, problem } from './connection-problems.ts';
+import { isCli, sortTools, TOOLS, type HomeToolId, type OwnToolId } from './cli-tools.ts';
+import { explain, forUser, NOT_OFFERED, onServer, problem } from './connection-problems.ts';
 import { hideAccount } from './private-account.ts';
 import { APIS, isApi, offerModels, optionOf, type Option } from './provider-options.ts';
 
@@ -80,7 +80,7 @@ export interface CheckOptions {
     /** What a user can choose from. */
     offeredTo(owner: string): readonly Option[];
     grok: GrokHost;
-    /** Claude Code, Codex and Antigravity of the person who runs TendonAI; absent where there are none. */
+    /** Claude Code, Codex and Antigravity of the person who runs TendonAI; absent where there are none. One that `grok.userTools` names belongs to everybody instead. */
     tools?: OwnTools;
     demo?: () => AgentProvider;
     grokEffort?: 'low' | 'medium' | 'high' | 'xhigh';
@@ -91,6 +91,8 @@ export interface CheckOptions {
 const TRUSTED_MS = 60_000;
 
 export function createChecker({ place, offeredTo, grok, tools, demo, grokEffort = 'low', fetch }: CheckOptions) {
+
+    const { ownTool, userTool, homeTool } = sortTools(grok.userTools?.ids);
 
     /** Terminal commands and paths are of use only to the person at this computer. */
     function here(reason: AgentProblem): AgentProblem {
@@ -104,19 +106,35 @@ export function createChecker({ place, offeredTo, grok, tools, demo, grokEffort 
 
         const reason = explain(error, { option: optionOf(id), key, setup: place === 'computer' ? setup : undefined });
 
+        const [own, hosted] = [ownTool(id), userTool(id)];
+
+        if (hosted) return forUser(hosted, reason);
+
         // The tools of the operator are offered to the operator alone, who can use a terminal of the server.
-        return isOwnTool(id) && place === 'server' ? onServer(id, reason) : here(reason);
+        return own && place === 'server' ? onServer(own, reason) : here(reason);
     }
 
-    function notSignedIn(setup: CliSetup): AgentProblem {
+    function notSignedIn(id: HomeToolId, setup: CliSetup): AgentProblem {
 
         return place === 'computer'
-            ? $$grok.problem('not_signed_in', setup)
-            : problem('not_signed_in', 'Sign in once with your own account. The page opens in a new tab.', { title: 'Sign in to Grok Build' });
+            ? TOOLS[id].problem('not_signed_in', setup)
+            : problem(
+                  'not_signed_in',
+                  // The page of Codex warns of codes from websites, so everybody has to know what theirs is for.
+                  (id === 'grok-build' ? 'Sign in once with your own account. ' : 'Sign in with a personal account of your own. ') +
+                      (id === 'codex' ? 'That signs in Codex on this server, not on your computer.' : 'The page opens in a new tab.'),
+                  { title: 'Sign in to ' + optionOf(id).name },
+              );
+    }
+
+    /** Whether a user is signed in to a tool, from the files in their home. The page asks often, so nothing is started. */
+    async function isSignedIn(id: HomeToolId, setup: CliSetup) {
+
+        return id === 'grok-build' ? (await $$grok.status(setup)).signedIn : ((await TOOLS[id].isStored?.(setup)) ?? false);
     }
 
     /** One of the person's own tools, which works at this moment. */
-    async function ownTool(owner: string, id: OwnToolId, maxAgeMs: number) {
+    async function askOwnTool(owner: string, id: OwnToolId, maxAgeMs: number) {
 
         const { setup, models, problem: reason } = (await tools?.look(owner, id, { maxAgeMs })) ?? { models: [] };
 
@@ -125,8 +143,8 @@ export function createChecker({ place, offeredTo, grok, tools, demo, grokEffort 
         return { setup, models };
     }
 
-    /** The Grok Build of a user as `grok` finds it, or the reason why there is none. */
-    async function findGrok(owner: string, options?: FindOptions): Promise<CliSetup> {
+    /** A tool of a user as `grok` finds it, or the reason why there is none. */
+    async function findHome(owner: string, options: FindOptions): Promise<CliSetup> {
 
         const found = await grok.find(owner, options);
 
@@ -138,17 +156,19 @@ export function createChecker({ place, offeredTo, grok, tools, demo, grokEffort 
     /** The tool of a user, ready for a run. */
     async function findTool(owner: string, id: CliId): Promise<CliSetup> {
 
-        if (isOwnTool(id)) return (await ownTool(owner, id, TRUSTED_MS)).setup;
+        const [own, tool] = [ownTool(id), homeTool(id)];
+
+        if (own) return (await askOwnTool(owner, own, TRUSTED_MS)).setup;
 
         // Folders take space on a server, so only a sign-in makes one. Where users cannot share a CLI that unpacks itself, each folder gets its own of about 350 MB.
-        if (place === 'server') {
+        if (tool && place === 'server') {
 
-            const setup = await findGrok(owner);
+            const setup = await findHome(owner, { tool });
 
-            if (!(await $$grok.status(setup)).signedIn) throw new Refusal(notSignedIn(setup));
+            if (!(await isSignedIn(tool, setup))) throw new Refusal(notSignedIn(tool, setup));
         }
 
-        return findGrok(owner, { prepare: true });
+        return findHome(owner, { tool, prepare: true });
     }
 
     function create({ provider, apiKey, baseUrl, model, models, quickModel }: ConnectionRecord, setup?: CliSetup): AgentProvider {
@@ -176,13 +196,17 @@ export function createChecker({ place, offeredTo, grok, tools, demo, grokEffort 
     /** Asks a tool what it can do right now. Free of charge. */
     async function askTool(owner: string, id: CliId, signal: AbortSignal) {
 
-        if (isOwnTool(id)) return ownTool(owner, id, 0);
+        const [own, tool] = [ownTool(id), homeTool(id)];
 
-        const setup = await findTool(owner, id);
+        if (own) return askOwnTool(owner, own, 0);
 
-        const { signedIn, models } = await $$grok.check(setup, signal);
+        if (!tool) throw new Refusal(NOT_OFFERED);
 
-        if (!signedIn) throw new Refusal(notSignedIn(setup));
+        const setup = await findTool(owner, tool);
+
+        const { signedIn, models } = await TOOLS[tool].check(setup, signal);
+
+        if (!signedIn) throw new Refusal(notSignedIn(tool, setup));
 
         return { setup, models };
     }
@@ -267,5 +291,5 @@ export function createChecker({ place, offeredTo, grok, tools, demo, grokEffort 
         return { record: { provider: id, apiKey, model: chosen, models: switchModels(models, chosen, api.models), quickModel }, models };
     }
 
-    return { here, describe, notSignedIn, findGrok, findTool, create, examine };
+    return { ownTool, userTool, homeTool, here, describe, notSignedIn, isSignedIn, findHome, findTool, create, examine };
 }

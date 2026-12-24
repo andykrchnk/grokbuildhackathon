@@ -2,14 +2,14 @@ import { isAbsolute, join } from 'node:path';
 
 import type { AgentModel, AgentProblem } from '@repo/types';
 
-import { firstWorking, isFile, places, readVersion } from './cli-find.ts';
+import { firstWorking, isFile, places, proveConfined, readVersion } from './cli-find.ts';
 import { makeFolder, removeFolder } from './cli-folder.ts';
 import { capture, give } from './cli-process.ts';
 import { status } from './grok-auth.ts';
 import { crash, explain, fail, problem, problems, startFailure } from './grok-problems.ts';
-import { environment, prepareHome } from './grok-process.ts';
+import { confined, environment, prepareHome } from './grok-process.ts';
 
-import type { RunAs } from './index.ts';
+import type { CliSetup, RunAs } from './index.ts';
 
 // The home that README.md and docs/GROK.md suggest for a Grok Build of its own.
 const OWN_HOME = '.local/share/grokbuildhackathon';
@@ -101,8 +101,16 @@ function choice({ ids, preferred }: ReturnType<typeof readModels>): AgentModel[]
     ].slice(0, MAX_MODELS);
 }
 
+/** Proves on a server that the CLI starts and could start nothing else. Throws with the reason for the log. */
+export async function prove({ executable, loginHome, runAs }: CliSetup, signal?: AbortSignal) {
+
+    await proveConfined(MARKS, { executable, env: environment(loginHome), runAs: confined(runAs, executable) }, signal);
+}
+
 /** Asks the CLI for its version, its sign-in and its models. Free of charge. */
-export async function inspect({ executable, loginHome, apiKey, runtime, runAs }: Omit<CheckOptions, 'loginHome'> & { loginHome?: string }, signal?: AbortSignal) {
+export async function inspect({ executable, loginHome, apiKey, runtime, ...options }: Omit<CheckOptions, 'loginHome'> & { loginHome?: string }, signal?: AbortSignal) {
+
+    const runAs = confined(options.runAs, executable);
 
     if (!isAbsolute(executable)) throw fail('wrongPath');
 

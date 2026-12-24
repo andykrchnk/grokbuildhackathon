@@ -5,13 +5,15 @@ import { isAbsolute } from 'node:path';
 import type { RunAs } from '@repo/agent';
 
 import { usernamesIn } from './auth.ts';
-import { OWN_TOOLS, type OwnToolId } from './cli-tools.ts';
-import { GROK_UIDS, startAs } from './grok-host.ts';
+import { OWN_TOOLS, USER_TOOLS, type OwnToolId, type UserToolId } from './cli-tools.ts';
+import { GROK_UIDS, programSetting, startAs } from './grok-host.ts';
 import { createOwnTools, type OwnTools } from './own-tools.ts';
 import { optionOf } from './provider-options.ts';
 
 // Whoever hosts TendonAI for themselves may use their own Claude Code, Codex and Antigravity there. The
 // subscription behind them is for that one person, so they work for one account and for nobody else.
+// With USER_TOOLS every user signs in to Claude Code or Codex with a subscription of their own instead, as to
+// Grok Build. That is off by default and meant to be taken out again once an MCP server does its work.
 // Whatever is not clear in the settings switches them off, and one line in the log says why.
 
 type Env = Readonly<Record<string, string | undefined>>;
@@ -27,6 +29,26 @@ const read = (env: Env, name: string) => env[name]?.trim() || undefined;
 
 const NAMES = OWN_TOOLS.join(', ');
 
+const namesOf = (ids: readonly OwnToolId[]) => ids.map((id) => optionOf(id).name).join(', ');
+
+/** The tools in the list of a setting. Throws for an entry that is none of them, and names its place, never its value. */
+function toolsIn<Id extends OwnToolId>(setting: string, list: string, known: readonly Id[]) {
+
+    const ids = new Set<Id>();
+
+    for (const [index, entry] of list.split(',').entries()) {
+
+        const id = entry.trim().toLowerCase();
+
+        const tool = known.find((name) => name === id);
+
+        if (!tool) throw new Error('entry ' + (index + 1) + ' of ' + setting + ' is not one of ' + known.join(', '));
+        ids.add(tool);
+    }
+
+    return known.filter((id) => ids.has(id));
+}
+
 /** Reads OWNER_TOOLS and OWNER_TOOLS_USER; undefined when the operator wants no tools. Throws with the reason for the log, which names settings and never their values. */
 function readSettings(env: Env): OperatorSettings | undefined {
 
@@ -39,17 +61,7 @@ function readSettings(env: Env): OperatorSettings | undefined {
         return undefined;
     }
 
-    const ids = new Set<OwnToolId>();
-
-    for (const [index, entry] of list.split(',').entries()) {
-
-        const id = entry.trim().toLowerCase();
-
-        const tool = OWN_TOOLS.find((name) => name === id);
-
-        if (!tool) throw new Error('entry ' + (index + 1) + ' of OWNER_TOOLS is not one of ' + NAMES);
-        ids.add(tool);
-    }
+    const ids = toolsIn('OWNER_TOOLS', list, OWN_TOOLS);
 
     const users = usernamesIn(env.ALLOWED_USERS ?? '');
 
@@ -66,7 +78,23 @@ function readSettings(env: Env): OperatorSettings | undefined {
 
     if (!isAbsolute(home)) throw new Error('OWNER_TOOLS_HOME must be an absolute path');
 
-    return { ids: OWN_TOOLS.filter((id) => ids.has(id)), owner: wanted ?? users[0]!, home };
+    return { ids, owner: wanted ?? users[0]!, home };
+}
+
+/** The tools of USER_TOOLS with the path of the program of each; none when the setting is missing or not clear. */
+export function readUserTools(env: Env): ReadonlyMap<UserToolId, string | undefined> {
+
+    const list = read(env, 'USER_TOOLS');
+
+    try {
+
+        return new Map(list ? toolsIn('USER_TOOLS', list, USER_TOOLS).map((id) => [id, read(env, programSetting(id))]) : []);
+    } catch (error) {
+
+        console.warn('USER_TOOLS is off: ' + (error instanceof Error ? error.message : 'unknown error') + '.');
+
+        return new Map();
+    }
 }
 
 /** What only root can do. Tests bring their own. */
@@ -90,6 +118,8 @@ export interface OperatorToolsOptions {
     production: boolean;
     /** Before a deploy, the volume with the home folder may not be there yet. */
     homeMayBeMissing?: boolean;
+    /** The tools of USER_TOOLS. The operator signs in to them like everybody else. */
+    userTools?: readonly UserToolId[];
     system?: typeof SYSTEM;
 }
 
@@ -127,7 +157,7 @@ async function findUser(home: string, env: Env, { firstUid, production, homeMayB
         throw new Error(name + ' belongs to a system user of the CAD compiler, who runs the designs of everybody. Set CAD_UID and CAD_GID to another number');
 
     if (uid >= firstUid && uid < firstUid + GROK_UIDS)
-        throw new Error(name + ' belongs to a system user that GROK_UID_BASE keeps for the Grok Build of other accounts. Give the folder to another one');
+        throw new Error(name + ' belongs to a system user that GROK_UID_BASE keeps for the tools of other accounts. Give the folder to another one');
 
     // A folder can be left in the group of root, which opens files that are none of the business of a tool.
     const user = { uid, gid: gid || uid };
@@ -147,11 +177,21 @@ export async function openOperatorTools(env: Env, options: OperatorToolsOptions)
 
         if (!settings) return undefined;
 
-        const { ids, owner, home } = settings;
+        const { owner, home } = settings;
+
+        const everybodys: ReadonlySet<OwnToolId> = new Set(options.userTools);
+
+        const ids = settings.ids.filter((id) => !everybodys.has(id));
+
+        const others = settings.ids.filter((id) => everybodys.has(id));
+
+        if (others.length) console.log('OWNER_TOOLS does not apply to ' + namesOf(others) + ': with USER_TOOLS every user signs in there with an account of their own.');
+
+        if (!ids.length) return undefined;
 
         const { runAs, missing } = await findUser(home, env, options);
 
-        const names = ids.map((id) => optionOf(id).name).join(', ') + '.';
+        const names = namesOf(ids) + '.';
 
         console.log(
             missing

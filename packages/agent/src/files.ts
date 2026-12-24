@@ -10,7 +10,7 @@ import type { HostTool } from './index.ts';
 // What every provider that leads the conversation itself shares: the file tools with their
 // safety checks, the running of tool calls, and the texts the model reads between its steps.
 
-const MAX_FILE_BYTES = 512 * 1024;
+export const MAX_FILE_BYTES = 512 * 1024;
 
 const ReadInputZod = z.object({ path: z.string().min(1) }).strict();
 

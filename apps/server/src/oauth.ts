@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { SignInProviderZod, type SignInError, type SignInProvider } from '@repo/types';
 
 import { readCookie, type Signer } from './signed-cookies.ts';
+import { timeLimit } from './time-limit.ts';
 
 import type { Subject } from './accounts.ts';
 
@@ -174,7 +175,7 @@ export function createOAuth({ publicUrl, clients }: OAuthSettings, fetch: Fetch 
             ...init,
             headers: { accept: 'application/json', 'user-agent': 'TendonAI', ...headers },
             redirect: 'error',
-            signal: AbortSignal.timeout(REQUEST_MS),
+            signal: timeLimit(REQUEST_MS),
         });
 
         const text = await response.text();

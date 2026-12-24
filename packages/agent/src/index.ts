@@ -95,6 +95,12 @@ export interface CliSetup {
     runtime?: string;
     /** The owner of the home. A server that runs as root always gives it, because no tool may run as root. */
     runAs?: RunAs;
+    /**
+     * The home belongs to one of many people who use this server, and anybody can become one of them. A tool then
+     * gets nothing that could start a program on the server, whatever its own sandbox would allow, works only with a
+     * personal account, and with `runAs` the kernel refuses other programs as well.
+     */
+    hosted?: boolean;
 }
 
 export interface CliFindOptions {
@@ -123,6 +129,10 @@ export interface CliRunOptions extends CliSetup {
 /** A sign-in that waits for the user in the browser. */
 export interface CliSignIn {
     url: string;
+    /** The user has to type it in on that page. */
+    code?: string;
+    /** Takes the code that the page shows at its end. Absent for a tool that notices by itself when the user is done. */
+    submit?(code: string): void;
     /** Rejects with an AgentError when the sign-in fails, and with an AbortError after `cancel`. */
     done: Promise<void>;
     cancel(): void;
@@ -142,6 +152,13 @@ export interface CliTool {
     create(options: CliRunOptions): AgentProvider;
     /** Starts the sign-in, where the app may do that. */
     login?(setup: CliSetup): Promise<CliSignIn>;
+    /** Whether a sign-in lies in the home of the setup, without starting the tool: cheap enough for every look at the page, but no proof that it still works. */
+    isStored?(setup: Pick<CliSetup, 'loginHome' | 'hosted'>): Promise<boolean>;
+    /**
+     * Proves on a server that runs as root that the tool starts for the user of the setup and that the kernel keeps it
+     * from starting anything else. Needs no sign-in. Throws with the reason for the log.
+     */
+    prove(setup: CliSetup, signal?: AbortSignal): Promise<void>;
 }
 
 function create(provider: AgentProvider) {

@@ -222,7 +222,8 @@ test('a question that takes too long can be cancelled', async () => {
 
     await using toy = await workshop({ whoami: 'echo $$ > "$HOME/pid"\nexec sleep 60\n' });
 
-    const question = $$toy.check(toy.setup, AbortSignal.timeout(500));
+    // Two programs in a row. A plain time limit does not survive the first one in Bun 1.3.14.
+    const question = $$toy.check(toy.setup, AbortSignal.any([AbortSignal.timeout(500)]));
 
     await expect(question).rejects.toThrow(expect.objectContaining({ name: 'TimeoutError' }));
     expect(alive(Number(await readFile(join(toy.root, 'pid'), 'utf8')))).toBe(false);

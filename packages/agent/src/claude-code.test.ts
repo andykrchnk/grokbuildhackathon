@@ -5,7 +5,7 @@ import { expect, test } from 'bun:test';
 
 import type { AgentEvent, AgentRequest } from '@repo/types';
 
-import { alive, computer, events, failure, say } from './cli-fixture.ts';
+import { alive, claudeSignIn, computer, events, failure, say } from './cli-fixture.ts';
 import { $$agent, $$claudeCode, type CliRunOptions } from './index.ts';
 
 // The scripts repeat lines that Claude Code 2.1.337 really wrote. Only paths and IDs are others.
@@ -72,6 +72,9 @@ async function studio({ run, version, status, request, ...options }: Settings = 
     await mkdir(workspace);
 
     const executable = await machine.install('.local/bin/claude', script({ run, version, status }));
+
+    // There it works only for the account of a person.
+    if (options.hosted) await machine.install('.claude/.credentials.json', JSON.stringify(claudeSignIn('max')));
 
     const setup = { executable, loginHome: machine.root };
 
@@ -537,11 +540,69 @@ test('the probe is free: it never starts a run', async () => {
     for (const { root } of [ready, signedOut]) expect(await stat(join(root, 'started')).catch(() => 'never')).toBe('never');
 });
 
-test('offers its models and no sign-in, no key and no direct questions', async () => {
+// A server that strangers use starts it the same way but without the tools that start a program to search,
+// because it has no terminal and no settings of the user anyway.
+test.each([
+    [undefined, false],
+    ['planner' as const, false],
+    [undefined, true],
+    ['planner' as const, true],
+])('the arguments are exactly these (role: %p, on a server: %p)', async (role, hosted) => {
+
+    await using claude = await studio({
+        run: KEEP + events(INIT, END),
+        hosted,
+        effort: 'high',
+        env: { CLAUDE_CONFIG_DIR: '/x/claude', NODE_EXTRA_CA_CERTS: '/x/cert.pem', HTTPS_PROXY: 'http://secret.test', LANG: 'C' },
+        request: { role },
+    });
+
+    await claude.work();
+
+    const args = (await kept(claude.workspace, 'args')).split('\n');
+
+    expect(args.pop()).toEndWith('/rules.txt');
+    expect(args).toEqual([
+        ...['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--restricted', '--strict-mcp-config'],
+        ...['--tools', (role ? 'Read' : 'Read,Write,Edit') + (hosted ? '' : ',Glob,Grep'), '--permission-mode', 'acceptEdits', '--permission-prompts', 'none'],
+        ...['--no-session-persistence', '--disable-slash-commands', '--max-turns', '30', '--model', 'opus', '--effort', 'high', '--append-system-prompt-file'],
+    ]);
+
+    // `_`, PWD and SHLVL come from the shell that stands for Claude Code.
+    const names = (await kept(claude.workspace, 'env')).split('\n').map((line) => line.split('=')[0]!);
+
+    const always = ['CLAUDE_CODE_DISABLE_AUTO_MEMORY', 'CLAUDE_CODE_DISABLE_CLAUDE_MDS', 'DISABLE_AUTOUPDATER', 'HOME', 'PATH'];
+
+    // The environment is the one of the server there, and not the one of the user.
+    const own = ['CLAUDE_CONFIG_DIR', 'HTTPS_PROXY', 'LANG', 'LOGNAME', 'NODE_EXTRA_CA_CERTS', 'USER'];
+
+    expect(names.filter((name) => !/^(_|PWD|OLDPWD|SHLVL)$/.test(name)).sort()).toEqual([...always, ...(hosted ? [] : own)].sort());
+});
+
+test('offers its models and no direct questions', async () => {
 
     await using claude = await studio();
 
     expect(claude.provider.models?.map(({ id }) => id)).toEqual(['opus', 'fable', 'sonnet']);
     expect(claude.provider.ask).toBeUndefined();
-    expect($$claudeCode.login).toBeUndefined();
+});
+
+test('on a server for everybody it works only while the account belongs to a person', async () => {
+
+    await using claude = await studio({ run: 'touch "$HOME/started"\n' + events(INIT, END), hosted: true });
+
+    const file = '.claude/.credentials.json';
+
+    // Joined an organization after the sign-in.
+    await claude.install(file, JSON.stringify(claudeSignIn('team')));
+    expect(await failure(claude.work())).toMatchObject({ code: 'sign_in_failed', message: expect.stringContaining('personal Claude plan') });
+
+    // Says nothing that TendonAI could read.
+    await claude.install(file, '{');
+    expect((await failure(claude.work())).code).toBe('not_signed_in');
+    expect(await Bun.file(join(claude.root, 'started')).exists()).toBe(false);
+
+    await claude.install(file, JSON.stringify(claudeSignIn('pro')));
+    await claude.work();
+    expect(await Bun.file(join(claude.root, 'started')).exists()).toBe(true);
 });

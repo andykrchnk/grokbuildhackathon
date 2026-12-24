@@ -30,16 +30,42 @@ RUN if [ "$INSTALL_GROK" = 1 ]; then \
     fi
 ENV GROK_BIN=/opt/grok/.grok/bin/grok
 
+# Optional: Claude Code and Codex, for users who sign in with an account of their own. Nothing is installed until
+# USER_TOOLS names them, which is the setting the server reads too. Railway passes its variables on to this build;
+# elsewhere use --build-arg. The versions are the ones TendonAI was tested with. A download that fails stops the build,
+# because the operator asked for these tools.
+ARG USER_TOOLS=
+ARG CLAUDE_VERSION=2.1.337
+ARG CODEX_VERSION=0.180.0
+RUN set -e; tools=; names=; \
+    case ",$(echo "$USER_TOOLS" | tr 'A-Z' 'a-z' | tr -d '[:space:]')," in *,claude-code,*) names=claude; tools="@anthropic-ai/claude-code@$CLAUDE_VERSION";; esac; \
+    case ",$(echo "$USER_TOOLS" | tr 'A-Z' 'a-z' | tr -d '[:space:]')," in *,codex,*) names="$names codex"; tools="$tools @openai/codex@$CODEX_VERSION";; esac; \
+    if [ -n "$tools" ]; then \
+        if [ ! -e /etc/ssl/certs/ca-certificates.crt ]; then apt-get update; apt-get install -y --no-install-recommends ca-certificates; rm -rf /var/lib/apt/lists/*; fi; \
+        mkdir -p /opt/tools /tmp/tools; \
+        npm install --prefix /opt/tools --no-audit --no-fund $tools; \
+        find /opt/tools/node_modules -type d -name voice -path '*codex-resources*' -exec rm -rf {} +; \
+        for name in $names; do \
+            ln -s "$(find /opt/tools/node_modules -type f -name "$name" -size +20M | head -n 1)" "/opt/tools/$name"; \
+            HOME=/tmp/tools "/opt/tools/$name" --version; \
+        done; \
+        chmod -R a+rX /opt/tools; \
+        rm -rf /tmp/tools /root/.npm; \
+    fi
+ENV CLAUDE_BIN=/opt/tools/claude CODEX_BIN=/opt/tools/codex
+
 WORKDIR /app
 COPY . .
 RUN corepack pnpm@9.0.2 install --frozen-lockfile
 
 # Tries what depends on Linux, on root and on this version of Bun: the connections of strangers, the switch to other
-# system users and a calculation in a process of its own. When one of them fails, there is no new image and the old
-# server keeps running. It takes well under a minute and needs no network, no database and no settings.
+# system users, a calculation in a process of its own, time limits and the real tools of USER_TOOLS with a stand-in for the model.
+# When one of them fails, there is no new image and the old server keeps running. It takes well under a minute and needs
+# no network, no database and no settings.
 RUN mkdir /tmp/try && export HOME=/tmp/try TMPDIR=/tmp/try \
-    && (cd packages/agent && bun test --timeout 30000 src/grok-runtime.test.ts src/cli-memory.test.ts) \
-    && (cd apps/server && bun test --timeout 30000 src/http.test.ts) \
+    && chmod 711 /tmp/try \
+    && (cd packages/agent && bun test --timeout 60000 src/grok-runtime.test.ts src/cli-memory.test.ts src/hosted-tools.test.ts) \
+    && (cd apps/server && bun test --timeout 30000 src/http.test.ts src/time-limit.test.ts) \
     && (cd apps/server && bun test --timeout 30000 src/stress.test.ts -t 'is proposed, calculated') \
     && rm -rf /tmp/try
 

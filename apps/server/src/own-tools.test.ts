@@ -263,9 +263,10 @@ echo '{"type":"result","subtype":"success","is_error":true,"result":"Failed to a
 
     test('a tool that takes its time does not hold up the page', async () => {
 
-        await writeFile(join(home, '.local/bin/agy'), '#!/bin/sh\nsleep 2\necho 1.5.30\n', { mode: 0o755 });
+        await writeFile(join(home, '.local/bin/agy'), '#!/bin/sh\nsleep 5\necho 1.5.30\n', { mode: 0o755 });
 
-        const { options, problem } = await setup({ tools: mine(), limits: { toolMs: 300 } }).status();
+        // Long enough for the other tools on a busy computer too.
+        const { options, problem } = await setup({ tools: mine(), limits: { toolMs: 1500 } }).status();
 
         expect(options.find(({ id }) => id === 'antigravity')).toMatchObject({
             available: true,

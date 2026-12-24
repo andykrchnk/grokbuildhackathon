@@ -12,6 +12,12 @@ const shared = describeProblems(
     },
     {
         failures: {
+            codeRefused: {
+                code: 'sign_in_failed',
+                title: 'The code did not work',
+                message: 'Claude did not accept this code. It may be incomplete, too old or from an earlier sign-in. Start the sign-in again to get a new one.',
+                steps: ({ tool }) => [tool + ' auth login'],
+            },
             limitUntil: {
                 code: 'no_credit',
                 title: 'Your Claude limit is reached',
@@ -41,6 +47,7 @@ const shared = describeProblems(
         // The texts of https://code.claude.com/docs/en/errors and the ones version 2.1.337 really wrote.
         signs: [
             [/unknown (option|command)|or (newer|later) is required/i, 'outdated'],
+            [/that code wasn.t accepted/i, 'codeRefused'],
             [/another Claude Code process is refreshing/i, 'signInBusy'],
             [
                 /organization has (been )?disabled|disabled organization|account is on hold|administrator policy|usage is paused for your organization|can.t use your claude subscription|organization requires an api key/i,

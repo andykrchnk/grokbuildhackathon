@@ -47,6 +47,7 @@ import { locate } from './locate.ts';
 import { providerFailure, requireProvider, toSource, type ProviderSource } from './provider-source.ts';
 import { createSeats, createTeam, type TeamLimits } from './team.ts';
 import { needsTerrain, terrainInstructions, terrainPlan } from './terrain.ts';
+import { timeLimit } from './time-limit.ts';
 
 import type { Snapshots } from './snapshots.ts';
 
@@ -476,7 +477,7 @@ export function createSessions(
 
             const workspace = await mkdtemp(join(tmpdir(), 'sketch-'));
 
-            const signal = AbortSignal.any([controller.signal, sketchController.signal, AbortSignal.timeout(60000)]);
+            const signal = timeLimit(60_000, controller.signal, sketchController.signal);
 
             const cancel = () => void $$agent.cancel(agent, id).catch(() => console.warn('Sketch cancellation failed'));
 

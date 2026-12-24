@@ -39,12 +39,14 @@ export function hasForm(option: ProviderOption | undefined) {
     return option?.needs === 'key' || option?.needs === 'address';
 }
 
-/** The tool a sign-in from here belongs to: the one in use, else the one the app can sign in to. */
+/** The tool a sign-in from here belongs to: the one whose sign-in just failed, else the one in use, else the first the app can sign in to. */
 export function signInTool({ provider, options }: Pick<Current, 'provider' | 'options'>): CliId | undefined {
 
     const able = options.filter((option) => option.canSignIn);
 
-    return CliIdZod.safeParse((optionOf(able, provider) ?? able[0])?.id).data;
+    const failed = able.find((option) => option.problem?.code === 'sign_in_failed');
+
+    return CliIdZod.safeParse((failed ?? optionOf(able, provider) ?? able[0])?.id).data;
 }
 
 /** What helps with a problem of the connection, the most useful first. */
@@ -136,12 +138,15 @@ export function tellsProblem(status: ConnectionStatus) {
 export type ToolState = 'ready' | 'waiting' | 'sign-in' | 'failed' | 'checking' | 'set-up';
 
 /** Where a command line tool stands, and what is in its way. */
-export function toolState({ signIn: open, problem: current }: Pick<ConnectionStatus, 'signIn' | 'problem'>, option: ProviderOption): { state: ToolState; problem?: AgentProblem } {
+export function toolState(
+    { signIn: open, problem: current, ...status }: Pick<ConnectionStatus, 'signIn' | 'problem' | 'provider' | 'options'>,
+    option: ProviderOption,
+): { state: ToolState; problem?: AgentProblem } {
 
     if (open?.provider === option.id) return { state: 'waiting' };
 
-    // The status may tell of a failed sign-in while another provider, or none, is in use.
-    const failed = [option.problem, option.canSignIn ? current : undefined].find((problem) => problem?.code === 'sign_in_failed');
+    // The status may tell of a failed sign-in while another provider, or none, is in use. It does not name the tool.
+    const failed = [option.problem, option.canSignIn && signInTool(status) === option.id ? current : undefined].find((problem) => problem?.code === 'sign_in_failed');
 
     if (failed) return { state: 'failed', problem: failed };
 
@@ -153,6 +158,29 @@ export function toolState({ signIn: open, problem: current }: Pick<ConnectionSta
 
     // Available only means that it is installed. One that gave no answer may not work.
     return { state: option.available && !problem ? 'ready' : 'set-up', problem };
+}
+
+/** Whether the design agent works with this tool now. The ready of the status only tells that the files of a sign-in are there, so a new sign-in that waits or failed counts more. */
+export function isInUse(status: Pick<ConnectionStatus, 'provider' | 'source' | 'ready' | 'signIn' | 'problem' | 'options'>, option: ProviderOption) {
+
+    const { state } = toolState(status, option);
+
+    return status.provider === option.id && status.source === 'own' && status.ready && state !== 'waiting' && state !== 'failed';
+}
+
+/** Why the code of a sign-in did not work, from the status that came back for it. Undefined when the user is signed in now. */
+export function codeProblem({ signIn: open, problem, options }: Pick<ConnectionStatus, 'signIn' | 'problem' | 'options'>, tool: CliId): string | undefined {
+
+    if (open?.provider === tool) return 'There is no answer yet. Wait a moment, or cancel and start again.';
+
+    const own = optionOf(options, tool)?.problem;
+
+    // Nothing else is asked for at this moment, so a failed sign-in is this one, also where the option does not say it.
+    const failed = [own, problem].find((one) => one?.code === 'sign_in_failed');
+
+    if (failed) return failed.title + '. ' + failed.detail;
+
+    return own && 'This sign-in has ended. Start it again.';
 }
 
 /** Codes of a tool that is there but did not say how it stands. */

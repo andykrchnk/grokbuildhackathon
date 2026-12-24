@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 
 import { $$claudeCode, type RunAs } from '@repo/agent';
 
-import { openOperatorTools, type OperatorToolsOptions } from './operator-tools.ts';
+import { openOperatorTools, readUserTools, type OperatorToolsOptions } from './operator-tools.ts';
 
 // Which settings switch on the operator's own tools, and that everything else switches them off.
 
@@ -207,5 +207,65 @@ describe('the home folder of the tools', () => {
 
             await rm(folder, { recursive: true, force: true });
         }
+    });
+});
+
+describe('the tools that every user signs in to', () => {
+
+    test('are off without a word when nobody asked for them', () => {
+
+        for (const env of [{}, { USER_TOOLS: '' }, { USER_TOOLS: '  ' }, { CLAUDE_BIN: '/opt/claude', CODEX_BIN: '/opt/codex' }]) expect(readUserTools(env).size).toBe(0);
+        expect(lines).toEqual([]);
+    });
+
+    test('are the ones that the setting names, each with its program', () => {
+
+        expect([...readUserTools({ USER_TOOLS: 'claude-code,codex', CLAUDE_BIN: ' /opt/claude ', CODEX_BIN: '/opt/codex' })]).toEqual([
+            ['claude-code', '/opt/claude'],
+            ['codex', '/opt/codex'],
+        ]);
+        // Whether there is a program is found out when it is tried.
+        expect([...readUserTools({ USER_TOOLS: ' Codex , codex', CODEX_BIN: ' ' })]).toEqual([['codex', undefined]]);
+        expect(lines).toEqual([]);
+    });
+
+    test('are all off when one entry is unknown, and the log names its place only', () => {
+
+        for (const [list, place] of [
+            ['claude-code,secret-value', 2],
+            ['antigravity', 1],
+            ['codex,claude-code,grok-build', 3],
+            ['codex,', 2],
+            ['claude code', 1],
+        ] as const) {
+
+            lines.length = 0;
+            expect(readUserTools({ USER_TOOLS: list, CLAUDE_BIN: '/opt/claude' }).size).toBe(0);
+            expect(lines).toEqual(['USER_TOOLS is off: entry ' + place + ' of USER_TOOLS is not one of claude-code, codex.']);
+        }
+    });
+
+    test('are not the ones of the operator any more, who keeps the others', async () => {
+
+        const env = { ...on, OWNER_TOOLS: 'claude-code,codex,antigravity' };
+
+        const tools = await open(env, { userTools: ['claude-code'] }).tools;
+
+        expect(tools?.offeredTo('ana')).toEqual(['codex', 'antigravity']);
+        expect(lines[0]).toBe('OWNER_TOOLS does not apply to Claude Code: with USER_TOOLS every user signs in there with an account of their own.');
+
+        // Nothing is left to start or to look for.
+        lines.length = 0;
+
+        const { tools: none, starts } = open(on, { userTools: ['claude-code', 'codex'] });
+
+        expect(await none).toBeUndefined();
+        expect(starts).toEqual([]);
+        expect(lines).toEqual([expect.stringContaining('does not apply to Claude Code, Codex')]);
+
+        // Where the two settings do not meet, nothing changes.
+        lines.length = 0;
+        expect((await open(on, { userTools: [] }).tools)?.offeredTo('ana')).toEqual(['claude-code', 'codex']);
+        expect(lines.join()).not.toContain('does not apply');
     });
 });

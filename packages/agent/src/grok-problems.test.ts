@@ -127,6 +127,10 @@ test('tells a missing CLI from a missing setpriv', () => {
     );
     expect(startFailure({ ...switched, exit: { code: 1, signal: null }, diagnosis: 'setpriv: setresuid failed: Operation not permitted' })?.message).toContain('setpriv');
 
+    // The tool is there. What keeps it from starting other programs could not be set up.
+    for (const said of ['setpriv: cannot open /tmp/tendon-tools-1/filter.bpf: No such file or directory', 'setpriv: Seccomp non-functional: Invalid argument'])
+        expect(startFailure({ ...switched, exit: { code: 127, signal: null }, diagnosis: said })?.message).toContain('setpriv');
+
     // On Linux a shell starts setpriv. Debian and Fedora say it in other words.
     for (const said of ['sh: 1: exec: setpriv: not found', 'sh: line 1: exec: setpriv: not found'])
         expect(startFailure({ ...switched, exit: { code: 127, signal: null }, diagnosis: said })?.message).toContain('setpriv');

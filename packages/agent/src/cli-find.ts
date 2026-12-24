@@ -6,8 +6,8 @@ import type { AgentProblem } from '@repo/types';
 import { AgentError } from './agent-error.ts';
 import { capture } from './cli-process.ts';
 
+import type { SystemUser } from './cli-barrier.ts';
 import type { CliProblems } from './cli-problems.ts';
-import type { RunAs } from './index.ts';
 
 const SYSTEM_FOLDERS = ['/opt/homebrew/bin', '/usr/local/bin'];
 
@@ -32,7 +32,7 @@ function isOlder(version: string, oldest: string) {
     return index >= 0 && (found[index] ?? 0) < needed[index]!;
 }
 
-type Trial = { executable: string; env: Record<string, string>; runAs?: RunAs };
+type Trial = { executable: string; env: Record<string, string>; runAs?: SystemUser };
 
 /** The version of a tool. Throws an AgentError when the program does not start, is something else or is too old. */
 export async function readVersion({ problems, version, oldest }: Marks, { executable, env, runAs }: Trial, signal?: AbortSignal) {
@@ -51,6 +51,35 @@ export async function readVersion({ problems, version, oldest }: Marks, { execut
     if (late) throw problems.fail('slowStart');
 
     throw problems.startFailure({ exit, diagnosis, heard: output !== '', switched: Boolean(runAs) }) ?? problems.fail(output && exit.code === 0 ? 'otherProgram' : 'broken');
+}
+
+/**
+ * Proves on a server that a tool starts and that it could start nothing else, for a user whose barrier the kernel holds.
+ * Free of charge and without a sign-in. Throws with the reason for the log.
+ */
+export async function proveConfined(marks: Marks, { runAs, ...trial }: Trial, signal?: AbortSignal) {
+
+    if (!runAs?.barrier) throw new Error('nothing keeps it from starting other programs');
+
+    // A shell that has to start another program before it says something.
+    async function canStart(user: SystemUser) {
+
+        const { output } = await capture({ ...trial, executable: '/bin/sh', args: ['-c', '/bin/true && echo started'], runAs: user }, VERSION_TIME, signal);
+
+        return output.trim() === 'started';
+    }
+
+    const { uid, gid } = runAs;
+
+    // Or the answer below would prove nothing.
+    if (!(await canStart({ uid, gid }))) throw new Error('no other program could be started to try the barrier');
+
+    if (await canStart(runAs)) throw new Error('the kernel does not keep it from starting other programs');
+
+    await readVersion(marks, { ...trial, runAs }, signal).catch((cause: unknown) => {
+
+        throw new Error('it does not start while the kernel keeps it from starting other programs', { cause });
+    });
 }
 
 export async function isFile(path: string) {

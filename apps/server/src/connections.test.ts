@@ -12,7 +12,7 @@ import { createMemoryStore, createServerStore, type ConnectionStore } from './co
 import { createConnections, type ConnectionsOptions } from './connections.ts';
 import { createDemoProvider } from './demo-provider.ts';
 import { createComputerGrok, createServerGrok, type GrokHost } from './grok-host.ts';
-import { CHECKS_PER_MINUTE, MAX_GROK_SIGN_INS } from './limits.ts';
+import { CHECKS_PER_MINUTE, MAX_SIGN_INS } from './limits.ts';
 import { createFakeDb } from './test-db.ts';
 import { createFakeApis, signInFakeGrok, writeFakeGrok } from './test-providers.ts';
 
@@ -695,9 +695,9 @@ describe('Grok Build', () => {
             // Two clicks, one sign-in.
             const [first, second] = await Promise.all([signIn(undefined, 'grok-build'), signIn(undefined, 'grok-build')]);
 
-            expect(first).toEqual({ url: 'https://accounts.x.ai/oauth2/device?user_code=fixture' });
+            expect(first).toEqual({ provider: 'grok-build', url: 'https://accounts.x.ai/oauth2/device?user_code=fixture' });
             expect(second).toEqual(first);
-            expect((await status()).signIn).toEqual({ provider: 'grok-build', url: first.url });
+            expect((await status()).signIn).toEqual(first);
 
             await writeFile(join(home, 'finish'), '');
             await untilStatus(status);
@@ -1050,7 +1050,7 @@ describe('an account that anybody can create', () => {
 
         const { homes, signIn, cancelSignIn, close } = await hosted();
 
-        const owners = Array.from({ length: MAX_GROK_SIGN_INS + 1 }, newOwner);
+        const owners = Array.from({ length: MAX_SIGN_INS + 1 }, newOwner);
 
         const last = owners.at(-1)!;
 

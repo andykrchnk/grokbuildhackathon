@@ -38,18 +38,6 @@ export const problems = describeProblems(names, {
             title: 'The sign-in folder does not work',
             message: 'TendonAI cannot use the folder for the Grok sign-in. Set GROK_LOGIN_HOME to the full path of a folder it can write.',
         },
-        signInFailed: {
-            code: 'sign_in_failed',
-            title: 'The sign-in did not finish',
-            message: 'The sign-in to Grok Build did not finish. Start it again.',
-            steps: signIn,
-        },
-        signInOffline: {
-            code: 'sign_in_failed',
-            title: 'The sign-in did not finish',
-            message: 'Grok Build could not reach the sign-in service. Check the internet connection, then start the sign-in again.',
-            steps: signIn,
-        },
         signInNotFound: {
             code: 'sign_in_failed',
             title: 'The sign-in was not found',
@@ -61,12 +49,6 @@ export const problems = describeProblems(names, {
             title: 'No sign-in link',
             message: 'Grok Build did not show a sign-in link. Update it, then start the sign-in again.',
             steps: (commands) => [...update(commands), ...signIn(commands)],
-        },
-        slowSignIn: {
-            code: 'timed_out',
-            title: 'The sign-in took too long',
-            message: 'The sign-in was not finished within %, so its link no longer works. Start it again.',
-            steps: signIn,
         },
         keyRefused: {
             code: 'key_refused',

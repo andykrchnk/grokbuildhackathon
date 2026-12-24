@@ -16,8 +16,8 @@ import { beforeConnecting, formTitle, keyPlace } from '../model/words';
 import { ModelChoice } from './ModelChoice';
 import { ProviderProblem } from './ProviderProblem';
 
-/** Keeps password managers of all kinds from storing the key as a password of this site. */
-const notAPassword = { 'data-1p-ignore': true, 'data-bwignore': true, 'data-lpignore': 'true', 'data-form-type': 'other' };
+/** Keeps password managers of all kinds from storing a secret as a password of this site. */
+export const notAPassword = { 'data-1p-ignore': true, 'data-bwignore': true, 'data-lpignore': 'true', 'data-form-type': 'other' };
 
 interface ProviderFormProps {
     status: ConnectionStatus;

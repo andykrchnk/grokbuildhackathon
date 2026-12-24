@@ -104,10 +104,26 @@ test.skipIf(!canSwitch)('root lets one system user unpack it and keeps the files
 
     const log = await machine.install('log', '');
 
-    // Whom the CLI ran as, whether Linux stops it before the server, and what it could do with the program.
-    const note = `echo "$(id -u) $(cat /proc/self/oom_score_adj) $(cat "$r/1d9e/node/bin/node") $([ -w "$r/1d9e/node" ] && echo changeable || echo locked)" >> '${log}'\n`;
-
-    const executable = await machine.install('opt/grok', script({ models: UNPACKS + note }));
+    // A single program that does the same as UNPACKS, because here the kernel refuses to start others. Then it notes whom
+    // it ran as, whether Linux stops it before the server, and what it could do with the program.
+    // The path of Node is spelled out, because the PATH of these users does not lead to it.
+    const executable = await machine.install(
+        'opt/grok',
+        `#!${Bun.which('node')}
+const fs = require('node:fs');
+const folder = process.env.GROK_AGENT_HOST_RUNTIME_DIR + '/1d9e';
+const program = folder + '/node/bin/node';
+if (!fs.existsSync(folder + '/.unpacked')) {
+    fs.mkdirSync(folder + '/node/bin', { recursive: true });
+    fs.writeFileSync(program, 'program', { mode: 0o700 });
+    fs.writeFileSync(folder + '/.unpacked', 'list');
+}
+let access = 'changeable';
+try { fs.accessSync(folder + '/node', fs.constants.W_OK); } catch { access = 'locked'; }
+const { error } = require('node:child_process').spawnSync('/bin/true');
+fs.appendFileSync(${JSON.stringify(log)}, [process.getuid(), fs.readFileSync('/proc/self/oom_score_adj', 'utf8').trim(), fs.readFileSync(program, 'utf8'), access, error ? 'alone' : 'not alone'].join(' ') + '\\n');
+`,
+    );
 
     // They get through to these two, but do not see what else is there.
     await chmod(machine.root, 0o711);
@@ -116,7 +132,7 @@ test.skipIf(!canSwitch)('root lets one system user unpack it and keeps the files
 
     const runtime = (await shareRuntime({ executable, runAs: { uid: 29_998, gid: 29_998 }, tryAs: { uid: 29_999, gid: 29_999 } }))!;
 
-    expect(await readFile(log, 'utf8')).toBe('29998 1000 program changeable\n29999 1000 program locked\n');
+    expect(await readFile(log, 'utf8')).toBe('29998 1000 program changeable alone\n29999 1000 program locked alone\n');
 
     for (const path of ['', '1d9e', '1d9e/.unpacked', '1d9e/node/bin/node']) expect((await stat(join(runtime, path))).uid).toBe(0);
 });

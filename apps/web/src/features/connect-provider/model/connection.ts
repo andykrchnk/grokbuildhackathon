@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
-import type { CliId, ConnectionStatus, ProviderId } from '@repo/types';
+import type { CliId, ConnectionStatus, ProviderId, SignIn } from '@repo/types';
 import { AGENT_MODELS_KEY } from '@/shared/api/queries';
 import { openedKey } from '@/shared/lib/personal-settings';
 
-import { cancelSignIn, checkConnection, ConnectionError, fetchConnection, removeConnection, saveConnection, startSignIn } from '../api/connection';
+import { cancelSignIn, checkConnection, ConnectionError, fetchConnection, finishSignIn, removeConnection, saveConnection, startSignIn } from '../api/connection';
 
 import { connectionIdentity, gateFor, pollEvery } from './gate';
-import { problemOf } from './problems';
+import { codeProblem, problemOf } from './problems';
 
 const CONNECTION_KEY = ['connection'] as const;
 
@@ -165,26 +165,49 @@ export function useConnectionGate(person: string | undefined) {
     };
 }
 
-/** Signing in to a command line tool: starts it, opens the page and ends it on request. */
-export function useToolSignIn(provider: CliId | undefined) {
+/** Signing in to a command line tool: starts it, opens the page, hands in the code that some pages end with, and ends it on request. */
+export function useToolSignIn(provider: CliId | undefined, onStarted?: (signIn: SignIn) => void) {
 
     const client = useQueryClient();
+
+    const [finishing, setFinishing] = useState(false);
+
+    const [refused, setRefused] = useState<string>();
+
+    /** Counts the sign-ins, so a late answer about the code of an older one is dropped. */
+    const turn = useRef(0);
+
+    const forget = () => {
+
+        turn.current++;
+        setFinishing(false);
+        setRefused(undefined);
+    };
 
     const start = useMutation({
         mutationFn: async () => {
 
             if (!provider) throw new ConnectionError('Sign in to the tool in your terminal, then check again.');
 
-            return { provider, url: (await startSignIn(provider)).url };
+            return startSignIn(provider);
         },
         onSuccess: (signIn) => {
 
-            // A blocked popup cannot be noticed here, so the link stays on the page as well.
-            window.open(signIn.url, '_blank', 'noopener,noreferrer');
+            // A code has to be read first, and the new tab would cover it. Otherwise the link stays on the page as well,
+            // because a blocked popup cannot be noticed here.
+            if (!signIn.code) window.open(signIn.url, '_blank', 'noopener,noreferrer');
+            // Only now, so the field of the last code stays where it is until there is a new one.
+            forget();
             client.setQueryData<ConnectionStatus>(CONNECTION_KEY, (status) => status && { ...status, signIn });
+            onStarted?.(signIn);
         },
-        // It may have failed because the user is signed in already.
-        onError: () => client.invalidateQueries({ queryKey: CONNECTION_KEY }),
+        onError: () => {
+
+            forget();
+
+            // It may have failed because the user is signed in already.
+            return client.invalidateQueries({ queryKey: CONNECTION_KEY });
+        },
     });
 
     const cancel = useMutation({
@@ -192,6 +215,35 @@ export function useToolSignIn(provider: CliId | undefined) {
         onSuccess: (status) => client.setQueryData(CONNECTION_KEY, status),
         onError: () => client.invalidateQueries({ queryKey: CONNECTION_KEY }),
     });
+
+    /** A plain request instead of a mutation, which would keep the code in its cache. */
+    async function finish(code: string) {
+
+        forget();
+        setFinishing(true);
+
+        const mine = turn.current;
+
+        let failure: string | undefined;
+
+        try {
+
+            const status = await finishSignIn(code);
+
+            if (turn.current === mine) client.setQueryData(CONNECTION_KEY, status);
+            // A code that the tool did not accept is no failed request.
+            failure = provider && codeProblem(status, provider);
+        } catch (error) {
+
+            failure = describeFailure(error);
+            // Whether the sign-in still waits decides what the user can do next, so that has to be known first.
+            await client.invalidateQueries({ queryKey: CONNECTION_KEY });
+        }
+
+        if (turn.current !== mine) return;
+        setFinishing(false);
+        setRefused(failure);
+    }
 
     const error = start.error ?? cancel.error;
 
@@ -202,8 +254,13 @@ export function useToolSignIn(provider: CliId | undefined) {
             start.mutate();
         },
         starting: start.isPending,
+        finish,
+        finishing,
+        /** Why the code did not work. */
+        refused,
         cancel: () => {
 
+            forget();
             start.reset();
             cancel.mutate();
         },

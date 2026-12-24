@@ -1,5 +1,5 @@
 import { spawn, spawnSync, type ChildProcessByStdio } from 'node:child_process';
-import { lchown, readdir } from 'node:fs/promises';
+import { lchown, lstat, mkdir, readdir } from 'node:fs/promises';
 import { userInfo } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -9,6 +9,7 @@ import { makeFolder, removeFolder, removeFolders } from './cli-folder.ts';
 import { $$memory } from './cli-memory.ts';
 
 import type { Readable, Writable } from 'node:stream';
+import type { SystemUser } from './cli-barrier.ts';
 import type { RunAs } from './index.ts';
 
 // Starting a command line tool, reading what it writes and ending it with everything it started.
@@ -18,10 +19,10 @@ export type Launch = {
     args: readonly string[];
     cwd: string;
     env: Record<string, string>;
-    runAs?: RunAs;
+    runAs?: SystemUser;
     /** What the tool reads from its stdin, such as a prompt. The arguments of a program are visible to everybody on the computer. */
     input?: string;
-    /** Keeps stdin open, so that `write` can add to it until `endInput`. */
+    /** Keeps stdin open, so that `write` can add to it until `endInput`. For a conversation, or a tool that asks for something while it runs. */
     talks?: boolean;
     /** Called when a line arrives, even while nobody reads it yet. */
     onLine?: () => void;
@@ -73,6 +74,8 @@ type Surroundings = {
     /** Set for the tool, whatever the environment says. */
     set?: Readonly<Record<string, string>>;
     runAs?: RunAs;
+    /** The tool works for a user of this server, who is not the person the environment belongs to. */
+    hosted?: boolean;
 };
 
 function accountName() {
@@ -88,14 +91,14 @@ function accountName() {
 }
 
 /** The whole environment of a tool: what a terminal of its user says about the computer, and nothing of the server. */
-export function cleanEnvironment({ executable, home, env = {}, keep = [], set = {}, runAs }: Surroundings): Record<string, string> {
+export function cleanEnvironment({ executable, home, env = {}, keep = [], set = {}, runAs, hosted }: Surroundings): Record<string, string> {
 
     const passed: Record<string, string> = {};
 
-    for (const [name, value] of Object.entries(env)) if (value !== undefined && (HARMLESS.test(name) || keep.includes(name))) passed[name] = value;
+    for (const [name, value] of Object.entries(hosted ? {} : env)) if (value !== undefined && (HARMLESS.test(name) || keep.includes(name))) passed[name] = value;
 
     // The keychain of a Mac finds a sign-in by the name of the account.
-    const user = passed.USER ?? (runAs ? undefined : accountName());
+    const user = passed.USER ?? (runAs || hosted ? undefined : accountName());
 
     // Tools that are scripts need their interpreter, which is installed next to them.
     const folders = (passed.PATH ?? '/usr/local/bin:/usr/bin:/bin').split(':');
@@ -131,7 +134,7 @@ export function command({ executable, args, runAs }: Pick<Launch, 'executable' |
     // On somebody's own computer.
     if (!runAs) return [executable, ...args];
 
-    const switched = ['setpriv', '--reuid=' + runAs.uid, '--regid=' + runAs.gid, '--clear-groups', '--no-new-privs', executable, ...args] as const;
+    const switched = ['setpriv', '--reuid=' + runAs.uid, '--regid=' + runAs.gid, '--clear-groups', '--no-new-privs', ...(runAs.barrier ?? []), executable, ...args] as const;
 
     return platform === 'linux' ? [...EXPENDABLE, ...switched] : [...switched];
 }
@@ -320,10 +323,16 @@ export function start(launch: Launch): Program {
 
         // Nothing of a finished run may stay behind, and leftovers would keep the output open.
         kill();
+        child.stdin?.destroy();
         clearTimeout(ending);
         ending = setTimeout(() => finish({ code, signal }), DRAIN_TIME);
         child.once('close', () => finish({ code, signal }));
     });
+
+    function write(text: string) {
+
+        if (child.stdin?.writable) child.stdin.write(text);
+    }
 
     function stop() {
 
@@ -338,7 +347,7 @@ export function start(launch: Launch): Program {
         exited,
         diagnosis: () => diagnosis,
         remember,
-        write: (text) => void child.stdin?.write(text),
+        write,
         endInput: () => void child.stdin?.end(),
         stop,
     };
@@ -436,4 +445,22 @@ export async function takeBack(folder: string) {
 
     guests.delete(folder);
     await give(folder, { uid: process.getuid?.() ?? 0, gid: process.getgid?.() ?? 0 });
+}
+
+/** Makes sure that a tool can keep its sign-in in the given folder of a home. */
+export async function prepareFolder(folder: string, runAs?: RunAs) {
+
+    const created = await mkdir(folder, { recursive: true, mode: 0o700 });
+
+    if (!runAs) return;
+
+    // An operator who signed in as root leaves files that the unprivileged user cannot read.
+    if (created) return void (await give(created, runAs));
+
+    const info = await lstat(folder);
+
+    // A link in its place could lead to the sign-in of somebody else.
+    if (!info.isDirectory()) throw new Error('The folder of the sign-in is not a real folder');
+
+    if (info.uid !== runAs.uid) await give(folder, runAs);
 }

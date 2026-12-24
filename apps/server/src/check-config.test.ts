@@ -123,4 +123,21 @@ describe('the check before a deploy', () => {
         expect(stillValid).toBe(0);
         expect(refused).toContain('OWNER_TOOLS is off: the server does not run as root');
     });
+
+    test('says why the tools of every user are off, which stops no deploy either', () => {
+
+        expect(check({ ...valid, USER_TOOLS: 'claude-code,secret-value' })).toEqual({
+            code: 0,
+            output: PASSWORDS + 'The server settings are valid.\nUSER_TOOLS is off: entry 2 of USER_TOOLS is not one of claude-code, codex.\n',
+        });
+
+        // The image may come without the programs. The server says so when it starts.
+        expect(check({ ...valid, USER_TOOLS: 'claude-code,codex' })).toEqual({ code: 0, output: PASSWORDS + 'The server settings are valid.\n' });
+
+        const { code, output } = check({ ...valid, USER_TOOLS: 'claude-code', OWNER_TOOLS: 'claude-code', OWNER_TOOLS_USER: 'ana' });
+
+        expect(code).toBe(0);
+        expect(output).toContain('OWNER_TOOLS does not apply to Claude Code');
+        expect(output).not.toMatch(/OWNER_TOOLS is off|argon2|\bana\b/);
+    });
 });

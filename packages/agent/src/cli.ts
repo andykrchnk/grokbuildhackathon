@@ -3,9 +3,11 @@ import { isAbsolute, join } from 'node:path';
 
 import type { AgentModel } from '@repo/types';
 
-import { firstWorking, places, readVersion, type Marks } from './cli-find.ts';
+import { confine } from './cli-barrier.ts';
+import { firstWorking, places, proveConfined, readVersion, type Marks } from './cli-find.ts';
+import { defineLogin, readStored, type LoginSteps } from './cli-login.ts';
 import { capture, cleanEnvironment, withLoopback, type Exit } from './cli-process.ts';
-import { createRunner, type Job, type Reader, type Start, type Talker } from './cli-run.ts';
+import { createRunner, type CliEvent, type Job, type Reader, type Start, type Talker } from './cli-run.ts';
 import { leadWith } from './files.ts';
 
 import type { CliProblems } from './cli-problems.ts';
@@ -33,6 +35,15 @@ export type CliDefinition = Marks & {
     set?: Readonly<Record<string, string>>;
     /** The free question whether the tool is signed in. `read` returns nothing for an answer it does not know. */
     signIn: { args: readonly string[]; read(answer: Answer): boolean | undefined };
+    /** How a user of a server signs in through the app. Without it, only a terminal can do that. `holds`: whether this is what the file with the sign-in says then. */
+    login?: LoginSteps & {
+        file: string;
+        holds(content: CliEvent): boolean;
+        /** Whether it is the account of a person. An organization can send its members settings that start programs. */
+        isPersonal(content: CliEvent): boolean;
+    };
+    /** Programs next to its own that it does not work without. On a server for everybody it can start these and nothing else. */
+    helpers?: readonly string[];
     /** What the model switch offers, the default first. */
     models: readonly AgentModel[];
     /** The model of a run without a choice; left out, the tool decides. */
@@ -40,7 +51,7 @@ export type CliDefinition = Marks & {
     /** The longest silence of a run, for a tool that says nothing while the model thinks or writes. */
     idleMs?: number;
     /** How to start a run. `env` adds to the clean environment and must not hold a key or a token. */
-    launch(job: Job & Pick<CliRunOptions, 'effort'>): Launched | Promise<Launched>;
+    launch(job: Job & Pick<CliRunOptions, 'effort' | 'hosted'>): Launched | Promise<Launched>;
     reader(job: Job): Reader;
     /**
      * Leads the conversation of a run that has tools of the host. Leave it out for a tool that cannot
@@ -54,11 +65,14 @@ export type CliDefinition = Marks & {
 /** Makes a tool out of what is special about it. */
 export function defineTool(definition: CliDefinition): CliTool {
 
-    const { problems, folders, keep, set, signIn, models: ownModels } = definition;
+    const { problems, folders, keep, set, signIn, login: steps, models: ownModels } = definition;
 
     const { names, fail, problem, explain, startFailure, crash } = problems;
 
-    const surroundings = ({ executable, loginHome, env, runAs }: CliSetup) => cleanEnvironment({ executable, home: loginHome, env, keep, set, runAs });
+    /** Strangers can bring the settings of an organization along, so for them the kernel holds the tool as well. */
+    const userOf = ({ executable, runAs, hosted }: CliSetup) => (runAs && hosted ? confine(runAs, executable, definition.helpers) : runAs);
+
+    const surroundings = ({ executable, loginHome, env, runAs, hosted }: CliSetup) => cleanEnvironment({ executable, home: loginHome, env, keep, set, runAs, hosted });
 
     function confirm({ executable, loginHome }: CliSetup) {
 
@@ -92,9 +106,11 @@ export function defineTool(definition: CliDefinition): CliTool {
         confirm(setup);
         await enter(setup);
 
-        const { executable, runAs } = setup;
+        await refuseOrganization(setup);
 
-        const env = surroundings(setup);
+        const { executable } = setup;
+
+        const [env, runAs] = [surroundings(setup), userOf(setup)];
 
         // First of all, because a version that does not know the question could take it for a prompt and answer it for money.
         const version = await readVersion(definition, { executable, env, runAs }, signal);
@@ -130,13 +146,11 @@ export function defineTool(definition: CliDefinition): CliTool {
 
         confirm(setup);
 
-        const { executable, runAs } = setup;
-
         const runner = createRunner({
-            executable,
+            executable: setup.executable,
             problems,
             model,
-            runAs,
+            runAs: userOf(setup),
             timeoutMs,
             idleMs,
             leaveMs,
@@ -147,8 +161,12 @@ export function defineTool(definition: CliDefinition): CliTool {
             async launch(job) {
 
                 await enter(setup);
+                await refuseOrganization(setup);
 
-                const { env, ...launched } = await definition.launch({ ...job, effort });
+                // A sign-in that cannot be read here could be anybody's.
+                if (setup.hosted && steps && !(await isStored(setup))) throw fail('signedOut');
+
+                const { env, ...launched } = await definition.launch({ ...job, effort, hosted: setup.hosted });
 
                 const whole = { ...surroundings(setup), ...env };
 
@@ -162,10 +180,61 @@ export function defineTool(definition: CliDefinition): CliTool {
             if (!(await inspect(setup, signal)).signedIn) throw fail('signedOut');
         }
 
-        const hosted = definition.talker !== undefined;
+        const hostTools = definition.talker !== undefined;
 
-        return { hostTools: hosted, ownProcess: hosted, models: models ?? (model ? leadWith(model, ownModels) : ownModels), ...runner, probe };
+        return { hostTools, ownProcess: hostTools, models: models ?? (model ? leadWith(model, ownModels) : ownModels), ...runner, probe };
     }
 
-    return { find, check, status, problem, create };
+    /** What the home of the setup says about the sign-in: none, one that may be used, or one of an organization on a server for everybody. */
+    async function lookAtSignIn({ loginHome, hosted }: Pick<CliSetup, 'loginHome' | 'hosted'>): Promise<'none' | 'usable' | 'organization'> {
+
+        const content = steps && (await readStored(loginHome, steps.folder, steps.file));
+
+        if (!steps || typeof content !== 'object' || content === null || !steps.holds(content as CliEvent)) return 'none';
+
+        return hosted && !steps.isPersonal(content as CliEvent) ? 'organization' : 'usable';
+    }
+
+    /** An account can also join an organization after it signed in, so this is asked before every start. */
+    async function refuseOrganization(setup: CliSetup) {
+
+        if (setup.hosted && (await lookAtSignIn(setup)) === 'organization') throw fail('organization');
+    }
+
+    const isStored = async (setup: Pick<CliSetup, 'loginHome' | 'hosted'>) => (await lookAtSignIn(setup)) === 'usable';
+
+    /** The sign-in through the app. It looks for the file in the home of the setup, so it is for a home that only the app uses. */
+    function connect(page: NonNullable<typeof steps>): Pick<CliTool, 'login' | 'isStored'> {
+
+        const begin = defineLogin(problems, page);
+
+        async function login(setup: CliSetup) {
+
+            confirm(setup);
+
+            const { executable, loginHome } = setup;
+
+            return begin({
+                executable,
+                loginHome,
+                runAs: userOf(setup),
+                env: surroundings(setup),
+                async isStored() {
+
+                    await refuseOrganization(setup);
+
+                    return isStored(setup);
+                },
+            });
+        }
+
+        return { login, isStored };
+    }
+
+    async function prove(setup: CliSetup, signal?: AbortSignal) {
+
+        await proveConfined(definition, { executable: setup.executable, env: surroundings(setup), runAs: userOf(setup) }, signal);
+    }
+
+    return { find, check, status, problem, create, prove, ...(steps && connect(steps)) };
 }

@@ -14,6 +14,8 @@ import {
     ConnectionInputZod,
     type ConnectionCheck,
     type ConnectionStatus,
+    type SignIn,
+    SignInCodeZod,
     SendMessageInputZod,
     AddToRunInputZod,
     type AddToRunResult,
@@ -300,7 +302,11 @@ export const appRouter = t.router({
         save: connected.input(ConnectionInputZod).mutation(({ ctx, input, signal }): Promise<ConnectionCheck> => ctx.connections.save(ctx.user, input, signal)),
         remove: connected.mutation(({ ctx }): Promise<ConnectionStatus> => ctx.connections.remove(ctx.user)),
         /** Starts the sign-in of a command line tool. The status carries its page until it ends. */
-        signIn: connected.input(z.object({ provider: CliIdZod })).mutation(({ ctx, input }): Promise<{ url: string }> => ctx.connections.signIn(ctx.user, input.provider)),
+        signIn: connected.input(z.object({ provider: CliIdZod })).mutation(({ ctx, input }): Promise<SignIn> => ctx.connections.signIn(ctx.user, input.provider)),
+        /** Brings the code that the page of a sign-in ends with, where the tool asks for one. */
+        finishSignIn: connected
+            .input(z.object({ code: SignInCodeZod }))
+            .mutation(({ ctx, input }): Promise<ConnectionStatus> => ctx.connections.finishSignIn(ctx.user, input.code)),
         cancelSignIn: connected.mutation(({ ctx }): Promise<ConnectionStatus> => ctx.connections.cancelSignIn(ctx.user)),
     },
     agent: {

@@ -8,7 +8,7 @@ import { createServerStore } from './connection-store.ts';
 import { connectDatabase } from './db.ts';
 import { createServerGrok } from './grok-host.ts';
 import { exitWith, startServer } from './http.ts';
-import { openOperatorTools } from './operator-tools.ts';
+import { openOperatorTools, readUserTools } from './operator-tools.ts';
 
 // The production entry point. For development without the shared database see local.ts.
 
@@ -32,8 +32,12 @@ const root = resolve(config.EXPERIMENTS_ROOT);
 
 const production = process.env.NODE_ENV === 'production';
 
+const userTools = readUserTools(process.env);
+
+// The log says for each tool whether users can sign in to it, and with which version.
 const grok = createServerGrok({
     executable: process.env.GROK_BIN?.trim() || undefined,
+    userTools,
     homes: resolve(process.env.GROK_HOMES?.trim() || join(dirname(root), 'grok-homes')),
     firstUid: config.GROK_UID_BASE,
     production,
@@ -60,6 +64,6 @@ await startServer({
         store: createServerStore(database.db, process.env.SESSION_SECRET?.trim() || undefined),
         server,
         grok,
-        tools: await openOperatorTools(process.env, { firstUid: config.GROK_UID_BASE, production }),
+        tools: await openOperatorTools(process.env, { firstUid: config.GROK_UID_BASE, production, userTools: [...userTools.keys()] }),
     },
 });

@@ -1,7 +1,7 @@
-import { lstat, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import { give } from './cli-process.ts';
+import { confine } from './cli-barrier.ts';
+import { prepareFolder } from './cli-process.ts';
 
 import type { RunAs } from './index.ts';
 
@@ -39,22 +39,11 @@ export function environment(home: string, { apiKey, runtime }: Surroundings = {}
     };
 }
 
+/**
+ * The user of the CLI on a server, for whom the kernel refuses other programs: a team can send its members settings
+ * with hooks and MCP servers. The CLI reads and writes files itself and needs none for a design.
+ */
+export const confined = (runAs: RunAs | undefined, executable: string) => runAs && confine(runAs, executable);
+
 /** Makes sure that the CLI can keep its sign-in in the given home. */
-export async function prepareHome(loginHome: string, runAs?: RunAs) {
-
-    const folder = join(loginHome, '.grok');
-
-    const created = await mkdir(folder, { recursive: true, mode: 0o700 });
-
-    if (!runAs) return;
-
-    // An operator who signed in as root leaves files that the unprivileged user cannot read.
-    if (created) return void (await give(created, runAs));
-
-    const info = await lstat(folder);
-
-    // A link in its place could lead to the sign-in of somebody else.
-    if (!info.isDirectory()) throw new Error('The folder of Grok Build is not a real folder');
-
-    if (info.uid !== runAs.uid) await give(folder, runAs);
-}
+export const prepareHome = (loginHome: string, runAs?: RunAs) => prepareFolder(join(loginHome, '.grok'), runAs);

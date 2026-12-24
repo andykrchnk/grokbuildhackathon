@@ -4,7 +4,7 @@ import { stripVTControlCharacters } from 'node:util';
 
 import { makeFolder, removeFolder } from './cli-folder.ts';
 import { capture, give } from './cli-process.ts';
-import { environment } from './grok-process.ts';
+import { confined, environment } from './grok-process.ts';
 
 import type { RunAs } from './index.ts';
 
@@ -56,7 +56,11 @@ async function tryModels({ executable, runtime, runAs }: Trial, timeoutMs: numbe
 
         if (runAs) await give(home, runAs);
 
-        const { exit, diagnosis, late } = await capture({ executable, args: ['models'], env: environment(home, { runtime }), runAs }, timeoutMs, signal);
+        const { exit, diagnosis, late } = await capture(
+            { executable, args: ['models'], env: environment(home, { runtime }), runAs: confined(runAs, executable) },
+            timeoutMs,
+            signal,
+        );
 
         if (late) throw new Error('the CLI took too long');
 
