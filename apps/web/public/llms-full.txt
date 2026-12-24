@@ -1,0 +1,106 @@
+# TendonAI
+
+> TendonAI is a web app in which AI agents design machines. You describe a mechanism and the test it has to pass. The agents write the CAD model, a physics simulation measures how the machine moves, and the measurements go into the next attempt. It is a demo from a hackathon, not a finished product.
+
+- App: https://tendon.oryks.org
+- Source code: https://github.com/andykrchnk/grokbuildhackathon
+- Short version of this file: https://tendon.oryks.org/llms.txt
+
+## Status
+
+TendonAI is a demo for now. The first version was built in one day at a hackathon, and the team has kept working on it since. Do not use its results as proof that a machine is safe to build.
+
+## Who it is for
+
+Mechanical engineers and hardware teams who want to explore a mechanism before they build a prototype. They can see what an agent changed, how the mechanism moved and which requirements it met.
+
+The idea is to build hardware like software: describe the goal, fix measurable checks, run the design, look at the failures and revise.
+
+## What happens after a prompt
+
+1. **Define the test.** TendonAI reads the targets from the prompt, or asks a planning agent that can only read to choose from the measurements it supports. The checks are then frozen outside the folder the design agent can edit, so the agent cannot make its own test easier.
+2. **Build the mechanism.** The design agent writes the geometry as TypeScript code and describes the parts, materials, joints and motors in a second file. TendonAI checks both files and compiles them into a 3D model in isolation.
+3. **Run the test.** A physics engine simulates forces, collisions, joints and motors. Fixed code scores the recorded motion. The AI model does not decide whether a design passes, and a good-looking picture is not enough.
+4. **Revise and replay.** When a design falls short, the measurements go into the next attempt. A task with a test gets up to three attempts. Every saved attempt can be replayed in the browser and compared with the others.
+
+## What you can do in the app
+
+- Describe a machine in the chat and watch the agents model it in 3D.
+- Let a team of agents work on it: a lead splits the work, and specialists build and review at the same time. This depends on the AI provider.
+- Play the simulation and compare saved attempts on a timeline.
+- Run a stress test on one part. It estimates the stress, the bending and the load at which the part gives way.
+- Change materials.
+- Export the design as STL for 3D printing or as STEP for other CAD programs.
+- Dictate a prompt or talk with the agents.
+
+## A measured example
+
+Prompt: "Design a four-wheel electric rover that travels 5 metres within 10 seconds, climbs a 15-degree ramp and reaches the elevated platform without tipping over."
+
+Grok Build designed a rover that passed on its first scored attempt:
+
+| Check                | Target         | Measured |
+| -------------------- | -------------- | -------- |
+| Forward distance     | at least 5 m   | 8.534 m  |
+| Largest tilt         | at most 30°    | 15.003°  |
+| Travel on platform   | at least 0.3 m | 4.834 m  |
+
+This is one design on one course. It says nothing about how often a new prompt succeeds. The files of this run are public, so anybody can rebuild the rover and repeat the test without an AI account: https://github.com/andykrchnk/grokbuildhackathon/blob/master/docs/DEMO.md
+
+## What it cannot do
+
+- It cannot certify strength, fatigue, manufacturing tolerances or safety.
+- The motion test treats parts as rigid bodies. Passing it says nothing about how strong a part is.
+- The stress test is an estimate for one part under a steady load. It leaves out screws, glue, welds, impact, heat, vibration, wear and how a print is filled.
+- It can only check what it can measure, such as distance, tilt, rotation and size. Other requirements stay marked as unverified.
+- An agent can fail. A task can use up its attempts without a design that passes.
+
+## AI providers
+
+Grok Build runs TendonAI by default. People can connect their own instead. The provider only decides what to design. TendonAI does the engineering itself: it freezes the test, compiles the geometry, runs the simulation and scores the result.
+
+- **Command line tools with your own sign-in:** Grok Build and Claude Code, and as an experiment Codex and Antigravity. On a hosted server the operator decides which of them are available.
+- **Your own API key:** Grok, OpenAI, Claude, Google Gemini or OpenRouter.
+- **A model on your own computer:** any server with an OpenAI-compatible API, such as Ollama or LM Studio. This works only when TendonAI runs on that computer too.
+
+Live designs have been made with Grok Build and with Claude models so far. The other providers have been tested against simulated servers and programs, not yet with real accounts.
+
+## Ways to use it
+
+- **The hosted demo** at https://tendon.oryks.org. You sign in with Google or GitHub and bring your own AI provider. Everybody gets one private project of up to 25 MB.
+- **On your own computer.** You need Node 24, Bun 1.2.20 or newer and pnpm 9.0.2. Clone the repository, then run `pnpm install` and `pnpm demo`. This needs no account, no Docker and no database, and it has no limit on projects. A scripted demo works even without an AI model.
+- **On your own server** for other people, with the Dockerfile in the repository.
+
+## Accounts and privacy
+
+The hosted demo does not ask for an email address and never sees your password at Google or GitHub. It has no ads and no tracking. Projects are private to the account. You can delete the account and everything in it from the account menu. Your messages and designs go to the AI provider you choose. The full text is at https://tendon.oryks.org/privacy
+
+## How it is built
+
+TendonAI is written in TypeScript. The web app uses React and Three.js. The server uses Bun, Hono and tRPC, and stores its data in MongoDB. Replicad builds the CAD geometry, Rapier simulates the motion, and a finite element solver in the repository runs the stress test.
+
+## Where it was built
+
+TendonAI was built at the Grok Build Hackathon Vienna on Friday, December 18, 2026, at the WU Library & Learning Center in Vienna, Austria. The event was planned for 300 builders under the motto "Agents that work". They had six hours, from 12:00 to 18:00, alone or in teams of up to four, to build AI agents that do useful work.
+
+TendonAI won 1st place, the prize for the best AI agent overall. Every project competed for it.
+
+- Event: https://www.cursoraustria.com
+- Results: https://www.cursoraustria.com/results
+
+## The team
+
+Thanks to the people who built TendonAI:
+
+- Andy Kyrychenko
+- Nestor Mikljan
+- Samuel Uličný
+
+## More to read
+
+- Overview with pictures: https://github.com/andykrchnk/grokbuildhackathon/blob/master/README.md
+- Architecture: https://github.com/andykrchnk/grokbuildhackathon/blob/master/ARCHITECTURE.md
+- Experiments and their measurements: https://github.com/andykrchnk/grokbuildhackathon/blob/master/docs/EXPERIMENTS.md
+- Roles of the agents: https://github.com/andykrchnk/grokbuildhackathon/blob/master/docs/GROK.md
+- AI providers: https://github.com/andykrchnk/grokbuildhackathon/blob/master/docs/PROVIDERS.md
+- Questions and problems: https://github.com/andykrchnk/grokbuildhackathon/issues

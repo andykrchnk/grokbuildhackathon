@@ -4,6 +4,7 @@ import { IdentifierZod } from '@repo/types';
 import { SignedIn } from '@/app/providers/SignedIn';
 import { HomePage } from '@/pages/home';
 import { Workspace } from '@/pages/workspace';
+import { canonical } from '@/shared/config/share';
 
 export const Route = createFileRoute('/')({
     validateSearch: (search): { design?: string; experiment?: string } => ({
@@ -17,5 +18,10 @@ function IndexPage() {
 
     const { design, experiment } = Route.useSearch();
 
-    return <SignedIn>{design || experiment ? <Workspace /> : <HomePage />}</SignedIn>;
+    return (
+        <>
+            <link rel="canonical" href={canonical('/')} />
+            <SignedIn>{design || experiment ? <Workspace /> : <HomePage />}</SignedIn>
+        </>
+    );
 }

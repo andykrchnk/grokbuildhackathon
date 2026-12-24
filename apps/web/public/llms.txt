@@ -1,0 +1,39 @@
+# TendonAI
+
+> TendonAI is a web app in which AI agents design machines. You describe a mechanism and the test it has to pass. The agents write the CAD model, a physics simulation measures how the machine moves, and the measurements go into the next attempt. It is a demo from a hackathon, not a finished product.
+
+- **Who it is for:** mechanical engineers and hardware teams who want to explore a mechanism before they build a prototype.
+- **What you get:** a 3D model that moves in the simulation, a measured result for each check, and files for 3D printing (STL) and other CAD programs (STEP).
+- **What it runs on:** Grok Build by default. People can connect another AI provider with their own key or sign-in.
+- **What it does not do:** it does not certify strength, fatigue, manufacturing tolerances or safety. Checks it does not support stay marked as unverified.
+- **How to try it:** sign in at https://tendon.oryks.org with Google or GitHub, or run it on your own computer without an account.
+
+### Where it comes from
+
+TendonAI was built at the Grok Build Hackathon Vienna on Friday, December 18, 2026, at the WU Library & Learning Center in Vienna, Austria. The event was planned for 300 builders, who had six hours to build AI agents that do useful work. TendonAI won 1st place, the prize for the best AI agent overall.
+
+### The team
+
+Thanks to the people who built it: Andy Kyrychenko, Nestor Mikljan and Samuel Uličný.
+
+## Start here
+
+- [Everything about TendonAI in one file](https://tendon.oryks.org/llms-full.txt): how it works, a measured example, limits, AI providers, accounts, the hackathon and the team
+- [README](https://raw.githubusercontent.com/andykrchnk/grokbuildhackathon/master/README.md): overview with pictures, and how to run it on your own computer
+- [App](https://tendon.oryks.org/): the hosted demo, which needs a sign-in
+- [Source code](https://github.com/andykrchnk/grokbuildhackathon): the public repository on GitHub
+
+## Documentation
+
+- [Architecture](https://raw.githubusercontent.com/andykrchnk/grokbuildhackathon/master/ARCHITECTURE.md): how a prompt becomes a tested design, and what runs where
+- [Demo](https://raw.githubusercontent.com/andykrchnk/grokbuildhackathon/master/docs/DEMO.md): rebuild the recorded rover and repeat its test
+- [Experiments](https://raw.githubusercontent.com/andykrchnk/grokbuildhackathon/master/docs/EXPERIMENTS.md): measured results, with live model decisions and scripted runs kept apart
+- [Grok Build](https://raw.githubusercontent.com/andykrchnk/grokbuildhackathon/master/docs/GROK.md): the roles of the agents and what each of them may do
+- [AI providers](https://raw.githubusercontent.com/andykrchnk/grokbuildhackathon/master/docs/PROVIDERS.md): what you can connect and where a key is kept
+
+## Optional
+
+- [Engineering contracts](https://raw.githubusercontent.com/andykrchnk/grokbuildhackathon/master/docs/engineering.md): file formats, units, limits and API details
+- [Sign-in on your own server](https://raw.githubusercontent.com/andykrchnk/grokbuildhackathon/master/docs/SIGN_IN.md): turning on Google and GitHub
+- [Privacy](https://tendon.oryks.org/privacy): what the hosted demo stores about a person
+- [Hackathon results](https://www.cursoraustria.com/results): the winners of the Grok Build Hackathon Vienna
