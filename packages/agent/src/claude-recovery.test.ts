@@ -230,7 +230,8 @@ test('the probe is one short question to the chosen model', async () => {
     });
 
     await expect(offline.probe!()).rejects.toMatchObject({ code: 'unreachable' });
-    await expect(offline.probe!(AbortSignal.timeout(20))).rejects.toMatchObject({ code: 'timed_out' });
+    // It is tried twice. A plain time limit does not survive the first try in Bun 1.3.14.
+    await expect(offline.probe!(AbortSignal.any([AbortSignal.timeout(20)]))).rejects.toMatchObject({ code: 'timed_out' });
 });
 
 test('an answer cut off by the output limit is discarded and continued in smaller steps', async () => {

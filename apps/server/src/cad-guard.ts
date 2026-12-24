@@ -1,6 +1,8 @@
 import { $$harness, type DesignSandbox } from '@repo/harness';
 import type { DesignSource } from '@repo/types';
 
+import { timeLimit } from './time-limit.ts';
+
 // The server waits for the answer before it lets anybody in.
 const TIME_LIMIT = 14000;
 
@@ -60,7 +62,7 @@ export async function checkCadIsolation(
 
     if (env.CAD_RUNTIME !== 'process' || (!root && env.NODE_ENV !== 'production')) return undefined;
 
-    const signal = AbortSignal.timeout(TIME_LIMIT);
+    const signal = timeLimit(TIME_LIMIT);
 
     try {
 

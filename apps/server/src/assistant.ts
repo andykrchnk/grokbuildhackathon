@@ -48,6 +48,7 @@ import { jsonIn } from './json-answer.ts';
 import { locate } from './locate.ts';
 import { $$messages, type MessageDocument } from './messages.ts';
 import { providerFailure, requireProvider, toSource, type ProviderSource } from './provider-source.ts';
+import { timeLimit } from './time-limit.ts';
 
 import type { Db } from 'mongodb';
 import type { ServerContext } from './router.ts';
@@ -857,7 +858,7 @@ export function createAssistant(providers: AgentProvider | ProviderSource, timeo
             effort: 'low',
             maxTokens: 4000,
             schema: suggestionSchema,
-            signal: AbortSignal.timeout(timeouts.suggest),
+            signal: timeLimit(timeouts.suggest),
         });
 
         const suggestions = readSuggestions(answer);
@@ -938,7 +939,7 @@ export function createAssistant(providers: AgentProvider | ProviderSource, timeo
 
         const controller = new AbortController();
 
-        const limit = AbortSignal.any([controller.signal, AbortSignal.timeout(timeouts.complete), ...(signal ? [signal] : [])]);
+        const limit = timeLimit(timeouts.complete, controller.signal, signal);
 
         // An empty draft only looks at what is stored.
         const leave = empty ? () => undefined : ctx.places.take(ctx.workspace, 'complete');
@@ -1008,7 +1009,7 @@ export function createAssistant(providers: AgentProvider | ProviderSource, timeo
             return ctx.sessions.enhance(text, ctx.user);
         }
 
-        const limit = AbortSignal.timeout(timeouts.enhance);
+        const limit = timeLimit(timeouts.enhance);
 
         try {
 
@@ -1069,7 +1070,7 @@ export function createAssistant(providers: AgentProvider | ProviderSource, timeo
 
         const controller = new AbortController();
 
-        const timeout = AbortSignal.timeout(timeouts.talk);
+        const timeout = timeLimit(timeouts.talk);
 
         const limit = AbortSignal.any([controller.signal, timeout, ...(signal ? [signal] : [])]);
 
@@ -1140,7 +1141,7 @@ export function createAssistant(providers: AgentProvider | ProviderSource, timeo
                     effort: 'low',
                     maxTokens: 1000,
                     schema: nameSchema,
-                    signal: AbortSignal.timeout(timeouts.name),
+                    signal: timeLimit(timeouts.name),
                 });
 
                 // An empty name means the prompt says nothing about what to build; the next one may.
