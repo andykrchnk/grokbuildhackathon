@@ -6,7 +6,7 @@ import { expect, test } from 'bun:test';
 import type { AgentEvent, AgentRequest } from '@repo/types';
 
 import { alive, computer, END, events, failure, say, script, SIGNED_OUT, UNKNOWN_FLAG } from './grok-fixture.ts';
-import { $$agent, $$grok } from './index.ts';
+import { $$agent, $$grok, type HostTool } from './index.ts';
 
 type Settings = { run?: string; models?: string; timeoutMs?: number; idleMs?: number; leaveMs?: number; apiKey?: string; model?: string; request?: Partial<AgentRequest> };
 
@@ -183,6 +183,31 @@ test('a reviewer can only read, and a key runs without the sign-in', async () =>
 
     expect(env).toContain('XAI_API_KEY=xai-key');
     expect(env).not.toContain('HOME=' + grok.root + '\n');
+});
+
+test('a key has no tools of the host, because its runs are single prompts', async () => {
+
+    await using grok = await studio({ run: KEEP + events(text('Done.'), END), apiKey: 'xai-key' });
+
+    expect(grok.provider.hostTools).toBe(false);
+
+    const check: HostTool = {
+        name: 'check_design',
+        description: 'Checks the design.',
+        inputSchema: { type: 'object', properties: {} },
+        run: () => Promise.resolve({ text: 'Fine.' }),
+    };
+
+    for await (const event of $$agent.run($$agent.create(grok.provider), grok.input, [check])) grok.seen.push(event);
+
+    expect(grok.seen.at(-1)).toMatchObject({ type: 'agent.message', message: 'Done.' });
+
+    const args = (await kept(grok.workspace, 'args')).split('\n');
+
+    expect(args).toContain('--prompt-file');
+    expect(args).not.toContain('agent');
+    expect(args.join(' ')).toContain('--deny MCPTool');
+    expect(args.join(' ')).not.toContain('check_design');
 });
 
 const stopped = (stopReason: string) => events(text('Working'), { type: 'end', stopReason });

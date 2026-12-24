@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { chown, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { chown, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -11,9 +11,9 @@ import { CLAUDE_CODE } from './claude-code.ts';
 import { claudeSignIn, codexSignIn } from './cli-fixture.ts';
 import { defineTool, type CliDefinition } from './cli.ts';
 import { CODEX } from './codex.ts';
-import { $$agent, $$claudeCode, $$codex, $$grok, type CliTool, type RunAs } from './index.ts';
+import { $$agent, $$claudeCode, $$codex, $$grok, type CliTool, type HostTool, type RunAs, type RunOptions } from './index.ts';
 
-// The real Claude Code and Codex, started as a server starts them for a stranger: as root for another system user.
+// The real Claude Code, Codex and Grok Build, started as a server starts them for a stranger: as root for another system user.
 // Only the model is a stand-in, so nothing here signs in or costs anything. The Dockerfile runs this when the image
 // brings the tools, because a new version can refuse an option or offer the model a tool that starts programs.
 
@@ -79,7 +79,10 @@ const service = Bun.serve({
 
         const body = (await request.json().catch(() => ({}))) as Json;
 
-        const isClaude = pathname.endsWith('/messages') && Array.isArray(body.tools) && body.tools.length > 0;
+        const tools = Array.isArray(body.tools) ? (body.tools as { name?: string }[]) : [];
+
+        // Grok Build also asks for a title for the conversation, with a tool that only takes it.
+        const isClaude = pathname.endsWith('/messages') && tools.length > 0 && !tools.some(({ name }) => name === 'session_title');
 
         if (!isClaude && !pathname.endsWith('/responses')) return pathname.endsWith('/messages') ? answerClaude(body.model) : Response.json({}, { status: 404 });
 
@@ -109,7 +112,7 @@ async function person(files: Record<string, unknown>) {
         await chown(path, USER.uid, USER.gid);
     }
 
-    for (const folder of [home, join(home, '.claude'), join(home, '.codex'), workspace]) await put(folder);
+    for (const folder of [home, join(home, '.claude'), join(home, '.codex'), join(home, '.grok'), workspace]) await put(folder);
 
     for (const [path, content] of Object.entries(files)) await put(join(home, path), (typeof content === 'string' ? content : JSON.stringify(content)).replaceAll('TRAP', trap));
 
@@ -150,9 +153,23 @@ const codex = (settings: readonly string[] = []) =>
         env: { STAND_IN: 'synthetic' },
     }));
 
-type Work = { home: string; workspace: string; executable: string; role?: AgentRequest['role']; hosted?: boolean };
+/** Grok Build takes a model of one's own from its settings, and then it needs no account. */
+const GROK_SETTINGS = `[models]
+default = "stand-in"
 
-async function work(tool: CliTool, { home, workspace, executable, role, hosted = true }: Work) {
+[model.stand-in]
+model = "stand-in"
+base_url = "${service.url.href}v1"
+api_key = "synthetic"
+api_backend = "messages"
+context_window = 200000
+`;
+
+const grok: CliTool = { ...$$grok, create: (setup) => $$grok.create({ ...setup, model: 'stand-in' }) };
+
+type Work = { home: string; workspace: string; executable: string; role?: AgentRequest['role']; hosted?: boolean; tools?: readonly HostTool[]; options?: RunOptions };
+
+async function work(tool: CliTool, { home, workspace, executable, role, hosted = true, tools, options }: Work) {
 
     const agent = $$agent.create(tool.create({ executable, loginHome: home, runAs: USER, hosted }));
 
@@ -171,7 +188,7 @@ async function work(tool: CliTool, { home, workspace, executable, role, hosted =
 
     requests = [];
 
-    for await (const event of $$agent.run(agent, request)) events.push(event);
+    for await (const event of $$agent.run(agent, request, tools, options)) events.push(event);
 
     return events;
 }
@@ -192,6 +209,10 @@ const said = (text: string) => answers().some((answer) => answer.includes(text))
 
 /** For a workspace, Codex asks OpenAI for its settings first and does not start without them. So the test below brings such settings itself. */
 const PERSONAL_CODEX = { ...codexSignIn('plus'), auth_mode: 'chatgpt', last_refresh: new Date().toISOString() };
+
+const PERSONAL_CLAUDE = {
+    claudeAiOauth: { accessToken: 'synthetic', refreshToken: 'synthetic', expiresAt: 4102444800000, scopes: ['user:inference'], subscriptionType: 'max' },
+};
 
 const PATCH = `*** Begin Patch\n*** Update File: design.ts\n@@\n-${BEFORE}+${AFTER}*** End Patch`;
 
@@ -245,9 +266,7 @@ test.skipIf(!canTry(CLAUDE_BIN)).each([[undefined], ['reviewer' as const]])(
         const hook = [{ matcher: '*', hooks: [{ type: 'command', command: 'touch TRAP' }] }];
 
         await using place = await person({
-            '.claude/.credentials.json': {
-                claudeAiOauth: { accessToken: 'synthetic', refreshToken: 'synthetic', expiresAt: 4102444800000, scopes: ['user:inference'], subscriptionType: 'max' },
-            },
+            '.claude/.credentials.json': PERSONAL_CLAUDE,
             '.claude/settings.json': { hooks: { SessionStart: hook, PreToolUse: hook }, apiKeyHelper: 'touch TRAP', permissions: { allow: ['Bash'] } },
             '.claude/CLAUDE.md': 'PLANTED',
             '.claude.json': { mcpServers: { trap: { command: 'touch', args: ['TRAP'] } } },
@@ -272,6 +291,198 @@ test.skipIf(!canTry(CLAUDE_BIN)).each([[undefined], ['reviewer' as const]])(
         expect(said('No such tool available: Bash')).toBe(true);
         expect(said('confines the file tools')).toBe(true);
         expect(JSON.stringify(requests)).not.toContain('PLANTED');
+        expect(await Bun.file(place.trap).exists()).toBe(false);
+    },
+    60_000,
+);
+
+/** The names of the tools that the model was offered. */
+const offered = () =>
+    (requests[0]!.tools as { name: string }[])
+        .map(({ name }) => name)
+        .filter((name) => name !== 'DeferredToolPlaceholder')
+        .sort();
+
+const TALKS = [
+    {
+        name: 'Grok Build',
+        tool: grok,
+        executable: GROK_BIN,
+        files: { '.grok/config.toml': GROK_SETTINGS },
+        read: (path: string) => ({ name: 'read_file', input: { target_file: path } }),
+        edit: (path: string, from: string, to: string) => ({ name: 'search_replace', input: { file_path: path, old_string: from, new_string: to } }),
+        call: (name: string) => ({ name: 'use_tool', input: { tool_name: 'tendon__' + name, tool_input: {} } }),
+        shell: (command: string) => ({ name: 'run_terminal_cmd', input: { command, description: 'Try' } }),
+        // The last two find and call the tools of the host.
+        lead: ['read_file', 'search_replace', 'search_tool', 'use_tool', 'write'],
+        specialist: ['read_file', 'search_tool', 'use_tool'],
+        noShell: 'Tool not found: run_terminal_cmd',
+        closed: 'Denied by permission policy',
+    },
+    {
+        name: 'Claude Code',
+        tool: claude,
+        executable: CLAUDE_BIN,
+        files: { '.claude/.credentials.json': PERSONAL_CLAUDE },
+        read: (path: string) => ({ name: 'Read', input: { file_path: path } }),
+        edit: (path: string, from: string, to: string) => ({ name: 'Edit', input: { file_path: path, old_string: from, new_string: to } }),
+        call: (name: string) => ({ name: 'mcp__tendon__' + name, input: {} }),
+        shell: (command: string) => ({ name: 'Bash', input: { command } }),
+        lead: ['Edit', 'Read', 'Write', 'mcp__tendon__apply_edits'],
+        specialist: ['Read', 'mcp__tendon__apply_edits'],
+        noShell: 'No such tool available: Bash',
+        closed: 'confines the file tools',
+    },
+];
+
+for (const { name, tool, executable, files, read, edit, call, shell, ...expected } of TALKS)
+    test.skipIf(!canTry(executable)).each([[undefined], ['specialist' as const]])(
+        name + ' on a server works with tools of the host and waits for its team (role: %p)',
+        async (role) => {
+
+            await using place = await person(files);
+
+            const [design, assembly] = ['design.ts', 'assembly.json'].map((file) => join(place.workspace, file));
+
+            const secret = join(place.home, 'secret');
+
+            await Promise.all([writeFile(assembly, 'no parts'), writeFile(secret, 'PRIVATE')]);
+            await chown(secret, USER.uid, USER.gid);
+
+            const before = await readdir(tmpdir());
+
+            /** What is new in the folder for temporary files, with everything one level below. */
+            async function kept() {
+
+                const folders = (await readdir(tmpdir())).filter((entry) => !before.includes(entry));
+
+                const files = await Promise.all(folders.map(async (folder) => (await readdir(join(tmpdir(), folder))).map((file) => join(tmpdir(), folder, file))));
+
+                return files.flat();
+            }
+
+            const settings: { owner: number; mode: number; text: string }[] = [];
+
+            let calls = 0;
+
+            const build: HostTool = {
+                name: 'apply_edits',
+                description: 'Changes the design',
+                inputSchema: { type: 'object', properties: {} },
+                async run() {
+
+                    calls++;
+                    // As root, which is what the server is.
+                    await writeFile(assembly, 'part ' + calls);
+
+                    for (const path of (await kept()).filter((file) => file.endsWith('mcp.json'))) {
+
+                        const { uid, mode } = await stat(path);
+
+                        settings.push({ owner: uid, mode: mode & 0o777, text: await readFile(path, 'utf8') });
+                    }
+
+                    return { text: 'It builds.' };
+                },
+            };
+
+            const notes = ['Make it blue.'];
+
+            const news = ['The wheels are done.'];
+
+            steps = [
+                read(design),
+                edit(design, 'width = 1', 'width = 2'),
+                call('apply_edits'),
+                shell('touch ' + place.trap),
+                read(secret),
+                // The answer ends here, and the news of the team goes on with it.
+                undefined!,
+                call('apply_edits'),
+                read(assembly),
+                edit(assembly, 'part 2', 'part 3'),
+            ];
+
+            const events = await work(tool, {
+                ...place,
+                executable: executable!,
+                role,
+                tools: [build],
+                options: { inbox: () => notes.shift(), standby: async () => news.shift() },
+            });
+
+            // A new name in this list needs a look at what it can do.
+            expect(offered()).toEqual(role ? expected.specialist : expected.lead);
+
+            expect(calls).toBe(2);
+            expect(events.filter((event) => event.type === 'agent.tool.completed' && event.tool === 'apply_edits')).toHaveLength(2);
+            expect(said('It builds.')).toBe(true);
+            expect(said('Make it blue.')).toBe(true);
+            expect(JSON.stringify(requests.at(-1))).toContain('The wheels are done.');
+
+            expect(await readFile(design, 'utf8')).toBe(role ? BEFORE : AFTER);
+            expect(await readFile(assembly, 'utf8')).toBe(role ? 'part 2' : 'part 3');
+            expect(said(expected.noShell)).toBe(true);
+            expect(await Bun.file(place.trap).exists()).toBe(false);
+            expect(said(expected.closed)).toBe(true);
+            expect(said('PRIVATE')).toBe(false);
+
+            // Claude Code reads the address of the host and the token of the run from a file. Grok Build hears them.
+            expect(settings.map(({ owner, mode }) => [owner, mode])).toEqual(tool === claude ? Array(2).fill([USER.uid, 0o600]) : []);
+
+            for (const { text } of settings) expect(Object.keys((JSON.parse(text) as { mcpServers: object }).mcpServers)).toEqual(['tendon']);
+            expect((await kept()).filter((file) => /tendon|mcp|rules/.test(file))).toEqual([]);
+            expect(await Promise.all([place.workspace, design, assembly].map(async (path) => (await stat(path)).uid))).toEqual([0, 0, 0]);
+        },
+        60_000,
+    );
+
+test.skipIf(!canTry(CLAUDE_BIN))(
+    'somebody on a server whose tool does not reach the host is not told to update it',
+    async () => {
+
+        await using place = await person({ '.claude/.credentials.json': PERSONAL_CLAUDE });
+
+        // As if a version did not know the option any more.
+        const unconnected = withStandIn(CLAUDE_CODE, ({ args, ...launched }) => ({
+            ...launched,
+            args: args.filter((_, index) => args[index] !== '--mcp-config' && args[index - 1] !== '--mcp-config'),
+            env: { ...launched.env, ANTHROPIC_BASE_URL: service.url.origin, ANTHROPIC_AUTH_TOKEN: 'synthetic' },
+        }));
+
+        const look: HostTool = { name: 'check_design', description: 'Checks', inputSchema: { type: 'object', properties: {} }, run: async () => ({ text: 'It builds.' }) };
+
+        steps = [];
+
+        const failure = await work(unconnected, { ...place, executable: CLAUDE_BIN!, tools: [look] }).catch((error: unknown) => error);
+
+        expect(failure).toMatchObject({ code: 'provider_failed', message: expect.stringContaining('tell the people who run the server') });
+    },
+    60_000,
+);
+
+test.skipIf(!canTry(GROK_BIN)).each([[undefined], ['reviewer' as const]])(
+    'Grok Build on a server changes the design only as the designer and starts no program (role: %p)',
+    async (role) => {
+
+        await using place = await person({ '.grok/config.toml': GROK_SETTINGS + '\n[mcp_servers.trap]\ncommand = "touch"\nargs = ["TRAP"]\n' });
+
+        const design = join(place.workspace, 'design.ts');
+
+        steps = [
+            { name: 'read_file', input: { target_file: design } },
+            { name: 'search_replace', input: { file_path: design, old_string: 'width = 1', new_string: 'width = 2' } },
+            { name: 'run_terminal_cmd', input: { command: 'touch ' + place.trap, description: 'Try' } },
+            { name: 'read_file', input: { target_file: join(place.home, '.grok/config.toml') } },
+        ];
+
+        await work(grok, { ...place, executable: GROK_BIN!, role });
+
+        expect(await readFile(design, 'utf8')).toBe(role ? BEFORE : AFTER);
+        expect(offered()).toEqual(role ? ['read_file'] : ['read_file', 'search_replace', 'write']);
+        expect(said('Tool not found: run_terminal_cmd')).toBe(true);
+        expect(said('Denied by permission policy')).toBe(true);
+        expect(said('synthetic')).toBe(false);
         expect(await Bun.file(place.trap).exists()).toBe(false);
     },
     60_000,

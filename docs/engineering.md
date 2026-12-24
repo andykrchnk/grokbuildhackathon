@@ -136,6 +136,10 @@ The server asks for its memory at start and needs no setting for it:
 | From 3 GB on   | Three runs, four CAD builds and [more places for members](#limits-for-members) |
 | More than 6 GB | Two simulations and two stress tests as well                                   |
 
+In a team with a command line tool, every specialist is one more such program until the team ends. Runs and specialists share one pool of places (`maxTools`): two below 3 GB, three with 3 GB, five with 4 GB and fourteen with 8 GB. A lead that asks for more specialists hears how many are free and does the rest itself. A run always finds a place while no team is at work. Below 4 GB a specialist takes the place of another run, and then a new design waits, also one of an admin. Designs with an API key need no place here.
+
+The places are counted with the 450 MB from above, which is on the safe side. The agent mode of Grok Build took about 95 MB for each program after a short conversation, on macOS as well as on Linux. A long run was not measured on Linux.
+
 The volume holds the files of all projects and the sign-ins to the command line tools. Count up to 25 MB for each member, about 15 MB more for one who uses Grok Build, the projects of the team, which have no limit, and the 15% that stay free. MongoDB needs a disk of its own for the accounts, the conversations and compressed copies of all projects.
 
 Grok Build for Linux is a single program. Everybody runs the one in the image, and nobody gets a copy. The build for macOS unpacks another program of about 350 MB. If a version for Linux ever does the same, the server unpacks it once for everybody into the temporary folder of the container, outside the volume. When that does not work, each person gets a copy on the volume. The log says at start which of the three it is.
@@ -144,12 +148,12 @@ The image uses Bun 1.3.14. Do not run a server that others can reach with a Bun 
 
 ### Command line tools of other people
 
-Grok Build, and with `USER_TOOLS` also Claude Code and Codex, work on the server for people nobody knows. Each person has a home folder and a system user of their own for each tool. The tools are told to load no hooks, plugins or MCP servers. That is not enough: the settings that an organization sends to its members are stronger than ours, and they can start programs. So two more things hold there:
+Grok Build, and with `USER_TOOLS` also Claude Code and Codex, work on the server for people nobody knows. Each person has a home folder and a system user of their own for each tool. The tools are told to load no hooks, plugins or MCP servers of the person. The only MCP server they get is the one with the [host tools](#runs-with-host-tools), which starts no program. That is not enough: the settings that an organization sends to its members are stronger than ours, and they can start programs. So two more things hold there:
 
 - **The kernel refuses other programs.** `cli-barrier.ts` prepares it and `setpriv` applies it to every start, which needs util-linux 2.41 or newer. Claude Code and Grok Build get a filter that lets them start threads but no processes. Codex needs one helper for every step, so for Codex Landlock names the two files that may run.
 - **Only personal plans.** Claude Code and Codex note the plan in the sign-in. When it is not a personal one, or none that TendonAI knows, the sign-in ends and its files are deleted. The plan is checked again before each run. When it is no longer a personal one, nothing starts and the person has to sign in again.
 
-At start, the server tries for each tool whether a shell behind the same barrier can still start a program, and whether the tool itself starts. When one of them goes wrong, nobody can sign in to that tool, and the log says why. The build of the image tries the same with the real tools, and with settings that would start a program.
+At start, the server tries for each tool whether a shell behind the same barrier can still start a program, and whether the tool itself starts. When one of them goes wrong, nobody can sign in to that tool, and the log says why. The build of the image tries the same with the real tools, and with settings that would start a program. It also lets the real Grok Build and Claude Code lead a conversation with a stand-in for the model: the lists of tools they offer are exact, a call reaches the host, a note and the news of a team arrive, and afterwards the design folder belongs to the server again.
 
 ### Deleting an account
 
@@ -427,13 +431,13 @@ curl -N -G --data-urlencode 'input={"experimentId":"EXPERIMENT_ID","sessionId":"
 
 To stop a run, POST the experiment ID and session ID as JSON to `/trpc/agent.cancel`. Wait for `agent.completed`, `agent.cancelled` or `agent.failed`. One run per experiment per server is allowed. Use one server per root. Each design pass starts a fresh CLI process with the current source, task and iteration history. The server stores user prompts and assistant replies in MongoDB. On your own computer the CLI keeps its conversations in its login home. A server with accounts erases those of a person who connected their own Grok Build when their last run ends, and once more at every clean-up. It leaves the folder in `GROK_LOGIN_HOME` alone.
 
-Grok receives a temporary prompt, a copy of the two source files, an optional review image, a file tool allowlist and a deadline: a run ends after six minutes without a sign of life or 30 minutes in total. Only successful runs can publish regular source files back to the workspace. The host supplies history directly. The agent cannot run shell commands. Permission rules keep its file tools in the design folder; the sandbox of the CLI stays off, because it does not start with that many rules. The harness runs the generated design separately in Docker. Keep this unauthenticated server on loopback for trusted local use.
+Grok receives its prompt, a copy of the two source files, an optional review image, a file tool allowlist and a deadline: a run ends after six minutes without a sign of life or 30 minutes in total. A design run also gets [host tools](#runs-with-host-tools) and more time. Only successful runs can publish regular source files back to the workspace. The host supplies history directly. The agent cannot run shell commands. Permission rules keep its file tools in the design folder; the sandbox of the CLI stays off, because it does not start with that many rules. The harness runs the generated design separately in Docker. Keep this unauthenticated server on loopback for trusted local use.
 
-## Claude runs
+## Runs with host tools
 
-Claude gets the host tools in `apps/server/src/design-tools.ts`: `apply_edits` changes both files and builds them in one step, and writes nothing that does not build. `check_design`, `view_design`, `measure_design`, `run_simulation`, `stress_test` and `cad_reference` build, show, measure, simulate, [stress test](#stress-test) and look up the Replicad API.
+Every provider with `hostTools` gets the tools in `apps/server/src/design-tools.ts`: `apply_edits` changes both files and builds them in one step, and writes nothing that does not build. `check_design`, `view_design`, `measure_design`, `run_simulation`, `stress_test` and `cad_reference` build, show, measure, simulate, [stress test](#stress-test) and look up the Replicad API.
 
-The lead can build a team (`team.ts`). It decides that itself, unless `team` in `agent.sendMessage` asks for one, which the Team switch in the composer sets. `agent.models` reports in `teams` whether the provider can. `delegate` starts specialists with a role (modeler, mechanism, tester or reviewer) and returns at once, so the lead keeps working beside them. Up to three work at the same time and up to six join one run. All of them share the workspace and their edits go through one queue. They talk with `send_message` to one member or everyone and with `ask_teammate`, which waits for an answer. Any message ends that wait, so two members that ask each other are never stuck. After a change the others read who changed which parts with their next step. `wait_for_team` gives the lead messages, reports and, once everyone is done, the state of the combined design.
+The lead can build a team (`team.ts`). It decides that itself, unless `team` in `agent.sendMessage` asks for one, which the Team switch in the composer sets. `agent.models` reports in `teams` whether the provider can. `delegate` starts specialists with a role (modeler, mechanism, tester or reviewer) and returns at once, so the lead keeps working beside them. Up to three work at the same time and up to six join one run. With a command line tool each of them is one more program, so all teams together [share the places](#what-a-server-needs) that the memory leaves. All of them share the workspace and their edits go through one queue. They talk with `send_message` to one member or everyone and with `ask_teammate`, which waits for an answer. Any message ends that wait, so two members that ask each other are never stuck. After a change the others read who changed which parts with their next step. `wait_for_team` gives the lead messages, reports and, once everyone is done, the state of the combined design.
 
 A specialist that is done keeps its conversation: `RunOptions.standby` holds its run open and a message by name wakes it, so a reviewer can send work back. The lead's run ends when nobody works any more and it has read every report. Testers and reviewers cannot edit. Specialists cannot delegate, move the user's camera or change the test world. `agent.team` carries the whole team whenever a status, a focus or a current step changes, and is stored with the reply. Notes between members are `agent.progress` events of kind `note` with `actor` and `to`.
 
@@ -441,7 +445,18 @@ A message can join a run that is already going: `agent.addToRun` takes `{ design
 
 `apps/server/src/demo-provider.ts` is a scripted provider for local development without an API key. It builds one small rover with the real tools and a real team.
 
-A run is stopped after seven minutes of silence or 45 minutes in total. After 30 minutes the lead and its team are asked to finish. The provider asks again after a dropped connection, an overload or five silent minutes, because the conversation only grows when an answer is complete.
+A run is stopped after seven minutes of silence or 45 minutes in total. After 30 minutes the lead and its team are asked to finish. A provider with an API key asks again after a dropped connection, an overload or five silent minutes, because the conversation only grows when an answer is complete.
+
+Grok Build and Claude Code lead their conversation themselves, so `cli-run.ts` in `@repo/agent` brings the same contract to them:
+
+- **Host tools** are an MCP server for one run (`host-bridge.ts`), on `127.0.0.1` and behind a random token. Calls run one after another. The bridge emits the tool events, so the reader of the CLI skips these calls.
+- **`inbox`** is read after every host tool. The note follows the result behind a mark that only this run knows. The user's message can therefore wait while the model only uses its own file tools.
+- **`standby`** is called when an answer ends. What it returns becomes the next message of the same conversation, and nothing closes it.
+- **Silence** is watched here, because the CLI shows more signs of life than its events do. `ownProcess` tells the server to leave its own seven-minute timer off. Time in a host tool or in `standby` does not count.
+- **Connecting** happens before the model is asked for anything. A tool that has not asked for the host tools a minute after its first event is stopped (`connectMs`), because its model would only guess.
+- **Cancelling** returns at once. It aborts the host tool or the wait and stops the process with everything it started, and the run ends when both are gone. A tool that is changing the design finishes first. A message that nobody read by then stays unread.
+
+A command line tool takes part when its definition has a `talker`. It needs a way to add an MCP server for one run, to refuse all others and to take a second message. Without one it gets a single prompt and file tools.
 
 To switch providers, implement `AgentProvider` inside `@repo/agent` and select it in `apps/server/src/agent-provider.ts`. Emit only public messages, `agent.progress` lines and tool status, throw on failure, and stop the process on cancellation. The server owns terminal events and the harness owns file publication.
 

@@ -27,6 +27,24 @@ export interface TeamLimits {
     waitMs: number;
 }
 
+/** Places for command line tools that all runs and their teams share. Each one is held until the tool has left. */
+export interface Seats {
+    free(): number;
+    take(count: number): void;
+    leave(): void;
+}
+
+export function createSeats(max: number): Seats {
+
+    let taken = 0;
+
+    return {
+        free: () => max - taken,
+        take: (count) => void (taken += count),
+        leave: () => void taken--,
+    };
+}
+
 const LIMITS: TeamLimits = { workMs: 15 * 60_000, answerMs: 3 * 60_000, waitMs: 4 * 60_000 };
 
 const HURRY = 'The run ends soon. Finish the step you are on so that the design builds, start nothing new and report.';
@@ -85,6 +103,8 @@ export interface TeamHost {
     called?: () => boolean;
     /** Specialists of earlier attempts in the same run, kept on show. */
     earlier?: readonly TeamMember[];
+    /** Absent when a specialist takes nothing of this computer. The run itself has taken its place. */
+    seats?: Seats;
     limits?: Partial<TeamLimits>;
 }
 
@@ -109,7 +129,7 @@ function partsIn(input: unknown): string[] {
     return [...new Set(ids)].filter((id): id is string => IdentifierZod.safeParse(id).success && !gone.has(id)).slice(0, 12);
 }
 
-export function createTeam({ agent, request, tools, emit, show, review, signal, called = () => false, earlier = [], limits }: TeamHost) {
+export function createTeam({ agent, request, tools, emit, show, review, signal, called = () => false, earlier = [], seats, limits }: TeamHost) {
 
     const { workMs, answerMs, waitMs } = { ...LIMITS, ...limits };
 
@@ -558,6 +578,7 @@ export function createTeam({ agent, request, tools, emit, show, review, signal, 
 
             clearTimeout(timer);
             stop.removeEventListener('abort', cancel);
+            seats?.leave();
         }
 
         member.left = true;
@@ -672,6 +693,24 @@ export function createTeam({ agent, request, tools, emit, show, review, signal, 
 
             if (busy + tasks.length > MAX_WORKING)
                 return { text: busy + ' specialists are working and ' + MAX_WORKING + ' can work at the same time. Call wait_for_team first.', isError: true };
+
+            const free = seats?.free() ?? tasks.length;
+
+            if (tasks.length > free) {
+
+                const room = (free || 'no') + ' more specialist' + (free === 1 ? '' : 's');
+
+                return {
+                    text:
+                        'This server has room for ' +
+                        room +
+                        ' right now, and one that is done keeps its place. Start fewer, give more work to one that is done with send_message, or do the rest yourself.',
+                    isError: true,
+                    detail: 'The server has room for ' + room,
+                };
+            }
+
+            seats?.take(tasks.length);
 
             const members = tasks.map((task) => enlist({ ...task, parts: task.parts ?? [] }));
 

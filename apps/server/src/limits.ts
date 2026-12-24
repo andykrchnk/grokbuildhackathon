@@ -33,6 +33,15 @@ export const maxRuns = (memory: number) => (isSmall(memory) ? 2 : 3);
 
 export const MAX_RUNS = maxRuns(MEMORY);
 
+/**
+ * Command line tools that work on designs at once: one for each run, and one for each specialist of a team until the
+ * team ends. What the server itself and the waiting sign-ins take stays free. The runs always fit, so on a small
+ * server a specialist works in the place of another run.
+ */
+export const maxTools = (memory: number) => Math.max(maxRuns(memory), Math.floor((memory - 1e9 - maxClaudeSignIns(memory) * 126e6) / 450e6));
+
+export const MAX_TOOLS = maxTools(MEMORY);
+
 export interface Shares {
     /** How many the team may have at once, where that is limited. */
     team?: number;

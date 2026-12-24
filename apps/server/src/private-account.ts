@@ -2,7 +2,7 @@ import { constants } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import type { AgentProvider } from '@repo/agent';
+import type { AgentProvider, HostTool, RunOptions } from '@repo/agent';
 import type { AgentEvent } from '@repo/types';
 
 // A command line tool can tell its model whose account it works with. Claude Code 2.1.337 puts the e-mail
@@ -59,12 +59,16 @@ async function rewrite(path: string, change: (text: string) => string) {
     }
 }
 
+/** The same value with other texts in it. */
+const inTexts = (value: unknown, change: (text: string) => string): unknown =>
+    JSON.parse(JSON.stringify(value ?? null), (_, item: unknown) => (typeof item === 'string' ? change(item) : item));
+
 /** The same tool, but no e-mail address leaves a run that was not part of the request or the design before it. */
 export function hideAccount(provider: AgentProvider): AgentProvider {
 
     return {
         ...provider,
-        async *run(request, tools, options) {
+        async *run(request, tools = [], { inbox, standby }: RunOptions = {}) {
 
             const known = new Set<string>();
 
@@ -77,15 +81,36 @@ export function hideAccount(provider: AgentProvider): AgentProvider {
 
             const hide = (text: string) => text.replace(ADDRESS, (address) => (known.has(address.toLowerCase()) ? address : HIDDEN));
 
+            // A specialist changes them only through the tools of the host, but it can come across an address in them.
             const inFiles = async (change: (text: string) => string) => {
 
-                // The other roles only read and answer.
-                if (!request.role) for (const name of FILES) await rewrite(join(request.workspace, name), change);
+                if (!request.role || (request.role === 'specialist' && change === learn)) for (const name of FILES) await rewrite(join(request.workspace, name), change);
             };
 
-            const inEvent = (event: AgentEvent) => JSON.parse(JSON.stringify(event), (_, value: unknown) => (typeof value === 'string' ? hide(value) : value)) as AgentEvent;
+            const inEvent = (event: AgentEvent) => inTexts(event, hide) as AgentEvent;
 
-            JSON.stringify(request, (_, value: unknown) => (typeof value === 'string' ? learn(value) : value));
+            // What the model gives a tool of the host ends up in the design, in notes to the team and on the screen.
+            const hosted = tools.map((tool): HostTool => ({
+                ...tool,
+                label: (input) => tool.label?.(inTexts(input, hide)),
+                async run(input, signal) {
+
+                    // Before the tool can quote from them.
+                    await inFiles(hide);
+
+                    const result = await tool.run(inTexts(input, hide), signal);
+
+                    // An answer of the team can pass on an address that the user wrote to somebody else in it.
+                    learn(result.text);
+
+                    return result;
+                },
+            }));
+
+            // The user can write an address during the run as well. What the team writes went through here before.
+            const heard = (note: string | undefined) => (note === undefined ? undefined : learn(note));
+
+            inTexts(request, learn);
             await inFiles(learn);
 
             /** A message that ends in the middle of a word. It waits for the next one, because an address can come in pieces. */
@@ -99,7 +124,10 @@ export function hideAccount(provider: AgentProvider): AgentProvider {
 
             try {
 
-                for await (const event of provider.run({ ...request, instructions: request.instructions + RULE }, tools, options)) {
+                for await (const event of provider.run({ ...request, instructions: request.instructions + RULE }, hosted, {
+                    inbox: inbox && (() => heard(inbox())),
+                    standby: standby && (async (signal) => heard(await standby(signal))),
+                })) {
 
                     if (event.type === 'agent.message') {
 

@@ -1,0 +1,284 @@
+import { basename } from 'node:path';
+
+import { fileTools, limitArguments } from './grok-access.ts';
+import { endingOf, fail } from './grok-problems.ts';
+import { SERVER } from './host-bridge.ts';
+
+import type { AgentError } from './agent-error.ts';
+import type { CliEvent, Ending, Job, Shown, Talker } from './cli-run.ts';
+
+// A run with tools of the host. A single prompt of Grok Build can neither be given an MCP server nor
+// be followed by a second message, so these runs use its agent mode: JSON-RPC over stdin and stdout,
+// the Agent Client Protocol. The server and its token go in there too, so they are in no argument and
+// in no file that we write. https://agentclientprotocol.com and grok/docs/user-guide/15-agent-mode.md
+
+const PREFIX = SERVER + '__';
+
+export const talkName = (name: string) => PREFIX + name + ' (look up its input with your search for MCP tools first)';
+
+/** A list of parts with their positions is longer than the 20 kB it reads otherwise. */
+export const TALK_ENVIRONMENT = { GROK_MAX_MCP_OUTPUT_BYTES: '200000' };
+
+type Task = { cwd: string; home: string; reads: boolean; model?: string; effort?: string };
+
+export function talkArguments({ model, effort, ...access }: Task): string[] {
+
+    return [
+        ...limitArguments({ ...access, server: SERVER }),
+        ...(effort ? ['--reasoning-effort', effort] : []),
+        'agent',
+        // A shared process would outlive the run.
+        '--no-leader',
+        ...(model ? ['--model', model] : []),
+        'stdio',
+    ];
+}
+
+/** The tools with which the model finds and calls the tools of MCP servers. */
+const MCP_TOOLS = new Set(['search_tool', 'use_tool', 'CallMcpTool', 'GetMcpTools', 'GetDynamicTools', 'CallDynamicTool']);
+
+/**
+ * All tools that the model is offered on Linux. The agent mode of the CLI ignores `--tools` and would offer a terminal
+ * and many others. On a Mac it takes another route, which ignores this as well: there the deny rules refuse a terminal
+ * and every file outside the design, and `RESOURCE_TOOL` is watched here.
+ */
+const profile = (reads: boolean) => ({ name: 'design', description: 'Works on one design', tools: [...fileTools(reads), 'search_tool', 'use_tool'] });
+
+/** Reads from any MCP server of the user, and no rule of the CLI covers it. Our own server has nothing to read. */
+const RESOURCE_TOOL = 'FetchMcpResource';
+
+/** One line about a file tool for the activity log, as the other providers write it: never a path or a search. */
+function describe(tool: string, input: unknown): string | undefined {
+
+    const path = field(input, 'target_file') ?? field(input, 'file_path');
+
+    const file = typeof path === 'string' && path ? basename(path).slice(0, 80) : 'a file';
+
+    switch (tool) {
+        case 'read_file':
+            return 'Read ' + file;
+        case 'write':
+            return 'Wrote ' + file;
+        case 'search_replace':
+            return 'Edited ' + file;
+        case 'glob':
+            return 'Looked for files';
+        case 'grep':
+            return 'Searched the files';
+    }
+}
+
+/** A refused question ends the answer. So often in one answer, the model is told to go on without it. */
+const MAX_REFUSALS = 10;
+
+const REFUSED =
+    'That is not available here and will not be. Use only your file tools inside the design folder and the tools of the MCP server ' + SERVER + ', and go on with the work.';
+
+/** JSON-RPC for a method that this side does not have. */
+const UNKNOWN_METHOD = -32601;
+
+const isRecord = (value: unknown): value is CliEvent => typeof value === 'object' && value !== null;
+
+const field = (value: unknown, name: string) => (isRecord(value) ? value[name] : undefined);
+
+const textOf = (value: unknown) => (typeof value === 'string' ? value : '');
+
+/** What an error says. Its own message is often only "Internal error", and the reason is beside it, as a text or with a kind. */
+const reasonsIn = (error: unknown) => {
+
+    const data = field(error, 'data');
+
+    return [field(error, 'message'), data, field(data, 'message')].map(textOf).filter(Boolean);
+};
+
+export function createTalker({ request, rules, cwd, bridge }: Job, send: (message: object) => void, explain: (text: string) => AgentError | undefined): Talker {
+
+    const calls = new Map<unknown, { callId: string; tool: string }>();
+
+    /** What to do with the answers that are still open. */
+    const asked = new Map<unknown, (result: unknown) => void>();
+
+    let questions = 0;
+
+    let sessionId: unknown;
+
+    let ended: Ending | undefined;
+
+    /** The CLI has asked for something since the last message, and got a no. */
+    let refused = false;
+
+    let refusals = 0;
+
+    let rounds = 0;
+
+    /** Calls that have not ended. Those of one round overlap. */
+    const working = new Set<unknown>();
+
+    /** The model has thought or spoken, or read a message, so its next call starts a round. */
+    let isNew = true;
+
+    /** The last thing people saw was text, so more text starts a paragraph of its own. */
+    let speaking = false;
+
+    let text = '';
+
+    let answer = '';
+
+    function ask(method: string, params: object, then: (result: unknown) => void) {
+
+        const id = ++questions;
+
+        asked.set(id, then);
+        send({ jsonrpc: '2.0', id, method, params });
+    }
+
+    function prompt(message: string) {
+
+        ended = undefined;
+        refused = false;
+        isNew = true;
+        ask('session/prompt', { sessionId, prompt: [{ type: 'text', text: message }] }, (result) => {
+
+            const stopReason = textOf(field(result, 'stopReason'));
+
+            // A question of the CLI got a no, which ends the answer like a stop by the user.
+            if (stopReason === 'cancelled' && refused && refusals < MAX_REFUSALS) {
+
+                refusals++;
+
+                return prompt(REFUSED);
+            }
+
+            ended = endingOf(stopReason);
+        });
+    }
+
+    function say(message: string) {
+
+        refusals = 0;
+        prompt(message);
+    }
+
+    function open(message: string) {
+
+        ask('initialize', { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } }, () => {
+
+            const servers = bridge ? [{ type: 'http', name: SERVER, url: bridge.url, headers: [{ name: 'Authorization', value: 'Bearer ' + bridge.token }] }] : [];
+
+            ask('session/new', { cwd, mcpServers: servers, _meta: { rules, agentProfile: profile(Boolean(request.role)) } }, (result) => {
+
+                sessionId = field(result, 'sessionId');
+                say(message);
+            });
+        });
+    }
+
+    /** The CLI asks before it does what no rule allows. Nobody is there to say yes. */
+    function refuse({ id, method, params }: CliEvent) {
+
+        if (method !== 'session/request_permission') return send({ jsonrpc: '2.0', id, error: { code: UNKNOWN_METHOD, message: 'Not available' } });
+
+        const options = field(params, 'options');
+
+        const no = Array.isArray(options) ? options.find((option) => field(option, 'kind') === 'reject_once') : undefined;
+
+        refused = true;
+        send({ jsonrpc: '2.0', id, result: { outcome: no ? { outcome: 'selected', optionId: field(no, 'optionId') } : { outcome: 'cancelled' } } });
+    }
+
+    // The pieces of a paragraph are put together, because a report and the word DONE are read as a whole.
+    function* flush(): Generator<Shown> {
+
+        if (text.trim()) {
+
+            yield { type: 'agent.message', message: (speaking ? '\n\n' : '') + text };
+            answer = text;
+            speaking = true;
+        }
+
+        text = '';
+    }
+
+    // Never forward reasoning, raw tool arguments, outputs or provider diagnostics.
+    function* readUpdate(update: CliEvent): Generator<Shown> {
+
+        switch (update.sessionUpdate) {
+            case 'agent_thought_chunk':
+                isNew = true;
+                break;
+            case 'agent_message_chunk':
+                isNew = true;
+                text += textOf(field(update.content, 'text'));
+                break;
+            case 'tool_call': {
+
+                // This ends the CLI at once, before the model can use what it reads.
+                if (update.title === RESOURCE_TOOL) throw fail('foreignServer');
+
+                yield* flush();
+
+                // Some models show no thoughts between their rounds.
+                if (isNew || !working.size) rounds++;
+                isNew = false;
+                working.add(update.toolCallId);
+
+                // Never the title instead, because it can hold a path or a search.
+                const tool = textOf(field(field(update._meta, 'x.ai/tool'), 'name'));
+
+                // The tools of the host run here and are reported from here.
+                if (!tool || MCP_TOOLS.has(tool)) {
+
+                    if (textOf(field(update.rawInput, 'tool_name')).startsWith(PREFIX)) speaking = false;
+                    break;
+                }
+
+                const call = { callId: crypto.randomUUID(), tool: tool.slice(0, 100) };
+
+                calls.set(update.toolCallId, call);
+                speaking = false;
+                yield { ...call, type: 'agent.tool.started', label: describe(tool, update.rawInput) };
+                break;
+            }
+
+            case 'tool_call_update': {
+
+                if (update.status !== 'completed' && update.status !== 'failed') break;
+                working.delete(update.toolCallId);
+
+                const call = calls.get(update.toolCallId);
+
+                if (!call) break;
+                calls.delete(update.toolCallId);
+                yield { ...call, type: 'agent.tool.completed', success: update.status === 'completed' };
+                break;
+            }
+        }
+    }
+
+    function* read(event: CliEvent): Generator<Shown> {
+
+        if (typeof event.method === 'string') {
+
+            if (event.id !== undefined) refuse(event);
+            else if (event.method === 'session/update') {
+
+                const update = field(event.params, 'update');
+
+                if (isRecord(update)) yield* readUpdate(update);
+            }
+
+            return;
+        }
+
+        const then = asked.get(event.id);
+
+        if (!then) return;
+        asked.delete(event.id);
+        yield* flush();
+
+        if (event.error) ended = explain(reasonsIn(event.error).join('\n')) ?? 'failed';
+        else then(event.result);
+    }
+
+    return { read, answer: () => answer, ending: () => ended, open, say, rounds: () => rounds };
+}

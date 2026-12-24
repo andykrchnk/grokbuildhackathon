@@ -3,14 +3,15 @@ import { isAbsolute, join } from 'node:path';
 
 import type { AgentModel, AgentRequest } from '@repo/types';
 
-import { createRunner, sessionRules, type CliEvent, type Ending, type Limits, type Reader, type Shown } from './cli-run.ts';
+import { createRunner, type CliEvent, type Ending, type Limits, type Reader, type Shown } from './cli-run.ts';
 import { openingMessage } from './files.ts';
-import { closedPaths } from './grok-access.ts';
+import { limitArguments } from './grok-access.ts';
 import { login, status } from './grok-auth.ts';
 import { check, find, inspect, prove } from './grok-cli.ts';
-import { explain, fail, problem, problems, type FailureName } from './grok-problems.ts';
+import { endingOf, explain, fail, problem, problems } from './grok-problems.ts';
 import { confined, environment, prepareHome } from './grok-process.ts';
 import { shareRuntime } from './grok-runtime.ts';
+import { createTalker, TALK_ENVIRONMENT, talkArguments, talkName } from './grok-talk.ts';
 
 import type { AgentError } from './agent-error.ts';
 import type { AgentProvider, CliTool, RunAs } from './index.ts';
@@ -29,21 +30,9 @@ type GrokOptions = {
 
 const MAX_TURNS = 18;
 
-// The guide says that more may come; an unknown one is not a success.
-const STOP_REASONS = new Map<string, FailureName>([
-    ['max_tokens', 'cutOff'],
-    ['max_turn_requests', 'stepLimit'],
-    ['refusal', 'declined'],
-    ['cancelled', 'interrupted'],
-    ['hook_blocked', 'hook'],
-    ['hook_stopped', 'hook'],
-]);
+type Task = { prompt: string; rules: string; cwd: string; home: string; model?: string; effort?: string };
 
-type Task = { prompt: string; cwd: string; home: string; model?: string; effort?: string };
-
-function runArguments(request: AgentRequest, { prompt, cwd, home, model, effort }: Task) {
-
-    const reads = Boolean(request.role);
+function runArguments(request: AgentRequest, { prompt, rules, cwd, home, model, effort }: Task) {
 
     return [
         '--prompt-file',
@@ -51,35 +40,12 @@ function runArguments(request: AgentRequest, { prompt, cwd, home, model, effort 
         ...(model ? ['--model', model] : []),
         ...(effort ? ['--reasoning-effort', effort] : []),
         '--rules',
-        sessionRules(request, cwd),
+        rules,
         '--cwd',
         cwd,
         '--output-format',
         'streaming-json',
-        // The rules below keep the file tools in the design folder, and no tool can start a program.
-        // With a sandbox of Grok 2.0.21 on top, the CLI does not start with that many rules, and on
-        // Linux it needs a program that containers rarely allow.
-        '--sandbox',
-        'off',
-        // The IDs from the CLI's guide. A name it does not know, such as `Edit`, would leave every tool available.
-        '--tools',
-        reads ? 'read_file' : 'read_file,write,search_replace',
-        // The tools for MCP servers stay available unless they are named here. The CLI calls them
-        // differently when it is signed in, and skips the names that it does not have.
-        '--disallowed-tools',
-        'search_tool,use_tool,CallMcpTool,GetMcpTools,ListMcpResources,FetchMcpResource,run_terminal_cmd,Execute',
-        ...(reads ? ['--deny', 'Write', '--deny', 'Edit'] : ['--allow', 'Write', '--allow', 'Edit']),
-        // The file tools get no further than the design, whatever the sandbox allows.
-        ...['Bash', 'MCPTool', 'WebFetch', 'WebSearch', ...closedPaths(cwd, home).flatMap((path) => ['Read(' + path + ')', 'Edit(' + path + ')'])].flatMap((rule) => [
-            '--deny',
-            rule,
-        ]),
-        '--permission-mode',
-        'acceptEdits',
-        '--no-memory',
-        '--no-plan',
-        '--no-subagents',
-        '--disable-web-search',
+        ...limitArguments({ cwd, home, reads: Boolean(request.role) }),
         '--max-turns',
         String(MAX_TURNS),
     ];
@@ -160,9 +126,7 @@ function createReader(explain: (text: string) => AgentError | undefined): Reader
 
         if (outOfTurns && (stopReason || left)) return fail('stepLimit');
 
-        if (!stopReason) return undefined;
-
-        return stopReason === 'end_turn' ? 'complete' : fail(STOP_REASONS.get(stopReason) ?? 'failed');
+        return stopReason ? endingOf(stopReason) : undefined;
     }
 
     return { read, answer: () => answer, ending };
@@ -174,6 +138,9 @@ function create({ executable, model, effort, models, loginHome, apiKey, runtime,
 
     if (loginHome !== undefined && !isAbsolute(loginHome)) throw fail('wrongHome');
 
+    // Its conversations need the sign-in of a person. A key only works for single prompts.
+    const hostTools = loginHome !== undefined;
+
     const runner = createRunner({
         ...limits,
         executable,
@@ -182,15 +149,23 @@ function create({ executable, model, effort, models, loginHome, apiKey, runtime,
         runAs: confined(runAs, executable),
         explain: (text, chosen) => explain(text, { apiKey, model: chosen }),
         reader: ({ model: chosen }) => createReader((text) => explain(text, { apiKey, model: chosen })),
-        async launch({ request, cwd, scratch, model: chosen }) {
+        talker: hostTools ? (job, send) => createTalker(job, send, (text) => explain(text, { model: job.model })) : undefined,
+        toolName: talkName,
+        picturesInFiles: true,
+        async launch({ request, rules, cwd, scratch, model: chosen, bridge }) {
+
+            const home = loginHome ?? scratch;
+
+            const env = environment(home, { apiKey, runtime });
+
+            if (bridge)
+                return { args: talkArguments({ cwd, home: await realpath(home), reads: Boolean(request.role), model: chosen, effort }), env: { ...env, ...TALK_ENVIRONMENT } };
 
             const prompt = join(scratch, 'prompt.txt');
 
             await writeFile(prompt, openingMessage(request), { mode: 0o600 });
 
-            const home = loginHome ?? scratch;
-
-            return { args: runArguments(request, { prompt, cwd, home: await realpath(home), model: chosen, effort }), env: environment(home, { apiKey, runtime }) };
+            return { args: runArguments(request, { prompt, rules, cwd, home: await realpath(home), model: chosen, effort }), env };
         },
         async prepare(user) {
 
@@ -209,7 +184,7 @@ function create({ executable, model, effort, models, loginHome, apiKey, runtime,
         if (model && ids.length && !ids.some((id) => model === id || model.startsWith(id + '-') || model.startsWith(id + '['))) throw fail('namedModel', model);
     }
 
-    return { models, ...runner, probe };
+    return { hostTools, ownProcess: true, models, ...runner, probe };
 }
 
 const tool = { find, check, status, login, problem, create, prove } as const satisfies CliTool;

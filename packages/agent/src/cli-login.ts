@@ -64,7 +64,7 @@ export function defineLogin({ fail, explain, startFailure, crash }: CliProblems,
 
         const shown = Promise.withResolvers<Pick<CliSignIn, 'url' | 'code'>>();
 
-        const program = start({ executable, args, cwd: loginHome, env, runAs, asks: asksForCode, onErrorLine: offer });
+        const program = start({ executable, args, cwd: loginHome, env, runAs, talks: asksForCode, onErrorLine: offer });
 
         let reason: Error | undefined;
 

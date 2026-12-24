@@ -42,10 +42,10 @@ import {
 import { createAdditions } from './additions.ts';
 import { createDesignTools } from './design-tools.ts';
 import { jsonIn, reviewIn } from './json-answer.ts';
-import { MAX_RUNS } from './limits.ts';
+import { MAX_RUNS, MAX_TOOLS } from './limits.ts';
 import { locate } from './locate.ts';
 import { providerFailure, requireProvider, toSource, type ProviderSource } from './provider-source.ts';
-import { createTeam, type TeamLimits } from './team.ts';
+import { createSeats, createTeam, type TeamLimits } from './team.ts';
 import { needsTerrain, terrainInstructions, terrainPlan } from './terrain.ts';
 import { timeLimit } from './time-limit.ts';
 
@@ -98,6 +98,8 @@ export interface SessionOptions {
     snapshots?: Snapshots;
     /** Every run keeps a compiler busy, and admins without a provider of their own share the server's key. A few designs at a time bound both, whoever asks. */
     maxActive?: number;
+    /** Command line tools at once: the runs that are one, and their specialists. */
+    maxTools?: number;
     limits?: RunLimits;
 }
 
@@ -128,13 +130,15 @@ export function createSessions(
     store: ExperimentStore,
     providers: AgentProvider | ProviderSource,
     sandbox?: DesignSandbox,
-    { snapshots, maxActive = MAX_RUNS, limits = RUN_LIMITS }: SessionOptions = {},
+    { snapshots, maxActive = MAX_RUNS, maxTools = MAX_TOOLS, limits = RUN_LIMITS }: SessionOptions = {},
 ) {
 
     const providerOf = toSource(providers);
 
     // Host tools come with a conversation that goes on between its steps, which a team and what the user adds both need.
     const canSteer = (provider: AgentProvider | undefined) => Boolean(provider?.hostTools && sandbox?.compile);
+
+    const seats = createSeats(maxTools);
 
     // One run per design and a few in total, whoever started them.
     const active = new Map<
@@ -173,7 +177,12 @@ export function createSessions(
 
         if (active.has(experimentId)) throw new TRPCError({ code: 'CONFLICT', message: 'Experiment already has an active session' });
 
-        if (active.size >= maxActive) throw new TRPCError({ code: 'TOO_MANY_REQUESTS', message: BUSY });
+        /** The places of command line tools, where this run and its specialists need them. */
+        const toolSeats = provider.ownProcess ? seats : undefined;
+
+        if (isFull(provider)) throw new TRPCError({ code: 'TOO_MANY_REQUESTS', message: BUSY });
+
+        toolSeats?.take(1);
 
         const sessionId = crypto.randomUUID();
 
@@ -353,7 +362,7 @@ export function createSessions(
             total ??= setTimeout(() => expire('Generation timed out after ' + Math.round(limits.totalMs / 60_000) + ' minutes.'), limits.totalMs);
 
             // A command line tool can think for long without an event for us. Its provider hears that and ends a silent one itself.
-            if (!provider.hostTools) return;
+            if (!provider.hostTools || provider.ownProcess) return;
 
             clearTimeout(timer);
             timer = setTimeout(() => expire('Generation timed out: the AI model stopped answering.'), limits.idleMs);
@@ -371,7 +380,7 @@ export function createSessions(
             return WRAP_UP;
         }
 
-        let isFull = false;
+        let isStoreFull = false;
 
         /** Ends the run when the versions it has tested leave no room for another one, which takes several megabytes. */
         async function assertRoom() {
@@ -379,7 +388,7 @@ export function createSessions(
             const reason = tested ? await whyFull?.() : undefined;
 
             if (!reason) return;
-            isFull = true;
+            isStoreFull = true;
             throw new AgentError(reason);
         }
 
@@ -690,6 +699,7 @@ export function createSessions(
                 signal: controller.signal,
                 earlier: roster,
                 limits: limits.team,
+                seats: toolSeats,
                 called: additions.waiting,
                 tools: (member, changed) =>
                     member === LEAD
@@ -752,12 +762,13 @@ export function createSessions(
             void settle(success, error).then(({ saved, stored }) => {
 
                 active.delete(experimentId);
+                toolSeats?.leave();
                 end();
                 onEnd?.();
 
                 const lost = stored ? '' : 'Cloud save failed. Check the connection or reload if another device edited this project.';
 
-                const rest = (saved && !isFull ? ' The latest version that builds is saved, so you can continue from it.' : '') + (lost && ' ' + lost);
+                const rest = (saved && !isStoreFull ? ' The latest version that builds is saved, so you can continue from it.' : '') + (lost && ' ' + lost);
 
                 const reason = error instanceof DesignFormatError || error instanceof AgentError ? error.message : undefined;
 
@@ -1240,9 +1251,10 @@ export function createSessions(
         return session !== undefined && (sessionId === undefined || session.sessionId === sessionId);
     }
 
-    function isFull() {
+    /** Whether a run with this provider has to wait for others. */
+    function isFull({ ownProcess }: Pick<AgentProvider, 'ownProcess'>) {
 
-        return active.size >= maxActive;
+        return active.size >= maxActive || (ownProcess === true && seats.free() < 1);
     }
 
     // A short read-only call that rewrites a draft prompt; it touches no experiment.

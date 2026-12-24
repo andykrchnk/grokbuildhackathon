@@ -7,16 +7,27 @@ import { Glob } from 'bun';
 
 import { closedPaths } from './grok-access.ts';
 
-/** The CLI does not tell letter cases apart where the disk does not. */
-const fold = (path: string) => (process.platform === 'darwin' ? path.toLowerCase() : path);
+const FOLDS_CASE = process.platform === 'darwin';
 
+/** Whether the rules close a path. The CLI does not tell letter cases apart, but nothing may depend on that. */
 function rules(folder: string, home = '/nowhere') {
 
     const patterns = closedPaths(folder, home);
 
-    const globs = patterns.map((pattern) => new Glob(fold(pattern)));
+    const matches = (path: string, isLoose: boolean) => {
 
-    return { patterns, isClosed: (path: string) => globs.some((glob) => glob.match(fold(path))) };
+        const spell = (text: string) => (isLoose ? text.toLowerCase() : text);
+
+        return patterns.some((pattern) => new Glob(spell(pattern)).match(spell(path)));
+    };
+
+    return {
+        patterns,
+        /** Closed for a CLI that tells letter cases apart as well, where the disk does. */
+        isClosed: (path: string) => matches(path, FOLDS_CASE),
+        /** Open for a CLI that does not tell them apart. */
+        isOpen: (path: string) => !matches(path, true),
+    };
 }
 
 const disk = realpathSync(mkdtempSync(join(tmpdir(), 'closed-paths-')));
@@ -34,13 +45,13 @@ function make(...paths: string[]) {
     }
 }
 
-test.each(['evaluation-Ab1_x2', 'sketch-a.B-9', '.local', 'my designs (new), [2]/žeriav', 'a/b/a/a'])('leaves %s open', (name) => {
+test.each(['evaluation-Ab1_x2', 'Sketch-a.B-9', '.local', 'my designs (new), [2]/žeriav', 'a/b/a/a'])('leaves %s open', (name) => {
 
     make('open/' + name + '/design.ts');
 
-    const { isClosed } = rules(join(disk, 'open', name));
+    const { isOpen } = rules(join(disk, 'open', name));
 
-    for (const file of ['design.ts', 'assembly.json', 'preview.png', '.env', 'parts/wheel.ts', 'a/b/c/d.ts']) expect(isClosed(join(disk, 'open', name, file))).toBe(false);
+    for (const file of ['design.ts', 'assembly.json', 'preview.png', '.env', 'parts/wheel.ts', 'a/b/c/d.ts']) expect(isOpen(join(disk, 'open', name, file))).toBe(true);
 });
 
 test('closes everything that is there, and what may come later', () => {
@@ -48,6 +59,7 @@ test('closes everything that is there, and what may come later', () => {
     make(
         'home/anna/tmp/evaluation-Ab12/',
         'home/anna/tmp/evaluation-Ab1/',
+        'home/anna/tmp/evaluation-AB19/',
         'home/ann/',
         'home/annabel/',
         'home/Bob/',
@@ -69,6 +81,7 @@ test('closes everything that is there, and what may come later', () => {
         'home/anna/.env',
         'home/anna/tmp/evaluation/x',
         'home/anna/tmp/evaluation-Ab1/design.ts',
+        'home/anna/tmp/evaluation-AB19/design.ts',
         // Not there yet.
         'etc/passwd',
         '.env',
@@ -76,6 +89,7 @@ test('closes everything that is there, and what may come later', () => {
         'home/anna/.ssh/id',
         'home/anna/tmp/evaluation-Ab13/design.ts',
         'home/anna/tmp/evaluation-Xy99/design.ts',
+        'home/anna/tmp/evaluation-xy99/design.ts',
         'home/anna/tmp/grok-home-x/prompt.txt',
     ])
         expect([path, isClosed(join(disk, path))]).toEqual([path, true]);
@@ -97,7 +111,7 @@ test('closes the home of the sign-in under its short name too', () => {
 
     for (const path of ['~/.grok/auth.json', '~/.zshrc', '~/tmp/evaluation-Xy/design.ts']) expect([path, inside.isClosed(path)]).toEqual([path, true]);
 
-    expect(inside.isClosed('~/tmp/evaluation-Ab12/design.ts')).toBe(false);
+    expect(inside.isOpen('~/tmp/evaluation-Ab12/design.ts')).toBe(true);
 });
 
 test('uses only the wildcards that all parts of the CLI read the same way', () => {
@@ -129,11 +143,12 @@ test('leaves a link open that leads back to the design, and closes all others', 
     symlinkSync(join(disk, 'private/var/run-1'), join(disk, 'private/var/run-latest'));
     symlinkSync(join(disk, 'nowhere'), join(disk, 'broken'));
 
-    const { isClosed } = rules(join(disk, 'private/var/run-1'));
+    const { isClosed, isOpen } = rules(join(disk, 'private/var/run-1'));
 
     const closed = (path: string) => [path, isClosed(join(disk, path))];
 
-    for (const path of ['private/var/run-1/design.ts', 'var', 'var/run-1/design.ts', 'private/var/run-latest/design.ts']) expect(closed(path)).toEqual([path, false]);
+    for (const path of ['private/var/run-1/design.ts', 'var', 'var/run-1/design.ts', 'private/var/run-latest/design.ts'])
+        expect([path, isOpen(join(disk, path))]).toEqual([path, true]);
 
     for (const path of [
         'tmp',

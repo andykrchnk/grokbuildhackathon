@@ -6,8 +6,8 @@ import type { AgentModel } from '@repo/types';
 import { confine } from './cli-barrier.ts';
 import { firstWorking, places, proveConfined, readVersion, type Marks } from './cli-find.ts';
 import { defineLogin, readStored, type LoginSteps } from './cli-login.ts';
-import { capture, cleanEnvironment, type Exit } from './cli-process.ts';
-import { createRunner, type CliEvent, type Job, type Reader, type Start } from './cli-run.ts';
+import { capture, cleanEnvironment, withLoopback, type Exit } from './cli-process.ts';
+import { createRunner, type CliEvent, type Job, type Reader, type Start, type Talker } from './cli-run.ts';
 import { leadWith } from './files.ts';
 
 import type { CliProblems } from './cli-problems.ts';
@@ -53,6 +53,13 @@ export type CliDefinition = Marks & {
     /** How to start a run. `env` adds to the clean environment and must not hold a key or a token. */
     launch(job: Job & Pick<CliRunOptions, 'effort' | 'hosted'>): Launched | Promise<Launched>;
     reader(job: Job): Reader;
+    /**
+     * Leads the conversation of a run that has tools of the host. Leave it out for a tool that cannot
+     * be given an MCP server for one run, or cannot be kept away from every other one.
+     */
+    talker?(job: Job, send: (message: object) => void): Talker;
+    /** How the model calls a tool of the host. */
+    toolName?(name: string): string;
 };
 
 /** Makes a tool out of what is special about it. */
@@ -135,7 +142,7 @@ export function defineTool(definition: CliDefinition): CliTool {
         return { signedIn: (await inspect(setup, signal)).signedIn };
     }
 
-    function create({ model = definition.model, effort, models, timeoutMs, idleMs = definition.idleMs, leaveMs, ...setup }: CliRunOptions) {
+    function create({ model = definition.model, effort, models, timeoutMs, idleMs = definition.idleMs, leaveMs, connectMs, ...setup }: CliRunOptions) {
 
         confirm(setup);
 
@@ -147,8 +154,11 @@ export function defineTool(definition: CliDefinition): CliTool {
             timeoutMs,
             idleMs,
             leaveMs,
+            connectMs,
             explain: (text, chosen) => explain(text, { model: chosen }),
             reader: definition.reader,
+            talker: definition.talker,
+            toolName: definition.toolName,
             async launch(job) {
 
                 await enter(setup);
@@ -159,7 +169,9 @@ export function defineTool(definition: CliDefinition): CliTool {
 
                 const { env, ...launched } = await definition.launch({ ...job, effort, hosted: setup.hosted });
 
-                return { ...launched, env: { ...surroundings(setup), ...env } };
+                const whole = { ...surroundings(setup), ...env };
+
+                return { ...launched, env: job.bridge ? withLoopback(whole) : whole };
             },
         });
 
@@ -169,7 +181,7 @@ export function defineTool(definition: CliDefinition): CliTool {
             if (!(await inspect(setup, signal)).signedIn) throw fail('signedOut');
         }
 
-        return { models: models ?? (model ? leadWith(model, ownModels) : ownModels), ...runner, probe };
+        return { hostTools: definition.talker !== undefined, ownProcess: true, models: models ?? (model ? leadWith(model, ownModels) : ownModels), ...runner, probe };
     }
 
     /** What the home of the setup says about the sign-in: none, one that may be used, or one of an organization on a server for everybody. */
