@@ -1,4 +1,5 @@
 import { spawn, spawnSync, type ChildProcessByStdio } from 'node:child_process';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { lchown, lstat, mkdir, readdir } from 'node:fs/promises';
 import { userInfo } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -177,20 +178,55 @@ function endWithServer(kill: () => void) {
     }
 }
 
-/** The process groups of everything that a program started and that still runs. */
-function groupsBelow(program: number) {
+/** Everything that runs on a Linux computer, as `listProcesses` gives it. */
+function readProcesses() {
+
+    return readdirSync('/proc').flatMap((id) => {
+
+        if (!/^\d+$/.test(id)) return [];
+
+        try {
+
+            const stat = readFileSync('/proc/' + id + '/stat', 'latin1');
+
+            // The name of the program comes before these, in brackets, and can hold brackets and spaces itself.
+            const [, parent, group] = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+
+            return [[id, parent, group].map(Number)];
+        } catch {
+
+            // It ended meanwhile.
+            return [];
+        }
+    });
+}
+
+/** Everything that runs on this computer: its ID, the ID of what started it and its group. */
+function listProcesses() {
+
+    // Every Linux has these files, and the image of the server has no command ps.
+    if (existsSync('/proc/self/stat')) return readProcesses();
 
     const { stdout } = spawnSync('/bin/ps', ['-axo', 'pid=,ppid=,pgid='], { encoding: 'utf8', timeout: LIST_TIME });
 
     // A system without this command has no list.
-    const processes = (stdout ?? '').split('\n').map((line) => line.trim().split(/\s+/).map(Number));
+    return (stdout ?? '').split('\n').map((line) => line.trim().split(/\s+/).map(Number));
+}
+
+/**
+ * The process groups of everything that a program started and that still runs. Also those that it can still make for
+ * itself, because such a group has the ID of the process that makes it.
+ */
+function groupsBelow(program: number) {
+
+    const processes = listProcesses();
 
     const below = new Set([program]);
 
     // The set grows while it is read, so this also finds what the children started.
     for (const parent of below) for (const [id, startedBy] of processes) if (id && startedBy === parent) below.add(id);
 
-    return processes.flatMap(([id, , group]) => (id && group && below.has(id) ? [group] : []));
+    return processes.flatMap(([id, , group]) => (id && group && below.has(id) ? [id, group] : []));
 }
 
 async function* nothing(): AsyncGenerator<string> {}
@@ -246,7 +282,7 @@ export function start(launch: Launch): Program {
 
     let ending: ReturnType<typeof setTimeout> | undefined;
 
-    /** Groups that what it started made for itself. */
+    /** Groups that what it started made for itself, or can still make. */
     const others = new Set<number>();
 
     // A tool can start a background service, so every signal goes to a whole group.
@@ -271,6 +307,14 @@ export function start(launch: Launch): Program {
         for (const group of groupsBelow(child.pid)) if (group !== child.pid) others.add(group);
     }
 
+    // The list is already old when the signal after it is sent. What the tool starts in between, in a session of its
+    // own, would be in neither of them, so it stands still from before the list until it has the signal.
+    function freeze() {
+
+        send('SIGSTOP');
+        remember();
+    }
+
     function kill() {
 
         send('SIGKILL');
@@ -280,7 +324,7 @@ export function start(launch: Launch): Program {
 
     function killAll() {
 
-        remember();
+        freeze();
         kill();
     }
 
@@ -337,8 +381,11 @@ export function start(launch: Launch): Program {
     function stop() {
 
         if (finished || ending) return;
-        remember();
+        freeze();
         send('SIGTERM');
+
+        // Something can have left the group right before it stood still.
+        for (const group of [child.pid, ...others]) send('SIGCONT', group);
         ending = setTimeout(killAll, STOP_GRACE);
     }
 
