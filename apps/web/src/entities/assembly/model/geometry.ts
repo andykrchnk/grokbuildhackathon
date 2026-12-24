@@ -92,7 +92,8 @@ function flattenSketch(part: SketchPart) {
     return flat;
 }
 
-function createShape(positions: Float32Array, index: Uint32Array): Shape {
+/** Faces and outlines of one mesh, with everything that the surfaces need. Points are in metres and shared inside a CAD face only. */
+export function createShape(positions: Float32Array, index: Uint32Array): Shape {
 
     const { normals, surface, edges: lines } = prepareMesh(positions, index);
 
