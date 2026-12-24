@@ -5,7 +5,6 @@ import { KeyRound } from 'lucide-react';
 import { DEMO_LIMITS, type SignInProvider } from '@repo/types';
 import { BrandMark } from '@/shared/components/brand-mark';
 import { env } from '@/shared/config/env';
-import { sharePicture } from '@/shared/config/share';
 import { typeClass } from '@/shared/lib/size-context';
 import { cn } from '@/shared/lib/utils';
 import { Banner, BannerTitle } from '@/shared/ui/banner';
@@ -20,33 +19,12 @@ import { backTo, describeFailure } from '../model/callback';
 import { Award } from './Award';
 import { PasswordForm } from './PasswordForm';
 import { ServiceButton, tall } from './ServiceButton';
-
-// Stands in for the picture on narrow screens, so nobody downloads what they do not see.
-const EMPTY = 'data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==';
+import { Showcase } from './Showcase';
 
 const outcomes: Record<Deleted, string> = {
     deleted: 'Your account and everything in it was deleted.',
     closed: 'Your account is closed. The server deletes the rest by itself.',
 };
-
-/** The picture that link previews show, cut to its machine: the words in it start left of what any window shape leaves visible. */
-function Machine() {
-
-    return (
-        <div className="relative hidden overflow-hidden bg-[#0e0f11] [container-type:size] min-[960px]:block">
-            <picture>
-                <source media="(min-width: 960px)" srcSet={sharePicture.src} />
-                <img
-                    src={EMPTY}
-                    alt={sharePicture.alt}
-                    className="absolute top-1/2 left-1/2 aspect-[1200/630] w-[max(211%,190.5cqh)] max-w-none -translate-x-3/4 -translate-y-1/2"
-                />
-            </picture>
-            {/* The picture is dark in the light theme too, so the text on it is always light. */}
-            <Award className="absolute right-8 bottom-8 [--foreground:#ecedef] [--muted-foreground:#969aa3]" />
-        </div>
-    );
-}
 
 interface SignInScreenProps extends SignInWays {
     /** Somebody was signed in here and did not sign out. */
@@ -132,87 +110,96 @@ export function SignInScreen({ providers, passwords, ended }: SignInScreenProps)
     );
 
     return (
-        <div className="grid min-h-dvh bg-background text-foreground min-[960px]:grid-cols-2">
-            {/* From the top instead of centered, so a message or the password form does not move the title. */}
-            <main className="px-6 pt-[max(3.5rem,calc(50dvh-14rem))] pb-12">
-                <div className="mx-auto flex w-full max-w-80 flex-col gap-8">
-                    <header className="flex flex-col gap-3">
-                        <BrandMark size={24} className="text-foreground" label={env.VITE_APP_NAME} />
-                        <h1 className={typeClass('display')}>Sign in to {env.VITE_APP_NAME}</h1>
-                        <p className={cn('text-pretty text-muted-foreground', typeClass('subtitle'))}>
+        <div className="relative isolate min-h-dvh bg-(--stage) text-foreground">
+            {/* Lies over the whole stage, but only its content takes the pointer. */}
+            <div className="pointer-events-none relative z-10 mx-auto flex min-h-dvh max-w-[100rem] flex-col px-6 pb-10 *:pointer-events-auto beside:px-[max(3rem,5vw)]">
+                {/* From the top instead of centered, so a message or the password form does not move the title. */}
+                <main className="mx-auto flex w-full max-w-100 flex-col pt-[46svh] beside:mx-0 beside:max-w-[40rem] beside:pt-[max(clamp(4.75rem,13dvh,6rem),calc(50dvh-18.5rem))]">
+                    <BrandMark size={28} className="absolute top-6 left-6 text-foreground beside:top-9 beside:left-[max(3rem,5vw)]" label={env.VITE_APP_NAME} />
+                    <header className="flex flex-col gap-3 beside:gap-4">
+                        <h1 className="text-[clamp(1.75rem,min(3.7vw,6.6dvh),4rem)] leading-[1.06] tracking-[-0.03em] text-balance">
+                            Describe a machine. <span className="beside:block">Watch it get built.</span>
+                        </h1>
+                        <p className="beside:max-w-[min(28rem,46vw)] text-pretty text-muted-foreground text-[14px] leading-5 min-[960px]:text-[16px] min-[960px]:leading-6">
                             Give your AI agents a 3D workshop with real physics. They build, test and fix your machine until it does what you asked.
                         </p>
                     </header>
-                    {(deleted || ended) && (
-                        <Banner status={deleted === 'deleted' ? 'success' : 'info'} size="compact">
-                            <BannerTitle>{deleted ? outcomes[deleted] : 'Your session ended. Sign in again.'}</BannerTitle>
-                        </Banner>
-                    )}
-                    <div className="flex flex-col gap-3">
-                        <div key={form ? 'form' : 'ways'} className="reveal-product-subtle flex flex-col gap-2">
-                            {form ? (
-                                <>
-                                    <PasswordForm
-                                        signIn={signIn}
-                                        busy={busy}
-                                        onSubmit={(input) => start(() => signIn.mutate(input))}
-                                        onPasskeyError={(text) => {
-
-                                            clear();
-                                            setMessage(text);
-                                        }}
-                                    />
-                                    {providers.length ? (
-                                        <Button type="button" variant="ghost" disabled={busy} onClick={() => turn(false)}>
-                                            Other ways to sign in
-                                        </Button>
-                                    ) : (
-                                        passkeyButton
-                                    )}
-                                </>
-                            ) : (
-                                <>
-                                    {providers.map((provider) => (
-                                        <ServiceButton
-                                            key={provider}
-                                            provider={provider}
-                                            loading={service.leaving === provider}
-                                            disabled={busy && service.leaving !== provider}
-                                            onClick={() => go(provider)}
-                                        />
-                                    ))}
-                                    {passkeyButton}
-                                    {passwords && (
-                                        <Button ref={opener} type="button" variant="ghost" disabled={busy} onClick={() => turn(true)}>
-                                            Use a username and password
-                                        </Button>
-                                    )}
-                                </>
-                            )}
-                            {localOffer && (
-                                <Button type="button" variant="ghost" loading={local.isPending} disabled={busy && !local.isPending} onClick={() => start(() => local.mutate())}>
-                                    Continue as local developer
-                                </Button>
-                            )}
-                        </div>
-                        {error && <FieldError errors={[{ message: error }]} />}
-                    </div>
-                    <Award className="min-[960px]:hidden" />
-                    <footer className={cn('flex flex-col items-start gap-2 text-muted-foreground', typeClass('caption'))}>
-                        {providers.length ? (
-                            <p className="text-pretty">
-                                {env.VITE_APP_NAME} is a demo, not a finished product. You get one project of up to {DEMO_LIMITS.megabytes}&nbsp;MB.
-                            </p>
-                        ) : (
-                            <p>Access is limited to invited accounts.</p>
+                    <div className="mt-7 flex w-full flex-col gap-4 beside:mt-9 beside:max-w-[min(28rem,46vw)]">
+                        <h2 className={typeClass('title')}>Sign in to {env.VITE_APP_NAME}</h2>
+                        {(deleted || ended) && (
+                            <Banner status={deleted === 'deleted' ? 'success' : 'info'} size="compact">
+                                <BannerTitle>{deleted ? outcomes[deleted] : 'Your session ended. Sign in again.'}</BannerTitle>
+                            </Banner>
                         )}
-                        <Link to="/privacy" className="py-1 underline underline-offset-4 transition-colors duration-80 hover:text-foreground">
-                            Privacy
-                        </Link>
-                    </footer>
-                </div>
-            </main>
-            <Machine />
+                        <div className="flex flex-col gap-3">
+                            <div key={form ? 'form' : 'ways'} className="reveal-product-subtle flex flex-col gap-2">
+                                {form ? (
+                                    <>
+                                        <PasswordForm
+                                            signIn={signIn}
+                                            busy={busy}
+                                            onSubmit={(input) => start(() => signIn.mutate(input))}
+                                            onPasskeyError={(text) => {
+
+                                                clear();
+                                                setMessage(text);
+                                            }}
+                                        />
+                                        {providers.length ? (
+                                            <Button type="button" variant="ghost" disabled={busy} onClick={() => turn(false)}>
+                                                Other ways to sign in
+                                            </Button>
+                                        ) : (
+                                            passkeyButton
+                                        )}
+                                    </>
+                                ) : (
+                                    <>
+                                        {providers.map((provider) => (
+                                            <ServiceButton
+                                                key={provider}
+                                                provider={provider}
+                                                // On the open stage the fill is enough. A dialog, white on white, needs the border.
+                                                className="[--border:transparent] dark:bg-(--surface-4) dark:[--border:transparent]"
+                                                loading={service.leaving === provider}
+                                                disabled={busy && service.leaving !== provider}
+                                                onClick={() => go(provider)}
+                                            />
+                                        ))}
+                                        {passkeyButton}
+                                        {passwords && (
+                                            <Button ref={opener} type="button" variant="ghost" disabled={busy} onClick={() => turn(true)}>
+                                                Use a username and password
+                                            </Button>
+                                        )}
+                                    </>
+                                )}
+                                {localOffer && (
+                                    <Button type="button" variant="ghost" loading={local.isPending} disabled={busy && !local.isPending} onClick={() => start(() => local.mutate())}>
+                                        Continue as local developer
+                                    </Button>
+                                )}
+                            </div>
+                            {error && <FieldError errors={[{ message: error }]} />}
+                        </div>
+                        <footer className={cn('mt-4 flex flex-col items-start gap-1 text-muted-foreground', typeClass('caption'))}>
+                            {providers.length ? (
+                                <p className="text-pretty">
+                                    {env.VITE_APP_NAME} is a demo, not a finished product. You get one project of up to {DEMO_LIMITS.megabytes}&nbsp;MB.
+                                </p>
+                            ) : (
+                                <p>Access is limited to invited accounts.</p>
+                            )}
+                            <Link to="/privacy" className="py-1 underline underline-offset-4 transition-colors duration-80 hover:text-foreground">
+                                Privacy
+                            </Link>
+                        </footer>
+                    </div>
+                </main>
+                <Award className="absolute top-3.5 right-6 beside:top-7 beside:right-[max(3rem,5vw)]" />
+            </div>
+            {/* After the form, so the keyboard comes to signing in first. */}
+            <Showcase className="absolute inset-x-0 top-0 h-[46svh] beside:fixed beside:inset-0 beside:h-auto" />
         </div>
     );
 }

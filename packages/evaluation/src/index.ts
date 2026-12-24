@@ -1,5 +1,6 @@
 import { placePoint, type Objectives, type Metrics, type SimulationResult, type Iteration, type EvaluationResult, type FailureDiagnostic, type TestPlan } from '@repo/types';
 
+import { meets } from './compare.ts';
 import { measure } from './motion.ts';
 
 function calculate({ config, frames, trackedMiddle = { x: 0, y: 0, z: 0 } }: SimulationResult): Metrics {
@@ -24,9 +25,10 @@ function calculate({ config, frames, trackedMiddle = { x: 0, y: 0, z: 0 } }: Sim
 
         for (const [index, pose] of poses.entries()) {
 
-            const { x, z } = pose.rotation;
+            const { x, y, z, w } = pose.rotation;
 
-            tilt = Math.max(tilt, (Math.acos(Math.max(-1, 1 - 2 * (x * x + z * z))) * 180) / Math.PI);
+            // An arc cosine would lose half the digits near 180°.
+            tilt = Math.max(tilt, (2 * Math.atan2(Math.hypot(x, z), Math.hypot(y, w)) * 180) / Math.PI);
 
             if (index && points[index - 1].x > 0 && points[index].x <= 0) crossings.push(index);
         }
@@ -125,7 +127,7 @@ function evaluate(result: SimulationResult, objectives: Objectives, context: Eva
 
     for (const objective of objectives) {
 
-        const { metric, unit, target, operator } = objective;
+        const { metric, unit, target } = objective;
 
         const measurement = metrics.find((m) => m.metric === metric && m.unit === unit);
 
@@ -135,18 +137,16 @@ function evaluate(result: SimulationResult, objectives: Objectives, context: Eva
             continue;
         }
 
-        const minimum = operator === 'atLeast';
+        const { value } = measurement;
 
-        if (minimum ? measurement.value < target : measurement.value > target)
-            failures.push(
-                diagnostic(
-                    result,
-                    objective,
-                    context,
-                    measurement.value,
-                    metric + ' measured ' + measurement.value.toFixed(3) + ' ' + unit + ', required ' + (minimum ? '≥ ' : '≤ ') + target + ' ' + unit,
-                ),
-            );
+        if (meets(value, objective)) continue;
+
+        // Three decimals can hide a close miss.
+        const shown = Number(value.toFixed(3)) === target ? String(value) : value.toFixed(3);
+
+        const required = (objective.operator === 'atLeast' ? '≥ ' : '≤ ') + target;
+
+        failures.push(diagnostic(result, objective, context, value, metric + ' measured ' + shown + ' ' + unit + ', required ' + required + ' ' + unit));
     }
 
     return failures.length ? { passed: false, metrics, failures } : { passed: true, metrics };

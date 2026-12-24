@@ -45,6 +45,46 @@ export function placePoint({ position: p, rotation: q }: Transform, { x, y, z }:
     return { x: p.x + x + q.w * u + q.y * w - q.z * v, y: p.y + y + q.w * v + q.z * u - q.x * w, z: p.z + z + q.w * w + q.x * v - q.y * u };
 }
 
+export const BoxZod = z.object({ min: Vector3Zod, max: Vector3Zod });
+export type Box = z.infer<typeof BoxZod>;
+
+/** How far a part's exact solid reaches from its origin: along its own axes, and along the world's axes once its transform turns it. */
+export const ExtentZod = z.object({ own: BoxZod, turned: BoxZod });
+export type Extent = z.infer<typeof ExtentZod>;
+
+/**
+ * The box around a part, measured from its origin. A mesh cuts the corners of a round shape, so its
+ * box is only used where the exact one is missing, as in designs saved before it was measured.
+ */
+export function partBox({ mesh, transform, extent }: { mesh: MeshData; transform: Transform; extent?: Extent }, axes: keyof Extent): Box {
+
+    if (extent) return extent[axes];
+
+    const { x, y, z, w } = axes === 'turned' ? transform.rotation : { x: 0, y: 0, z: 0, w: 1 };
+
+    // A rotation of six decimals is a little too long, which would stretch a long part.
+    const length = Math.hypot(x, y, z, w);
+
+    const place = { position: { x: 0, y: 0, z: 0 }, rotation: { x: x / length, y: y / length, z: z / length, w: w / length } };
+
+    const min = { x: Infinity, y: Infinity, z: Infinity };
+
+    const max = { x: -Infinity, y: -Infinity, z: -Infinity };
+
+    for (const vertex of mesh.vertices) {
+
+        const point = placePoint(place, vertex);
+
+        for (const axis of ['x', 'y', 'z'] as const) {
+
+            min[axis] = Math.min(min[axis], point[axis]);
+            max[axis] = Math.max(max[axis], point[axis]);
+        }
+    }
+
+    return { min, max };
+}
+
 export const ColliderZod = z.discriminatedUnion('type', [
     z.object({ type: z.literal('box'), size: Vector3Zod.refine(({ x, y, z }) => Math.min(x, y, z) > 0) }),
     z.object({ type: z.literal('sphere'), radius: z.number().positive() }),

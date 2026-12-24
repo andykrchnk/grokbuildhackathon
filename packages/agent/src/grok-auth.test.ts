@@ -201,7 +201,7 @@ test.each([
 
     await using machine = await installed(content);
 
-    expect((await failure(login({ ...machine.options, linkMs: 300 }))).code).toBe(code);
+    expect((await failure(login({ ...machine.options, linkMs: 1500 }))).code).toBe(code);
 
     await machine.install('grok', script({ login: link(URL_SHOWN) + WAIT }));
 

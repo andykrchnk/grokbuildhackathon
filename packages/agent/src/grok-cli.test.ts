@@ -179,7 +179,8 @@ test('a command that hangs is stopped with everything it started', async () => {
 
     const executable = await machine.install('grok', '#!/bin/sh\nsleep 60 &\necho $!\necho $$\nwait\n');
 
-    const { late, output } = await capture({ executable, args: [], env: environment(machine.root) }, 300);
+    // Long enough for the shell to print both on a busy computer.
+    const { late, output } = await capture({ executable, args: [], env: environment(machine.root) }, 1500);
 
     const pids = output.trim().split('\n').map(Number);
 

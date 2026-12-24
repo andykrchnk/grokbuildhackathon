@@ -75,7 +75,7 @@ async function toSTEP(runtime: CadRuntime, input: DesignSource, signal?: AbortSi
         rotation: { x: rotation.x, y: rotation.y, z: rotation.z, w: rotation.w },
     }));
 
-    const raw = await runtime.run(design, keys, signal, step);
+    const raw = await runtime.run(design, keys, signal, { step });
 
     const encoded = raw && typeof raw === 'object' && 'step' in raw ? raw.step : undefined;
 

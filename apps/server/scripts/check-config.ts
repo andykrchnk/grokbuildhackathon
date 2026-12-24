@@ -1,4 +1,4 @@
-// Railway runs this before it stops the running server (preDeployCommand in railway.json).
+// Railway runs this before it stops the running server (preDeploy in .railway/railway.ts).
 // The service has a volume, so the old server is gone before the new one starts: settings the
 // new one refuses must be found here. So must a host on which no design would build: the CAD compiler
 // needs system calls that not every host allows. It connects to nothing and prints no values.
