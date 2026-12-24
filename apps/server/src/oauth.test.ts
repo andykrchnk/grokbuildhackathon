@@ -376,7 +376,10 @@ describe('a forged or broken answer', () => {
         const { page, location, services } = await comeBackWith((back) => {
 
             real = back.href;
-            back.searchParams.set('state', back.searchParams.get('state')!.slice(0, -1) + '_');
+
+            const state = back.searchParams.get('state')!;
+
+            back.searchParams.set('state', state.slice(0, -1) + (state.endsWith('_') ? '-' : '_'));
         });
 
         expect(location).toBe('/?sign-in=expired&with=google');
