@@ -23,6 +23,17 @@ export const AWAY = `perl -MPOSIX -e 'POSIX::setsid(); open F, ">$ENV{HOME}/away
 while [ ! -s "$HOME/away" ]; do sleep 0.02; done
 `;
 
+/** Shell code that starts one such program after the other, so that at any moment one is about to leave the group. Every second one waits a little before that. */
+export const LEAVING = `perl -MPOSIX -e 'open F, ">>$ENV{HOME}/away"; for (1 .. 1000) { if (!fork) { select undef, undef, undef, 0.02 * ($_ % 2); POSIX::setsid(); syswrite F, "$$\\n"; exec "sleep", "20" } select undef, undef, undef, 0.002 } sleep 20' > /dev/null 2>&1 &
+while [ ! -s "$HOME/away" ]; do sleep 0.02; done
+`;
+
+/** Shell code for a tool that needs a moment to stop, in which a program that it started leaves the group. */
+export const LEAVES_LATE = `perl -MPOSIX -e '$SIG{TERM} = sub { POSIX::setsid(); open F, ">$ENV{HOME}/away"; print F $$; close F; exec "sleep", "20" }; open F, ">$ENV{HOME}/ready"; print F 1; close F; sleep 20' > /dev/null 2>&1 &
+trap 'while [ ! -s "$HOME/away" ]; do sleep 0.02; done; exit' TERM
+while [ ! -s "$HOME/ready" ]; do sleep 0.02; done
+`;
+
 /** A temporary folder that stands for the computer of a user. */
 export async function computer() {
 

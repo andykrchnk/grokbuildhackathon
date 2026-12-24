@@ -6,7 +6,7 @@ import { expect, test } from 'bun:test';
 
 import type { AgentRequest } from '@repo/types';
 
-import { alive, AWAY, computer, events, failure, say } from './cli-fixture.ts';
+import { alive, AWAY, computer, events, failure, LEAVES_LATE, LEAVING, say } from './cli-fixture.ts';
 import { describeProblems } from './cli-problems.ts';
 import { capture, cleanEnvironment } from './cli-process.ts';
 import { defineTool, type CliDefinition } from './cli.ts';
@@ -96,6 +96,14 @@ async function workshop({ options, ...scripts }: Script & { options?: Partial<Cl
     }
 
     return Object.assign(machine, { workspace, setup, provider, request, work });
+}
+
+/** The IDs that programs wrote to a file in the home. None when a time limit ended them before that, so nothing of them is left either. */
+async function noted(home: string, name: string) {
+
+    const text = await readFile(join(home, name), 'utf8').catch(() => '');
+
+    return (text.match(/\d+/g) ?? []).map(Number);
 }
 
 test('the environment says how the computer is set up and nothing about the server', () => {
@@ -226,7 +234,7 @@ test('a question that takes too long can be cancelled', async () => {
     const question = $$toy.check(toy.setup, AbortSignal.any([AbortSignal.timeout(500)]));
 
     await expect(question).rejects.toThrow(expect.objectContaining({ name: 'TimeoutError' }));
-    expect(alive(Number(await readFile(join(toy.root, 'pid'), 'utf8')))).toBe(false);
+    expect((await noted(toy.root, 'pid')).filter(alive)).toEqual([]);
 });
 
 test('a question is asked in an empty private folder, where nobody can leave settings for the tool', async () => {
@@ -272,10 +280,14 @@ test('a tool that thinks in silence can have a longer limit of its own', async (
     expect((await failure(work())).code).toBe('timed_out');
 });
 
-const HANGS = AWAY + events({ type: 'say', text: 'Hello' });
+const HELLO = events({ type: 'say', text: 'Hello' });
+
+const HANGS = AWAY + HELLO;
 
 test.each([
     ['is cancelled', HANGS + 'wait\n', {}, 'cancel'],
+    ['is cancelled while it starts more', LEAVING + HELLO + 'wait\n', {}, 'cancel'],
+    ['is cancelled and needs a moment to stop', LEAVES_LATE + HELLO + 'wait\n', {}, 'cancel'],
     ['does not want to stop', "trap '' TERM\n" + HANGS + 'while :; do sleep 0.1; done\n', {}, 'cancel'],
     ['is silent for too long', HANGS + 'wait\n', { idleMs: 500 }, 'timed_out'],
     ['takes too long', HANGS + 'wait\n', { timeoutMs: 500 }, 'timed_out'],
@@ -295,11 +307,9 @@ test.each([
         else if (end) expect((await failure(work())).code).toBe(end);
         else await work();
 
-        const away = Number(await readFile(join(toy.root, 'away'), 'utf8'));
-
         await Bun.sleep(50);
-        expect(away).toBeGreaterThan(0);
-        expect(alive(away)).toBe(false);
+
+        expect((await noted(toy.root, 'away')).filter(alive)).toEqual([]);
     },
     10_000,
 );
@@ -327,7 +337,9 @@ async function server(toy: { root: string; setup: { executable: string } }, more
     return Object.assign(child, { read });
 }
 
-const WAITS = AWAY + 'echo "$TOY_SCRATCH" > "$HOME/scratch"\necho $$ > "$HOME/pid"\nexec sleep 60\n';
+const READY = 'echo "$TOY_SCRATCH" > "$HOME/scratch"\necho $$ > "$HOME/pid"\nexec sleep 60\n';
+
+const WAITS = AWAY + READY;
 
 // Whoever stops the server with Ctrl+C, or restarts it, does not want to pay for a run that nobody sees.
 test.each(['SIGINT', 'SIGTERM', 'SIGHUP'] as const)('a tool ends together with a server that gets %s, and its folder is removed', async (signal) => {
@@ -346,6 +358,18 @@ test.each(['SIGINT', 'SIGTERM', 'SIGHUP'] as const)('a tool ends together with a
     for (let tries = 0; pids.some(alive) && tries < 50; tries++) await Bun.sleep(20);
     expect(pids.map(alive)).toEqual([false, false]);
     expect(await stat(await host.read('scratch')).catch(() => 'gone')).toBe('gone');
+});
+
+test('a server that ends while a tool starts more leaves nothing behind', async () => {
+
+    await using toy = await workshop({ whoami: LEAVING + READY });
+
+    const host = await server(toy);
+
+    host.kill('SIGTERM');
+    await host.exited;
+    await Bun.sleep(50);
+    expect((await noted(toy.root, 'away')).filter(alive)).toEqual([]);
 });
 
 test('a server that closes its connections first can finish that', async () => {
