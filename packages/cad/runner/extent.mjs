@@ -61,7 +61,10 @@ function summits({ same, triangles }, height, enough) {
                 if (heights[b] > heights[a] + noise || (heights[b] > heights[a] - noise && b < a)) beaten.add(a);
                 if (!(heights[b] <= heights[highest.get(a)])) highest.set(a, b);
             }
-    return [...highest].filter(([a]) => heights[a] >= enough && !beaten.has(a));
+    // On a ring that leans by next to nothing each corner can beat the next one all the way around, so the highest always counts.
+    let peak;
+    for (const a of highest.keys()) if (peak === undefined || heights[a] > heights[peak]) peak = a;
+    return [...highest].filter(([a]) => heights[a] >= enough && (a === peak || !beaten.has(a)));
 }
 
 /** Keeps a parameter on its curve or face. A closed one goes on where it began. */
@@ -79,16 +82,16 @@ function range(first, last, closed) {
  */
 export function measureExtent(oc, shape, { vertices, triangles, faceGroups }, tolerance) {
     const { TopAbs_FACE, TopAbs_EDGE, TopAbs_SHAPE } = oc.TopAbs_ShapeEnum;
-    const location = new oc.TopLoc_Location();
-
     // The mesh lists the faces in this order, each with its own corners.
     const faces = [];
     let offset = 0;
     for (const explorer = new oc.TopExp_Explorer(shape, TopAbs_FACE, TopAbs_SHAPE); explorer.More(); explorer.Next()) {
         const face = oc.TopoDS.Face(explorer.Current());
+        // The kernel writes into it where this face lies. The ends of an extrusion lie elsewhere than its sides.
+        const location = new oc.TopLoc_Location();
         const mesh = oc.BRep_Tool.Triangulation(face, location, 0);
         const count = mesh?.NbNodes() ?? 0;
-        faces.push({ face, mesh, offset, count, group: faceGroups[faces.length] });
+        faces.push({ face, mesh, location, offset, count, group: faceGroups[faces.length] });
         offset += count;
     }
     if (faces.length !== faceGroups.length || offset * 3 !== vertices.length) throw new Error('The mesh does not match its solid');
@@ -98,7 +101,7 @@ export function measureExtent(oc, shape, { vertices, triangles, faceGroups }, to
     /** The exact edges and surface of a face. Only faces on the outside are ever read. */
     function read(entry) {
         if (entry.edges) return entry;
-        const { face, mesh, count, group } = entry;
+        const { face, mesh, location, count, group } = entry;
         entry.edges = [];
         for (const explorer = new oc.TopExp_Explorer(face, TopAbs_EDGE, TopAbs_SHAPE); explorer.More(); explorer.Next()) {
             const edge = oc.TopoDS.Edge(explorer.Current());
@@ -205,7 +208,10 @@ export function measureExtent(oc, shape, { vertices, triangles, faceGroups }, to
         return { x, y, z };
     };
 
-    return ({ x, y, z, w }) => {
+    return (rotation) => {
+        // A rotation of six decimals is a little too long, which would stretch a long part.
+        const length = Math.hypot(rotation.x, rotation.y, rotation.z, rotation.w);
+        const [x, y, z, w] = [rotation.x, rotation.y, rotation.z, rotation.w].map((value) => value / length);
         // The axes of the world as the solid sees them.
         const axes = [
             [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],

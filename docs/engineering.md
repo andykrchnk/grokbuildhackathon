@@ -296,7 +296,7 @@ The harness retains the latest successful `preview.json` outside the editable wo
 
 - **Where it is stored.** The compiled part carries `extent`: the box along its own axes and the box in its position, in metres from its origin. `partBox` in `@repo/types` reads it for the checks and for the sizes that the agent sees, so both say the same.
 - **What the host accepts.** The box has to contain the mesh and may exceed it by no more than twice the mesh tolerance, which is 0.1 mm or a ten thousandth of the part if that is larger. Any other box is ignored. `assembly.json` cannot contain one.
-- **Parts without it.** Designs saved earlier open as before and keep the size of their mesh until they are built again. The same goes for anything that only exists as a mesh, and for a runner image from before this change: run `pnpm cad:setup` again.
+- **Parts without it.** Designs saved earlier open as before and keep the size of their mesh until they are built again. A verdict saved earlier also stays until the design files change, and any edit scores it again. The same goes for anything that only exists as a mesh, and for a runner image from before this change: run `pnpm cad:setup` again.
 
 A part that is 0.05 mm too small still fails. Do not widen a target or a comparison to make a round part pass.
 

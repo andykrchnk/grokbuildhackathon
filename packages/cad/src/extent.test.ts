@@ -93,6 +93,62 @@ test('round solids have their exact size, in every position', { timeout: 60_000 
     for (const [id, size] of Object.entries(expected)) near(sizes(design, id), size, id);
 });
 
+test('extruded round solids have their exact size, also with a chamfer or joined to another one', { timeout: 60_000 }, async () => {
+
+    const design = await compile(
+        {
+            disc: "r.drawCircle(30).sketchOnPlane('XY').extrude(8)",
+            chamfered: "r.drawCircle(30).sketchOnPlane('XY').extrude(8).chamfer(1, (e) => e.inPlane('XY', 8))",
+            stepped: "r.drawCircle(30).sketchOnPlane('XY').extrude(8).fuse(r.drawCircle(10).sketchOnPlane('XY').extrude(20))",
+        },
+        {
+            leaning: ['disc', at(0, 0, 0, [1, 0, 0], 15)],
+            standing: ['chamfered', at(0, 0, 0, [1, 0, 0], 90)],
+            lying: ['stepped', at(0, 0, 0, [0, 1, 0], 90)],
+        },
+    );
+
+    const expected: Record<string, number[]> = {
+        disc: [60, 60, 8],
+        chamfered: [60, 60, 8],
+        stepped: [60, 60, 20],
+        leaning: [60, 60 * cos(15) + 8 * sin(15), 60 * sin(15) + 8 * cos(15)],
+        standing: [60, 8, 60],
+        lying: [20, 60, 60],
+    };
+
+    for (const [id, size] of Object.entries(expected)) near(sizes(design, id), size, id);
+});
+
+test('a ring that leans by next to nothing has its exact size', { timeout: 60_000 }, async () => {
+
+    const angles = [0.0001, 0.000566, 0.01, 0.1];
+
+    const design = await compile(
+        { ring: "r.drawCircle(3).translate([100, 0]).sketchOnPlane('XZ').revolve()" },
+        Object.fromEntries(angles.map((degrees, i): [string, Placed[string]] => ['ring-' + i, ['ring', at(0, 0, 0, [1, 0, 0], degrees)]])),
+    );
+
+    for (const [i, degrees] of angles.entries()) near(sizes(design, 'ring-' + i), [206, 200 * cos(degrees) + 6, 200 * sin(degrees) + 6], degrees + ' degrees');
+});
+
+test('a rotation with few decimals does not stretch a long part', { timeout: 60_000 }, async () => {
+
+    const lying = (value: number): Transform => ({ position: { x: 0, y: 0, z: 0 }, rotation: { x: value, y: 0, z: 0, w: value } });
+
+    const design = await compile({ plate: 'r.makeBox([0, 0, 0], [400, 500, 5])' }, { six: ['plate', lying(0.707107)], five: ['plate', lying(0.70711)] });
+
+    for (const id of ['six', 'five']) {
+
+        near(sizes(design, id), [400, 5, 500], id);
+
+        // The mesh, which designs without an exact size go by.
+        const { min, max } = partBox({ ...design.parts.find((part) => part.id === id)!, extent: undefined }, 'turned');
+
+        assert.ok(Math.abs((max.y - min.y) * 1000 - 5) < 1e-4, id);
+    }
+});
+
 test('a cut away part of a round solid does not count, however the solid is turned', { timeout: 60_000 }, async () => {
 
     // The kernel's own bounding box is centimetres too large for some of these.

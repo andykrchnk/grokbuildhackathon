@@ -60,7 +60,12 @@ export function partBox({ mesh, transform, extent }: { mesh: MeshData; transform
 
     if (extent) return extent[axes];
 
-    const place = { position: { x: 0, y: 0, z: 0 }, rotation: axes === 'turned' ? transform.rotation : { x: 0, y: 0, z: 0, w: 1 } };
+    const { x, y, z, w } = axes === 'turned' ? transform.rotation : { x: 0, y: 0, z: 0, w: 1 };
+
+    // A rotation of six decimals is a little too long, which would stretch a long part.
+    const length = Math.hypot(x, y, z, w);
+
+    const place = { position: { x: 0, y: 0, z: 0 }, rotation: { x: x / length, y: y / length, z: z / length, w: w / length } };
 
     const min = { x: Infinity, y: Infinity, z: Infinity };
 
