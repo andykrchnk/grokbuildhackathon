@@ -1,6 +1,7 @@
 import { stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { isDeepStrictEqual } from 'node:util';
 
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
@@ -34,6 +35,7 @@ import {
     type EnvironmentObject,
     type Experiment,
     type Iteration,
+    type Objective,
     type SpokenTurn,
     type StressReport,
     type Suggestion,
@@ -268,24 +270,32 @@ function describeEnvironment({ gravity, objects }: Environment) {
 
 function describeTests({ experiment, iterations, preview }: { experiment: Experiment; iterations: Iteration[]; preview?: DesignPreview }): string[] {
 
-    const { objectives, tests, task } = experiment;
-
-    if (!objectives.length && !tests?.unsupported.length) return [];
+    const { tests, task } = experiment;
 
     // Results of another attempt are still a clue, but must not pass for the shown model.
     const shown = iterations.find((iteration) => iteration.id === preview?.iterationId);
 
     const measured = shown ?? iterations.at(-1);
 
+    // The user may have changed the targets since it was measured.
+    const objectives = measured?.objectives ?? experiment.objectives;
+
+    const isOutdated = !isDeepStrictEqual(objectives, experiment.objectives);
+
+    if (!objectives.length && !isOutdated && !tests?.unsupported.length) return [];
+
     const evaluation = measured?.evaluation;
 
     const failures = new Map(evaluation && !evaluation.passed ? evaluation.failures.map((failure) => [failure.objectiveId, failure.reason]) : []);
+
+    const describeTarget = ({ metric, operator, target, unit }: Objective) =>
+        `${clip(metric, 40)} ${operator === 'atLeast' ? 'at least' : 'at most'} ${number(target)} ${clip(unit, 12)}`;
 
     const lines = objectives.map((objective) => {
 
         const value = evaluation?.metrics.find((metric) => metric.metric === objective.metric);
 
-        const target = `- ${clip(objective.metric, 40)} ${objective.operator === 'atLeast' ? 'at least' : 'at most'} ${number(objective.target)} ${clip(objective.unit, 12)}`;
+        const target = '- ' + describeTarget(objective);
 
         const failure = failures.get(objective.id);
 
@@ -315,6 +325,9 @@ function describeTests({ experiment, iterations, preview }: { experiment: Experi
     const isStrength = (text: string) => /^stress test:/i.test(text);
 
     const unsupported =
+        (isOutdated
+            ? show('The user changed the targets since. Not measured yet', experiment.objectives.length ? experiment.objectives.map(describeTarget) : ['no targets any more'])
+            : '') +
         show(
             'Not simulated, needs a stress test of the part',
             tests?.unsupported.filter(isStrength).map((text) => text.replace(/^stress test:\s*/i, '')),
@@ -326,7 +339,7 @@ function describeTests({ experiment, iterations, preview }: { experiment: Experi
 
     return [
         [heading, ...lines.map((entry) => entry.text)].join('\n') + unsupported,
-        [`${heading}: ${lines.length} checks, ${failed.length} failed`, ...failed.slice(0, 6).map((entry) => entry.text)].join('\n'),
+        [`${heading}: ${lines.length} checks, ${failed.length} failed${isOutdated ? ', targets changed since' : ''}`, ...failed.slice(0, 6).map((entry) => entry.text)].join('\n'),
     ];
 }
 
@@ -717,7 +730,7 @@ function createCache<T>(limit: number) {
 function fileTimes({ root, experimentId }: Workspace) {
 
     return Promise.all(
-        ['preview.json', 'environment.json', 'tests.json', 'iterations', 'stress.json'].map((name) =>
+        ['preview.json', 'environment.json', 'tests.json', 'iterations', 'stress.json', 'checks'].map((name) =>
             stat(join(root, experimentId, name)).then(
                 ({ mtimeMs }) => mtimeMs,
                 () => 0,

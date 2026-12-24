@@ -163,15 +163,16 @@ function compareIterations(previous: Iteration, current: Iteration, objectives?:
         return old ? [{ ...m, value: m.value - old.value }] : [];
     });
 
-    function penalty({ evaluation }: Iteration) {
+    // The same target can have another ID in the checks that judged the other iteration.
+    function penalty({ evaluation, objectives: own = objectives }: Iteration) {
 
         if (evaluation.passed) return 0;
 
-        if (!objectives) return evaluation.failures.length;
+        if (!own) return evaluation.failures.length;
 
         return evaluation.failures.reduce((sum, f) => {
 
-            const goal = objectives.find((o) => o.id === f.objectiveId);
+            const goal = own.find((o) => o.id === f.objectiveId);
 
             const metric = evaluation.metrics.find((m) => m.metric === goal?.metric && m.unit === goal.unit);
 

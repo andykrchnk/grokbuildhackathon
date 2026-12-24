@@ -536,9 +536,11 @@ export default function Scene({ experimentId, grid, gizmo, inset }: { experiment
 
     const start = prepared?.parts.find((part) => part.id === 'chassis')?.transform.position.x;
 
-    // A rover's test course is drawn as a marked track with its finish line.
+    const checks = useConversation((state) => state.progress.checks);
+
+    // A rover's test course is drawn as a marked track with its finish line, which moves when the user changes the distance.
     const { data: frozen } = useQuery({
-        queryKey: ['course', experimentId, version],
+        queryKey: ['course', experimentId, version, checks],
         queryFn: ({ signal }) => (experimentId ? loadCourse(experimentId, signal) : null),
         enabled: Boolean(start !== undefined && environment?.objects.some((object) => object.id === 'platform')),
         placeholderData: (previous, query) => (query?.queryKey[1] === experimentId ? previous : undefined),

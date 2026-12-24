@@ -42,6 +42,8 @@ export function SimulationTimeline({ experimentId, stacked = false, className }:
 
     const checksReady = useConversation((state) => state.progress.checksReady);
 
+    const announced = useConversation((state) => state.progress.checks);
+
     const review = useConversation((state) => state.progress.review);
 
     const reviewing = useConversation((state) => state.progress.stage === 'Reviewing');
@@ -56,7 +58,7 @@ export function SimulationTimeline({ experimentId, stacked = false, className }:
     const saved = useAssembly((state) => state.latest);
 
     const iterations = useQuery({
-        queryKey: ['iterations', experiment, savedId(saved), Boolean(checksReady)],
+        queryKey: ['iterations', experiment, savedId(saved), Boolean(checksReady), announced],
         enabled: Boolean(experiment),
         queryFn: ({ signal }) => history(experiment ?? '', signal),
         // The list stays while a new version is added to it.
@@ -103,9 +105,14 @@ export function SimulationTimeline({ experimentId, stacked = false, className }:
 
     const at = checks?.items.findIndex((entry) => entry.id === iteration) ?? -1;
 
+    const current = checks?.items[at];
+
+    // A tested design keeps the targets it was judged by, also after the user changed them.
+    const objectives = current?.objectives ?? checks?.objectives ?? [];
+
     const unavailable = iterations.isError && Boolean(iteration || checksReady);
 
-    if (!model && !checks?.objectives.length && !unavailable) return null;
+    if (!model && !objectives.length && !unavailable) return null;
 
     const playable = query.data && loaded === query.data && liveTime === undefined;
 
@@ -113,7 +120,7 @@ export function SimulationTimeline({ experimentId, stacked = false, className }:
         <section aria-label="Simulation" className={cn('select-none tabular-nums', className)}>
             <h2 className="sr-only">Simulation timeline</h2>
             <Elevated offset={2} shadowLevel={4} className="glass @container rounded-xl p-1.5">
-                {(shownReview || unavailable || (checks && checks.objectives.length > 0)) && (
+                {(shownReview || unavailable || objectives.length > 0) && (
                     <div className={cn('-mx-1.5 max-h-[max(6rem,calc(100dvh-17rem))] overflow-y-auto px-1.5', model && 'mb-1.5 border-b pb-1.5')}>
                         {shownReview && <AgentVision review={shownReview} reviewing={reviewing} stacked={stacked} />}
                         {unavailable && (
@@ -124,12 +131,12 @@ export function SimulationTimeline({ experimentId, stacked = false, className }:
                                 </Button>
                             </div>
                         )}
-                        {checks && checks.objectives.length > 0 && (
+                        {objectives.length > 0 && (
                             <Requirements
                                 key={iteration ?? experiment}
-                                objectives={checks.objectives}
-                                current={checks.items[at]}
-                                previous={checks.items[at - 1]}
+                                objectives={objectives}
+                                current={current}
+                                previous={checks?.items[at - 1]}
                                 live={liveTime !== undefined}
                                 playable={Boolean(playable)}
                                 stacked={stacked}
@@ -450,15 +457,15 @@ const EDITED = 'edited';
 const moment = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 
 /** Everything the design has been, oldest first: tested iterations and the versions no check was run on. */
-function DesignHistory({ experiment, items, versions, partial }: { experiment: string } & Awaited<ReturnType<typeof history>>) {
+function DesignHistory({ experiment, items, versions }: { experiment: string } & Awaited<ReturnType<typeof history>>) {
 
     const number = (index: number) => String(index + 1).padStart(2, '0');
 
     const entries = [
-        ...items.map(({ id, createdAt, evaluation }, index) => ({
+        ...items.map(({ id, createdAt, evaluation, unmeasured }, index) => ({
             id,
             createdAt,
-            label: 'Iteration ' + number(index) + ' · ' + (evaluation.passed ? (partial ? 'Partial' : 'Passed') : 'Failed'),
+            label: 'Iteration ' + number(index) + ' · ' + (evaluation.passed ? (unmeasured ? 'Partial' : 'Passed') : 'Failed'),
         })),
         ...versions.map(({ id, createdAt }, index) => ({ id, createdAt, label: 'Version ' + number(index) + ' · ' + moment.format(new Date(createdAt)) })),
     ].sort((a, b) => a.createdAt.localeCompare(b.createdAt));

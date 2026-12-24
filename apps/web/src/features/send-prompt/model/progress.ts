@@ -6,6 +6,8 @@ export type RunProgress = {
     stage?: string;
     attempt?: string;
     checksReady?: boolean;
+    /** The checks of the run in words. They change when the user changes a target. */
+    checks?: string;
     preview?: boolean;
 };
 
@@ -38,7 +40,9 @@ export function advanceProgress(progress: RunProgress, event: ExperimentEvent): 
 
             if (attempt) return { ...progress, attempt, checksReady: true, stage: attempt.startsWith('1 ') ? 'Designing' : 'Revising' };
 
-            if (/^(Frozen checks|Checks for this design)/.test(event.message)) return { ...progress, checksReady: true, stage: 'Designing' };
+            const checks = event.message.match(/^(?:Frozen checks|Checks for this design) · (.+)/)?.[1];
+
+            if (checks) return { ...progress, checksReady: true, checks, stage: 'Designing' };
 
             if (event.message.startsWith('Generating independent')) return { ...progress, stage: 'Planning tests' };
 

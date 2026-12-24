@@ -74,3 +74,11 @@ test('only a bare confirmation is kept from the user', () => {
     expect(additions.isConfirmation('**Done.**')).toBe(true);
     expect(additions.isConfirmation('Done, the cart is steel now.')).toBe(false);
 });
+
+test('the lead learns that a new size counts once its design is scored', () => {
+
+    const { additions } = setup();
+
+    additions.add({ id: 'a', text: 'Make it 140 mm tall' });
+    expect(additions.read()).toContain('run_simulation still tests the old one until your design is scored');
+});
