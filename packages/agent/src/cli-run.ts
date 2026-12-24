@@ -79,6 +79,8 @@ export type Limits = {
     idleMs?: number;
     /** How long the tool may take to leave after its last event. */
     leaveMs?: number;
+    /** How long the tool may work before it has asked for the tools of the host. */
+    connectMs?: number;
 };
 
 type RunnerOptions = {
@@ -117,6 +119,10 @@ const MAX_ROUNDS = 90;
 
 // After its last event a tool needs a moment to leave. The answer is complete by then.
 const LEAVE_TIME = 15_000;
+
+// Both tools ask for them within a second, before they ask the model for anything. Without them the model
+// would only guess, so a person should not wait for the end of that answer.
+const CONNECT_TIME = 60_000;
 
 /** A line that the tool wrote before it called the host has arrived by then. */
 const PIPE_TIME = 20;
@@ -202,6 +208,7 @@ export function createRunner({
     timeoutMs,
     idleMs = IDLE_TIME,
     leaveMs = LEAVE_TIME,
+    connectMs = CONNECT_TIME,
 }: RunnerOptions): Pick<AgentProvider, 'run' | 'cancel'> {
 
     const active = new Map<string, AbortController>();
@@ -423,6 +430,10 @@ export function createRunner({
             // The tool was gone before what it waited for came.
             let cutOff = false;
 
+            const isConnected = () => !bridge || bridge.seen();
+
+            const notConnected = () => fail(runAs ? 'serverNoTools' : 'noTools');
+
             /** What the tool goes on with after an answer, or nothing when the run is over. */
             async function rest() {
 
@@ -464,6 +475,10 @@ export function createRunner({
                 const event = parseEvent(item);
 
                 if (!event) continue;
+
+                // Its first event says that it has started, which can take long on a busy computer.
+                if (!heard && talks) after(connectMs, () => void (isConnected() || expire(notConnected())));
+
                 heard = true;
 
                 for (const shown of reader.read(event)) if (!isRead || shown.type !== 'agent.message') yield { ...shown, ...base() };
@@ -480,8 +495,7 @@ export function createRunner({
 
                 if (talker && reader.ending() === 'complete') {
 
-                    // It would only guess about the design without them.
-                    if (!bridge?.seen()) throw fail('noTools');
+                    if (!isConnected()) throw notConnected();
 
                     const more = await rest();
 

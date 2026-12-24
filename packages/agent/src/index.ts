@@ -124,6 +124,8 @@ export interface CliRunOptions extends CliSetup {
     idleMs?: number;
     /** How long the tool may take to leave after its last event. */
     leaveMs?: number;
+    /** How long the tool may work before it has asked for the tools of the host. */
+    connectMs?: number;
 }
 
 /** A sign-in that waits for the user in the browser. */

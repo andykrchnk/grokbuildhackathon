@@ -67,6 +67,12 @@ export const problems = describeProblems(names, {
             message: 'A hook in the settings of Grok Build stopped this run. Change or remove the hook, then try again.',
             steps: ({ tool }) => [tool + ' inspect'],
         },
+        foreignServer: {
+            code: 'provider_failed',
+            title: 'Grok Build reached for another tool of yours',
+            message: 'Grok Build tried to read from another MCP server that you connected to it, so TendonAI stopped the run. Try again, or turn that server off in Grok Build.',
+            steps: ({ tool }) => [tool + ' mcp list'],
+        },
     },
     signs: [
         [/administrator has disabled/i, 'disabled'],

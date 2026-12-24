@@ -1,7 +1,7 @@
 import { basename } from 'node:path';
 
-import { limitArguments } from './grok-access.ts';
-import { endingOf } from './grok-problems.ts';
+import { fileTools, limitArguments } from './grok-access.ts';
+import { endingOf, fail } from './grok-problems.ts';
 import { SERVER } from './host-bridge.ts';
 
 import type { AgentError } from './agent-error.ts';
@@ -36,6 +36,16 @@ export function talkArguments({ model, effort, ...access }: Task): string[] {
 
 /** The tools with which the model finds and calls the tools of MCP servers. */
 const MCP_TOOLS = new Set(['search_tool', 'use_tool', 'CallMcpTool', 'GetMcpTools', 'GetDynamicTools', 'CallDynamicTool']);
+
+/**
+ * All tools that the model is offered on Linux. The agent mode of the CLI ignores `--tools` and would offer a terminal
+ * and many others. On a Mac it takes another route, which ignores this as well: there the deny rules refuse a terminal
+ * and every file outside the design, and `RESOURCE_TOOL` is watched here.
+ */
+const profile = (reads: boolean) => ({ name: 'design', description: 'Works on one design', tools: [...fileTools(reads), 'search_tool', 'use_tool'] });
+
+/** Reads from any MCP server of the user, and no rule of the CLI covers it. Our own server has nothing to read. */
+const RESOURCE_TOOL = 'FetchMcpResource';
 
 /** One line about a file tool for the activity log, as the other providers write it: never a path or a search. */
 function describe(tool: string, input: unknown): string | undefined {
@@ -81,7 +91,7 @@ const reasonsIn = (error: unknown) => {
     return [field(error, 'message'), data, field(data, 'message')].map(textOf).filter(Boolean);
 };
 
-export function createTalker({ rules, cwd, bridge }: Job, send: (message: object) => void, explain: (text: string) => AgentError | undefined): Talker {
+export function createTalker({ request, rules, cwd, bridge }: Job, send: (message: object) => void, explain: (text: string) => AgentError | undefined): Talker {
 
     const calls = new Map<unknown, { callId: string; tool: string }>();
 
@@ -155,7 +165,7 @@ export function createTalker({ rules, cwd, bridge }: Job, send: (message: object
 
             const servers = bridge ? [{ type: 'http', name: SERVER, url: bridge.url, headers: [{ name: 'Authorization', value: 'Bearer ' + bridge.token }] }] : [];
 
-            ask('session/new', { cwd, mcpServers: servers, _meta: { rules } }, (result) => {
+            ask('session/new', { cwd, mcpServers: servers, _meta: { rules, agentProfile: profile(Boolean(request.role)) } }, (result) => {
 
                 sessionId = field(result, 'sessionId');
                 say(message);
@@ -201,6 +211,9 @@ export function createTalker({ rules, cwd, bridge }: Job, send: (message: object
                 text += textOf(field(update.content, 'text'));
                 break;
             case 'tool_call': {
+
+                // This ends the CLI at once, before the model can use what it reads.
+                if (update.title === RESOURCE_TOOL) throw fail('foreignServer');
 
                 yield* flush();
 

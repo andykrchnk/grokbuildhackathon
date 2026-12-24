@@ -259,6 +259,12 @@ function commonFailures({ name, service, command, install, update, signIn }: Cli
             message: name + ' did not connect to the design tools of TendonAI. A rule of your organization can forbid that. Update ' + name + ', then try again.',
             steps: updateSteps,
         },
+        // Whoever uses a server cannot update its programs.
+        serverNoTools: {
+            code: 'provider_failed',
+            title: name + ' cannot use the design tools',
+            message: name + ' did not connect to the design tools of this server. Try again. If it happens again, tell the people who run the server.',
+        },
         noAnswer: {
             code: 'provider_failed',
             title: 'No answer from ' + name,

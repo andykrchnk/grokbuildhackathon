@@ -184,7 +184,7 @@ function create({ executable, model, effort, models, loginHome, apiKey, runtime,
         if (model && ids.length && !ids.some((id) => model === id || model.startsWith(id + '-') || model.startsWith(id + '['))) throw fail('namedModel', model);
     }
 
-    return { hostTools, ownProcess: hostTools, models, ...runner, probe };
+    return { hostTools, ownProcess: true, models, ...runner, probe };
 }
 
 const tool = { find, check, status, login, problem, create, prove } as const satisfies CliTool;

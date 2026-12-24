@@ -142,7 +142,7 @@ export function defineTool(definition: CliDefinition): CliTool {
         return { signedIn: (await inspect(setup, signal)).signedIn };
     }
 
-    function create({ model = definition.model, effort, models, timeoutMs, idleMs = definition.idleMs, leaveMs, ...setup }: CliRunOptions) {
+    function create({ model = definition.model, effort, models, timeoutMs, idleMs = definition.idleMs, leaveMs, connectMs, ...setup }: CliRunOptions) {
 
         confirm(setup);
 
@@ -154,6 +154,7 @@ export function defineTool(definition: CliDefinition): CliTool {
             timeoutMs,
             idleMs,
             leaveMs,
+            connectMs,
             explain: (text, chosen) => explain(text, { model: chosen }),
             reader: definition.reader,
             talker: definition.talker,
@@ -180,9 +181,7 @@ export function defineTool(definition: CliDefinition): CliTool {
             if (!(await inspect(setup, signal)).signedIn) throw fail('signedOut');
         }
 
-        const hostTools = definition.talker !== undefined;
-
-        return { hostTools, ownProcess: hostTools, models: models ?? (model ? leadWith(model, ownModels) : ownModels), ...runner, probe };
+        return { hostTools: definition.talker !== undefined, ownProcess: true, models: models ?? (model ? leadWith(model, ownModels) : ownModels), ...runner, probe };
     }
 
     /** What the home of the setup says about the sign-in: none, one that may be used, or one of an organization on a server for everybody. */

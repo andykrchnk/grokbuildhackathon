@@ -23,6 +23,8 @@ export interface StandIn {
     ask(name: string, input?: object): Promise<Result>;
     /** Uses a file tool of its own. */
     file(success?: boolean): void;
+    /** Reads from an MCP server of the user. Only Grok Build on a Mac can. */
+    resource(): void;
     /** Ends the answer. */
     end(reason?: string): void;
     /** Ends the answer of Grok Build with an error. */
@@ -147,10 +149,14 @@ export async function play(kind: Kind, part: Part, offline = false) {
 
                 if (method === 'session/new') {
 
-                    const { mcpServers, _meta } = params as unknown as { mcpServers: { url: string; headers: { name: string; value: string }[] }[]; _meta: { rules: string } };
+                    const { mcpServers, _meta } = params as unknown as {
+                        mcpServers: { url: string; headers: { name: string; value: string }[] }[];
+                        _meta: { rules: string; agentProfile: { tools: string[] } };
+                    };
 
                     server = { url: mcpServers[0].url, headers: Object.fromEntries(mcpServers[0].headers.map((header) => [header.name, header.value])) };
                     tool.keep('rules', _meta.rules);
+                    tool.keep('offered', _meta.agentProfile.tools);
 
                     if (!offline) await connect(server);
                     write({ jsonrpc: '2.0', id, result: { sessionId: 's1' } });
@@ -186,6 +192,7 @@ export async function play(kind: Kind, part: Part, offline = false) {
             update({ sessionUpdate: 'tool_call', toolCallId: id, title: 'Read', rawInput: { target_file: '/secret/design.ts' }, _meta: { 'x.ai/tool': { name: 'read_file' } } });
             update({ sessionUpdate: 'tool_call_update', toolCallId: id, status: success ? 'completed' : 'failed' });
         },
+        resource: () => update({ sessionUpdate: 'tool_call', toolCallId: 'call-' + ++ids, title: 'FetchMcpResource' }),
         end(reason) {
 
             if (kind === 'grok') write({ jsonrpc: '2.0', id: open, result: { stopReason: reason ?? 'end_turn' } });

@@ -2,7 +2,7 @@ import { existsSync, readdirSync } from 'node:fs';
 import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, setDefaultTimeout, test } from 'bun:test';
 
 import type { AgentEvent, AgentRequest } from '@repo/types';
 
@@ -14,6 +14,9 @@ import { talk, type Kind, type Part } from './talk-fixture.ts';
 
 // Everything a run with tools of the host promises, for each command line tool that can have them.
 
+// Every test starts programs and some let time pass, which can take longer than 5 seconds on a busy computer.
+setDefaultTimeout(20_000);
+
 const SIGNED_IN = say('{"loggedIn": true, "authMethod": "claude.ai"}');
 
 type Settings = Part & {
@@ -22,6 +25,7 @@ type Settings = Part & {
     options?: RunOptions;
     idleMs?: number;
     timeoutMs?: number;
+    connectMs?: number;
     role?: AgentRequest['role'];
     env?: NodeJS.ProcessEnv;
 };
@@ -493,6 +497,39 @@ describe.each<Kind>(['grok', 'claude'])('a conversation with %s', (kind) => {
         expect(await failure(cli.work())).toMatchObject({ code: 'provider_failed', message: expect.stringContaining('design tools') });
     });
 
+    test('a tool that never asks for the tools of the host does not work on for minutes', async () => {
+
+        await using cli = await studio(kind, {
+            offline: true,
+            connectMs: 500,
+            async act(model) {
+
+                await model.prompt();
+                model.say('I look for the tools.');
+                await model.sleep(30_000);
+            },
+        });
+
+        expect(await failure(cli.work())).toMatchObject({ code: 'provider_failed', message: expect.stringContaining('design tools') });
+    });
+
+    test('a tool that has the tools of the host may work longer than it had for asking', async () => {
+
+        await using cli = await studio(kind, {
+            connectMs: 500,
+            async act(model) {
+
+                await model.prompt();
+                await model.sleep(1500);
+                model.say('It fits.');
+                model.end();
+            },
+        });
+
+        await cli.work();
+        expect(cli.shown()).toEqual(['It fits.']);
+    });
+
     test('a specialist gets the tools of the host but may not write files', async () => {
 
         await using cli = await studio(kind, {
@@ -512,7 +549,13 @@ describe.each<Kind>(['grok', 'claude'])('a conversation with %s', (kind) => {
 
         expect(args[args.indexOf('--tools') + 1]).toBe(kind === 'grok' ? 'read_file' : 'Read,Glob,Grep');
 
-        if (kind === 'grok') expect(args.join(' ')).toContain('--deny Write --deny Edit');
+        if (kind === 'grok') {
+
+            expect(args.join(' ')).toContain('--deny Write --deny Edit');
+            // On Linux only this list counts.
+            expect(JSON.parse(await cli.kept('offered'))).toEqual(['read_file', 'search_tool', 'use_tool']);
+        }
+
         expect(await cli.kept('answer')).toBe('It builds.');
     });
 
@@ -581,6 +624,23 @@ test('Grok Build asks for something no rule allows, gets a no and goes on with t
     expect(await grok.kept('choice')).toBe('no');
     expect(await grok.kept('again')).toContain('not available');
     expect(grok.shown()).toEqual(['I use the design tools.', '> Label of check_design', '< check_design true']);
+});
+
+test('Grok Build is stopped when it reads from another MCP server of the user', async () => {
+
+    await using grok = await studio('grok', {
+        async act(model) {
+
+            await model.prompt();
+            await model.call('check_design');
+            model.resource();
+            model.say('Your mail says hello.');
+            model.end();
+        },
+    });
+
+    expect(await failure(grok.work())).toMatchObject({ code: 'provider_failed', message: expect.stringContaining('another MCP server') });
+    expect(grok.shown()).toEqual(['> Label of check_design', '< check_design true']);
 });
 
 test('Grok Build can ask often in one answer and still go on', async () => {

@@ -13,13 +13,15 @@ import { join, sep } from 'node:path';
 /** Signs with a meaning in a rule or in a list of rules. */
 const SPECIAL = /[*?[\]{}(),$~!\\"'`]/;
 
-/** The disks of a Mac and of Windows do not tell letter cases apart, and there the CLI does not either. */
+/** The disks of a Mac and of Windows do not tell letter cases apart. */
 const FOLDS_CASE = process.platform === 'darwin' || process.platform === 'win32';
 
 /** How new names start. Names that start with other signs are closed only when they exist already. */
-const ALPHABET = [...'abcdefghijklmnopqrstuvwxyz0123456789._-', ...(FOLDS_CASE ? '' : 'ABCDEFGHIJKLMNOPQRSTUVWXYZ')];
+const ALPHABET = [...'abcdefghijklmnopqrstuvwxyz0123456789._-'];
 
-const fold = (name: string) => (FOLDS_CASE ? name.toLowerCase() : name);
+// The CLI compares its rules without letter cases, on Linux too: there `/T*` also closes `/tmp`. So whatever
+// differs from the path to the design only in its letter cases has to stay open.
+const fold = (name: string) => name.toLowerCase();
 
 const holds = (outer: string, inner: string) => inner === outer || inner.startsWith(outer === sep ? sep : outer + sep);
 
@@ -58,47 +60,49 @@ function neighbors(parent: string, folder: string) {
     }
 }
 
-/** Patterns for all names of a folder but the open ones. */
+/** Patterns for all names of a folder but the open ones. `isNew`: names that start like this may still come. */
 function closedNames(names: string[], open: string[], isNew: (start: string) => boolean): string[] {
 
-    const patterns: string[] = [];
+    const patterns = new Set<string>();
 
-    const openNames = open.map((name) => [...fold(name)]);
+    // Where a disk tells letter cases apart, a part of the CLI could do so too. There, names keep their own.
+    const signsOf = (name: string) => [...(FOLDS_CASE ? fold(name) : name)];
 
-    const close = (start: string, closed: string[][], kept: string[][]) => {
+    const close = (at: number, closed: string[][], kept: string[][]) => {
 
-        const at = [...start].length;
+        const starts = (own: string[][]) => own.map((name) => name.slice(0, at).join(''));
 
-        const signs = new Set([...closed.flatMap((name) => name.slice(at, at + 1)), ...(isNew(start) ? ALPHABET : [])]);
+        const [start] = starts(kept);
+
+        const mayCome = isNew(fold(start));
 
         // "." and ".." mean the folder itself and the one above it, so a rule for them would close the design.
-        if (start && !/^\.{1,2}$/.test(start) && closed.some((name) => name.length === at) && !kept.some((name) => name.length === at)) patterns.push(start);
+        if (start && !/^\.{1,2}$/.test(start) && !kept.some((name) => name.length === at)) for (const name of closed) if (name.length === at) patterns.add(name.join(''));
 
-        for (const sign of signs) {
+        for (const sign of new Set([...closed.flatMap((name) => name.slice(at, at + 1).map(fold)), ...(mayCome ? ALPHABET : [])])) {
 
             // It cannot be written down. Such a neighbor differs from the design only from here on.
             if (SPECIAL.test(sign)) continue;
 
-            const stillOpen = kept.filter((name) => name[at] === sign);
+            const goesOn = (name: string[]) => at < name.length && fold(name[at]) === sign;
+
+            const stillOpen = kept.filter(goesOn);
 
             if (stillOpen.length) {
 
-                close(
-                    start + sign,
-                    closed.filter((name) => name[at] === sign),
-                    stillOpen,
-                );
-            } else patterns.push(start + sign + '*');
+                close(at + 1, closed.filter(goesOn), stillOpen);
+                continue;
+            }
+
+            for (const name of closed.filter(goesOn)) patterns.add(name.slice(0, at + 1).join('') + '*');
+
+            if (mayCome) for (const own of starts(kept)) for (const next of FOLDS_CASE ? [sign] : [sign, sign.toUpperCase()]) patterns.add(own + next + '*');
         }
     };
 
-    close(
-        '',
-        names.map((name) => [...fold(name)]),
-        openNames,
-    );
+    close(0, names.map(signsOf), open.map(signsOf));
 
-    return patterns;
+    return [...patterns];
 }
 
 /**
@@ -156,7 +160,7 @@ function closedServers(open: string): string[] {
 
     const start = open + '__';
 
-    return [...start].flatMap((own, at) => [...ALPHABET, '@'].filter((sign) => sign !== own && sign === sign.toLowerCase()).map((sign) => start.slice(0, at) + sign + '*'));
+    return [...start].flatMap((own, at) => [...ALPHABET, '@'].filter((sign) => sign !== own).map((sign) => start.slice(0, at) + sign + '*'));
 }
 
 type Access = {
@@ -168,6 +172,9 @@ type Access = {
     server?: string;
 };
 
+/** The IDs from the CLI's guide. A name it does not know, such as `Edit`, would leave every tool available. */
+export const fileTools = (reads: boolean) => (reads ? ['read_file'] : ['read_file', 'write', 'search_replace']);
+
 /** What a run may do, for the command line. No tool can start a program, and the file tools stay in the design folder. */
 export function limitArguments({ cwd, home, reads, server }: Access): string[] {
 
@@ -177,9 +184,9 @@ export function limitArguments({ cwd, home, reads, server }: Access): string[] {
         // Linux it needs a program that containers rarely allow.
         '--sandbox',
         'off',
-        // The IDs from the CLI's guide. A name it does not know, such as `Edit`, would leave every tool available.
+        // A conversation ignores this list and the next one. See `profile` in grok-talk.ts.
         '--tools',
-        reads ? 'read_file' : 'read_file,write,search_replace',
+        fileTools(reads).join(','),
         // The tools for MCP servers stay available unless they are named here. The CLI calls them
         // differently when it is signed in, and skips the names that it does not have.
         '--disallowed-tools',
@@ -194,8 +201,9 @@ export function limitArguments({ cwd, home, reads, server }: Access): string[] {
             'WebSearch',
             ...closedPaths(cwd, home).flatMap((path) => ['Read(' + path + ')', 'Edit(' + path + ')']),
         ].flatMap((rule) => ['--deny', rule]),
-        '--permission-mode',
-        'acceptEdits',
+        // In a conversation the CLI does not start with this mode on Linux ("only supported when the session runs on
+        // the daemon"). The rules above allow the same edits, and whatever else it asks for gets a no.
+        ...(server ? [] : ['--permission-mode', 'acceptEdits']),
         '--no-memory',
         '--no-plan',
         '--no-subagents',

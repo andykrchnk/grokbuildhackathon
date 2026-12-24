@@ -59,12 +59,12 @@ COPY . .
 RUN corepack pnpm@9.0.2 install --frozen-lockfile
 
 # Tries what depends on Linux, on root and on this version of Bun: the connections of strangers, the switch to other
-# system users, a calculation in a process of its own, time limits and the real tools of USER_TOOLS with a stand-in for the model.
+# system users, a calculation in a process of its own, time limits, and the real Grok Build and tools of USER_TOOLS with a stand-in for the model.
 # When one of them fails, there is no new image and the old server keeps running. It takes well under a minute and needs
 # no network, no database and no settings.
 RUN mkdir /tmp/try && export HOME=/tmp/try TMPDIR=/tmp/try \
     && chmod 711 /tmp/try \
-    && (cd packages/agent && bun test --timeout 60000 src/grok-runtime.test.ts src/cli-memory.test.ts src/hosted-tools.test.ts) \
+    && (cd packages/agent && bun test --timeout 60000 src/grok-runtime.test.ts src/grok-access.test.ts src/cli-memory.test.ts src/hosted-tools.test.ts) \
     && (cd apps/server && bun test --timeout 30000 src/http.test.ts src/time-limit.test.ts) \
     && (cd apps/server && bun test --timeout 30000 src/stress.test.ts -t 'is proposed, calculated') \
     && rm -rf /tmp/try
