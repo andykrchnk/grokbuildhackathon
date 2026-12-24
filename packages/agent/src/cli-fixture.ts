@@ -68,3 +68,14 @@ export function alive(pid: number) {
         return false;
     }
 }
+
+/** What Claude Code stores when an account with the plan signs in. */
+export const claudeSignIn = (plan?: unknown) => ({ claudeAiOauth: { accessToken: 'access', refreshToken: 'refresh', subscriptionType: plan } });
+
+/** What Codex stores then. The plan is in a signed note about the account. */
+export function codexSignIn(plan?: unknown) {
+
+    const note = Buffer.from(JSON.stringify({ 'https://api.openai.com/auth': { chatgpt_plan_type: plan } })).toString('base64url');
+
+    return { OPENAI_API_KEY: null, tokens: { access_token: 'access', refresh_token: 'refresh', id_token: 'e30.' + note + '.signature' } };
+}

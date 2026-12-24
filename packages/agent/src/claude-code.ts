@@ -8,8 +8,9 @@ import { sessionRules, type CliEvent, type Ending, type Job, type Reader, type S
 import { defineTool, type CliDefinition } from './cli.ts';
 import { openingMessage, writingStatus } from './files.ts';
 
-// Claude Code belongs to the person who runs TendonAI. It is started as they installed it and with
-// the sign-in it finds itself: nothing here reads, copies or passes on a credential.
+// Claude Code works with the account of whoever uses it: on their own computer as they installed it, and on
+// a server that offers it after they signed in there, in a home of their own. It finds the sign-in itself:
+// nothing here copies or passes on a credential.
 
 const { fail, explain } = problems;
 
@@ -23,7 +24,13 @@ const MODELS: readonly AgentModel[] = [
 /** One turn is one answer with all its tool calls. */
 const MAX_TURNS = 30;
 
-async function launch({ request, cwd, scratch, model, effort }: Parameters<CliDefinition['launch']>[0]) {
+/** The plans of a person. The settings that an organization sends reach the members of Team and Enterprise, and a sign-in that names no plan could be anything. */
+const PERSONAL = ['pro', 'max'];
+
+/** On a server for everybody it cannot start the program that searches files, so there it only reads them. */
+const toolsFor = (role: unknown, hosted: boolean | undefined) => ['Read', ...(role ? [] : ['Write', 'Edit']), ...(hosted ? [] : ['Glob', 'Grep'])].join(',');
+
+async function launch({ request, cwd, scratch, model, effort, hosted }: Parameters<CliDefinition['launch']>[0]) {
 
     // Everybody on the computer can read the arguments of a program, and these rules can hold the whole design.
     const rules = join(scratch, 'rules.txt');
@@ -39,11 +46,14 @@ async function launch({ request, cwd, scratch, model, effort }: Parameters<CliDe
             // Without the pieces of an answer, a long file is minutes of silence that look like a hang.
             '--include-partial-messages',
             // No terminal, no web, no settings, hooks or CLAUDE.md of the user, and the file tools stay
-            // in the design folder, links included.
+            // in the design folder, links included. Version 2.1.337 started nothing with these flags of what
+            // was put into the home and the folder to try them: hooks, a plugin, MCP servers and a key helper.
+            // No flag stops the hooks that an organization sends to its members, so a server for everybody
+            // takes only personal accounts and has the kernel refuse other programs.
             '--restricted',
             '--strict-mcp-config',
             '--tools',
-            request.role ? 'Read,Glob,Grep' : 'Read,Write,Edit,Glob,Grep',
+            toolsFor(request.role, hosted),
             '--permission-mode',
             'acceptEdits',
             // Nobody can answer a question, so it counts as refused instead of waiting for ever.
@@ -110,6 +120,8 @@ function describe(name: string, input: CliEvent): { label: string; detail?: stri
 }
 
 const isRecord = (value: unknown): value is CliEvent => typeof value === 'object' && value !== null;
+
+const isText = (value: unknown) => typeof value === 'string' && value !== '';
 
 const listOf = (value: unknown) => (Array.isArray(value) ? value.filter(isRecord) : []);
 
@@ -278,7 +290,7 @@ function createReader({ request, cwd, model }: Job): Reader {
     return { read, answer: () => answer, ending: () => ended };
 }
 
-export const $$claudeCode = defineTool({
+export const CLAUDE_CODE: CliDefinition = {
     problems,
     version: /^(\d+\.\d+\.\d+\S*) \(Claude Code\)/m,
     // --permission-prompts none; everything else here is older.
@@ -302,8 +314,22 @@ export const $$claudeCode = defineTool({
             return answer === undefined ? undefined : answer === 'true';
         },
     },
+    login: {
+        args: ['auth', 'login', '--claudeai'],
+        hosts: ['claude.ai', 'claude.com', 'anthropic.com'],
+        asksForCode: true,
+        // Each one that waits takes about 126 MB of memory.
+        timeoutMs: 5 * 60_000,
+        folder: '.claude',
+        // On Linux. A Mac has it in the keychain instead.
+        file: '.credentials.json',
+        holds: ({ claudeAiOauth: signIn }) => isRecord(signIn) && (isText(signIn.refreshToken) || isText(signIn.accessToken)),
+        isPersonal: ({ claudeAiOauth: signIn }) => isRecord(signIn) && PERSONAL.some((plan) => plan === signIn.subscriptionType),
+    },
     models: MODELS,
     model: 'opus',
     launch,
     reader: createReader,
-});
+};
+
+export const $$claudeCode = defineTool(CLAUDE_CODE);

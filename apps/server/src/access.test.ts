@@ -22,6 +22,7 @@ const NEED_NO_DESIGN = [
     'agent.models',
     'connection.cancelSignIn',
     'connection.check',
+    'connection.finishSignIn',
     'connection.get',
     'connection.remove',
     'connection.save',

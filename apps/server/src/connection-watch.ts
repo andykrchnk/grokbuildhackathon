@@ -5,18 +5,25 @@ import { hideKey, sentence } from './connection-problems.ts';
 
 export interface WatchOptions {
     key?: string;
+    /** Puts an error into other words for the person who reads it. */
+    reword?(error: AgentError): AgentError;
     failed(error: AgentError, from: 'run' | 'ask'): void;
     worked(from: 'run' | 'ask'): void;
-    /** Called when a run starts. What it returns is called when that run has ended, however it did. */
-    hold?(): () => Promise<void>;
+    /** Called when a run starts, which waits for it and does not start when it fails. What it returns is called when that run has ended, however it did. */
+    hold?(): Promise<() => Promise<void>>;
 }
 
 /** The same provider, but somebody hears how its requests end, and its errors never carry the key. */
-export function watchProvider(provider: AgentProvider, { key, failed, worked, hold }: WatchOptions): AgentProvider {
+export function watchProvider(provider: AgentProvider, { key, reword, failed, worked, hold }: WatchOptions): AgentProvider {
 
     function report(error: unknown, from: 'run' | 'ask') {
 
-        if (error instanceof AgentError) failed(error, from);
+        if (error instanceof AgentError) {
+
+            failed(error, from);
+
+            if (reword) return reword(error);
+        }
 
         if (!key || !(error instanceof Error) || !error.message.includes(key)) return error;
 
@@ -32,7 +39,7 @@ export function watchProvider(provider: AgentProvider, { key, failed, worked, ho
         quickModel,
         async *run(request, tools, options) {
 
-            const release = hold?.();
+            const release = await hold?.();
 
             try {
 

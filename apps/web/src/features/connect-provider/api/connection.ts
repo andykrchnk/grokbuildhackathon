@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-import { ConnectionCheckZod, ConnectionStatusZod, type CliId, type ConnectionInput } from '@repo/types';
+import { ConnectionCheckZod, ConnectionStatusZod, SignInZod, type CliId, type ConnectionInput } from '@repo/types';
 
 // Relative so node:test can load this module without the @/ alias.
 import { apiFetch } from '../../../shared/api/http.ts';
@@ -90,7 +90,13 @@ export function removeConnection() {
 /** Starts the sign-in to a command line tool. The status carries its page until it ends. */
 export function startSignIn(provider: CliId) {
 
-    return call('signIn', z.object({ url: z.url({ protocol: /^https$/ }) }), { input: { provider }, timeout: 60_000, post: true });
+    return call('signIn', SignInZod, { input: { provider }, timeout: 60_000, post: true });
+}
+
+/** Hands in the code that the page of a sign-in ended with. The tool then trades it for the sign-in, which takes some seconds. */
+export function finishSignIn(code: string) {
+
+    return call('finishSignIn', ConnectionStatusZod, { input: { code }, timeout: 60_000, post: true });
 }
 
 export function cancelSignIn() {

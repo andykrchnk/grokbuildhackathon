@@ -1,12 +1,13 @@
 import { statSync } from 'node:fs';
-import { mkdir, mkdtemp, readdir, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
 import { afterAll, afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 
+import { HOME_TOOLS, USER_TOOLS } from './cli-tools.ts';
 import { createComputerGrok, createServerGrok, GROK_UIDS, shareGrok, type ServerGrokOptions } from './grok-host.ts';
-import { GROK_FOLDER_IDLE_MS, MAX_GROK_FOLDERS, minFreeBytes } from './limits.ts';
+import { MAX_TOOL_FOLDERS, minFreeBytes, TOOL_FOLDER_IDLE_MS } from './limits.ts';
 import { writeFakeGrok } from './test-providers.ts';
 
 const folder = await mkdtemp(join(tmpdir(), 'grok-host-'));
@@ -58,12 +59,14 @@ const RUNTIME = join(folder, 'grok-runtime');
 
 const isShared = async () => RUNTIME;
 
-type RootOptions = Partial<ServerGrokOptions> & { owners?: Map<number, number>; share?: NonNullable<ServerGrokOptions['system']>['share'] };
+type RootOptions = Partial<ServerGrokOptions> & { owners?: Map<number, number>; share?: NonNullable<ServerGrokOptions['system']>['share']; unconfined?: string };
 
 /** A server that believes it is root. Remembers who got which folder and what was started. */
-function rootServer(homes: string, { owners = new Map<number, number>(), share = isShared, ...options }: RootOptions = {}) {
+function rootServer(homes: string, { owners = new Map<number, number>(), share = isShared, unconfined, ...options }: RootOptions = {}) {
 
     const commands: { file: string; args: readonly string[]; env: Record<string, string> }[] = [];
+
+    const confined: object[] = [];
 
     const system = {
         async run(file: string, args: readonly string[], { env }: { env: Record<string, string> }) {
@@ -80,12 +83,19 @@ function rootServer(homes: string, { owners = new Map<number, number>(), share =
             return inode && (owners.get(inode) ?? 0);
         },
         share,
+        async confine(tool: string, setup: object) {
+
+            confined.push({ tool, ...setup });
+
+            if (tool === unconfined) throw new Error('the kernel does not keep it from starting other programs');
+        },
     } as unknown as NonNullable<ServerGrokOptions['system']>;
 
     return {
         grok: createServerGrok({ executable, homes, firstUid: 20_000, production: true, uid: 0, system, space: async () => ({ free: Infinity, total: Infinity }), ...options }),
         owners,
         commands,
+        confined,
     };
 }
 
@@ -193,7 +203,7 @@ describe('Grok Build of the accounts that anybody can create', () => {
 
         const find = (id: string, limited = true) => grok.find('acct:' + id, { prepare: true, limited });
 
-        const ids = Array.from({ length: MAX_GROK_FOLDERS }, newId);
+        const ids = Array.from({ length: MAX_TOOL_FOLDERS }, newId);
 
         for (const id of ids.slice(1)) {
 
@@ -206,7 +216,7 @@ describe('Grok Build of the accounts that anybody can create', () => {
 
         expect(both.filter((setup) => 'loginHome' in setup)).toHaveLength(1);
         expect(both[1]).toMatchObject({ problem: { code: 'not_allowed', steps: [] } });
-        expect(await readdir(homes)).toHaveLength(MAX_GROK_FOLDERS);
+        expect(await readdir(homes)).toHaveLength(MAX_TOOL_FOLDERS);
 
         // Whoever has a place keeps it, and the limit is not for the others.
         expect('loginHome' in (await find(ids[3]!))).toBe(true);
@@ -314,8 +324,8 @@ describe('Grok Build of the accounts that anybody can create', () => {
 
         await mkdir(join(homes, 'gone-20099'));
 
-        for (const name of ['a-' + idle, 'a-' + busy, 'u-ana', 'gone-20099']) await age(name, GROK_FOLDER_IDLE_MS + 60_000);
-        await age('a-' + recent, GROK_FOLDER_IDLE_MS - 60_000);
+        for (const name of ['a-' + idle, 'a-' + busy, 'u-ana', 'gone-20099']) await age(name, TOOL_FOLDER_IDLE_MS + 60_000);
+        await age('a-' + recent, TOOL_FOLDER_IDLE_MS - 60_000);
 
         await grok.tidy!((owner) => owner === 'acct:' + busy);
 
@@ -414,7 +424,7 @@ describe('the conversations that the CLI keeps', () => {
 
         const users = { [owner.replace('acct:', 'a-')]: owner, [busy.replace('acct:', 'a-')]: busy, 'u-ana': 'ana', everybody: '*' };
 
-        const lastUse = new Date(Date.now() - GROK_FOLDER_IDLE_MS + 60 * 60_000);
+        const lastUse = new Date(Date.now() - TOOL_FOLDER_IDLE_MS + 60 * 60_000);
 
         for (const [name, user] of Object.entries(users)) {
 
@@ -674,6 +684,377 @@ describe('the Grok Build of the operator', () => {
     });
 });
 
+describe('Claude Code and Codex of every user', () => {
+
+    const userTools = new Map(USER_TOOLS.map((id) => [id, executable]));
+
+    const hostedServer = (homes: string, options: RootOptions = {}) => rootServer(homes, { userTools, platform: 'linux', ...options });
+
+    const newAccount = () => 'acct:' + crypto.randomUUID();
+
+    type Found = Awaited<ReturnType<ReturnType<typeof rootServer>['grok']['find']>>;
+
+    const uidOf = (setup: Found) => ('runAs' in setup ? setup.runAs?.uid : undefined);
+
+    /** Puts files into a home, each with its own name as content. */
+    async function fill(home: string, files: readonly string[]) {
+
+        for (const file of files) {
+
+            await mkdir(dirname(join(home, file)), { recursive: true });
+            await writeFile(join(home, file), file);
+        }
+    }
+
+    const allIn = async (home: string) => (await readdir(home, { recursive: true })).sort();
+
+    test('are not there without the setting', async () => {
+
+        const homes = await newHomes();
+
+        const { grok, commands } = rootServer(homes);
+
+        expect(grok.userTools).toBeUndefined();
+
+        for (const tool of USER_TOOLS) expect(await grok.find('ana', { tool, prepare: true })).toMatchObject({ problem: { code: 'cli_missing', steps: [] } });
+        expect('executable' in (await grok.find('ana'))).toBe(true);
+        expect(commands).toHaveLength(1);
+        expect(await readdir(homes)).toEqual([]);
+    });
+
+    test('are proven at the start like Grok Build, and the log says which version it is', async () => {
+
+        const { grok, commands } = hostedServer(await newHomes());
+
+        for (const tool of HOME_TOOLS) expect('executable' in (await grok.find('ana', { tool }))).toBe(true);
+
+        expect(grok.userTools?.ids).toEqual(['claude-code', 'codex']);
+        expect(commands).toHaveLength(3);
+        expect(
+            commands.every(
+                ({ file, args, env }) => file === 'setpriv' && args.includes('--no-new-privs') && Object.keys(env).every((name) => /^(HOME|PATH|\w+_AUTOUPDATER)$/.test(name)),
+            ),
+        ).toBe(true);
+
+        for (const name of ['Grok Build', 'Claude Code', 'Codex']) expect(log).toContain('Users can sign in with their own ' + name + ': grok 2.0.21 (fixture).');
+    });
+
+    test('and Grok Build are offered only while the kernel keeps them from starting other programs', async () => {
+
+        const homes = await newHomes();
+
+        const { grok, confined } = hostedServer(homes, { unconfined: 'codex' });
+
+        for (const tool of HOME_TOOLS) await grok.find('ana', { tool });
+
+        const setup = { executable, loginHome: join(homes, '.trial'), runAs: { uid: 20_000, gid: 20_000 } };
+
+        expect(confined).toEqual([
+            { tool: 'grok-build', ...setup },
+            { tool: 'claude-code', ...setup, hosted: true },
+            { tool: 'codex', ...setup, hosted: true },
+        ]);
+        expect(await grok.find('ana', { tool: 'codex' })).toMatchObject({ problem: { code: 'cli_missing' } });
+        expect(await grok.find('ana', { tool: 'claude-code' })).toHaveProperty('executable');
+        expect(log).toContain('Users cannot sign in with their own Codex: the kernel does not keep it from starting other programs.');
+        // A server of an earlier test, with another version, may still be trying its own.
+        expect(log.filter((line) => line.startsWith('Users can sign in') && line.endsWith('grok 2.0.21 (fixture).'))).toHaveLength(2);
+    });
+
+    test('get a folder and a system user for each user and tool, and an older one of Grok Build keeps its own', async () => {
+
+        const homes = await newHomes();
+
+        const account = newAccount();
+
+        const before = rootServer(homes);
+
+        const old = [await before.grok.find('ana', { prepare: true }), await before.grok.find(account, { prepare: true }), await before.grok.find('*', { prepare: true })];
+
+        const { grok } = hostedServer(homes, { owners: before.owners });
+
+        // A name can look like the folder of another tool.
+        const owners = ['ana', account, '*', 'claude-code-u-ana', 'codex-everybody'];
+
+        const found = await Promise.all(HOME_TOOLS.flatMap((tool) => owners.map((owner) => grok.find(owner, { tool, prepare: true }))));
+
+        expect(found.slice(0, 3)).toEqual(old);
+        expect(new Set(found.map(uidOf)).size).toBe(HOME_TOOLS.length * owners.length);
+        expect(new Set(found.map((setup) => 'loginHome' in setup && setup.loginHome)).size).toBe(HOME_TOOLS.length * owners.length);
+        // Only these run without anything that could start a program.
+        expect(found.map((setup) => 'hosted' in setup)).toEqual([...owners.map(() => false), ...owners.map(() => true), ...owners.map(() => true)]);
+        expect(await grok.find('ana', { tool: 'codex' })).toMatchObject({ loginHome: join(homes, 'codex-u-ana') });
+        expect(await grok.find('*', { tool: 'claude-code' })).toMatchObject({ loginHome: join(homes, 'claude-code-everybody') });
+        expect((await stat(join(homes, 'codex-u-ana'))).mode & 0o777).toBe(0o700);
+    });
+
+    test('are off with the reason in the log, each alone', async () => {
+
+        const reasonFor = async (options: Partial<ServerGrokOptions>) => {
+
+            log.length = 0;
+
+            const { grok } = hostedServer(await newHomes(), options);
+
+            expect(await grok.find('ana', { tool: 'claude-code', prepare: true })).toMatchObject({ problem: { code: 'cli_missing', steps: [] } });
+            expect(JSON.stringify(await grok.find('ana', { tool: 'claude-code' }))).not.toContain(folder);
+            // The setting is there, so the tool is not one of the operator either.
+            expect(grok.userTools?.ids).toContain('claude-code');
+
+            return log.find((line) => line.startsWith('Users cannot sign in with their own Claude Code: '));
+        };
+
+        const claude = (path: string | undefined) => ({ userTools: new Map([['claude-code', path] as const]) });
+
+        expect(await reasonFor(claude(undefined))).toContain('CLAUDE_BIN is missing');
+        expect(await reasonFor(claude('claude'))).toContain('CLAUDE_BIN must be an absolute path');
+        expect(await reasonFor(claude(join(folder, 'missing')))).toContain('there is no program at CLAUDE_BIN');
+        expect(await reasonFor({ uid: 501 })).toContain('does not run as root');
+        // There the program would replace the sign-in of the person at the computer.
+        expect(await reasonFor({ platform: 'darwin' })).toContain('keychain');
+        expect(await reasonFor({ system: SYSTEM_THAT_FAILS })).toContain('environment of the server');
+
+        // One that is missing takes no other one away.
+        const { grok } = hostedServer(await newHomes(), claude(undefined));
+
+        expect('executable' in (await grok.find('ana'))).toBe(true);
+    });
+
+    test('share one limit and one rule about room with Grok Build', async () => {
+
+        const homes = await newHomes();
+
+        let free = Infinity;
+
+        const { grok } = hostedServer(homes, { space: async () => ({ free, total: 500e6 }) });
+
+        const find = (owner: string, tool: (typeof HOME_TOOLS)[number]) => grok.find(owner, { tool, prepare: true, limited: true });
+
+        for (let count = 1; count < MAX_TOOL_FOLDERS; count++)
+            await fill(join(homes, HOME_TOOLS[count % 3]!.replace('grok-build', '') + (count % 3 ? '-' : '') + newAccount().replace('acct:', 'a-')), ['file']);
+
+        const [first, second] = [newAccount(), newAccount()];
+
+        expect('loginHome' in (await find(first, 'codex'))).toBe(true);
+
+        for (const tool of HOME_TOOLS) expect(await find(second, tool)).toMatchObject({ problem: { code: 'not_allowed', steps: [] } });
+        // The one who has a place needs another one for the next tool.
+        expect('problem' in (await find(first, 'claude-code'))).toBe(true);
+        expect('loginHome' in (await find(first, 'codex'))).toBe(true);
+
+        const small = await newHomes();
+
+        const almostFull = hostedServer(small, { space: async () => ({ free, total: 500e6 }) }).grok;
+
+        free = minFreeBytes(500e6) - 1;
+        expect(await almostFull.find(second, { tool: 'claude-code', prepare: true, limited: true })).toMatchObject({ problem: { code: 'not_allowed' } });
+        expect('loginHome' in (await almostFull.find('ana', { tool: 'claude-code', prepare: true }))).toBe(true);
+    });
+
+    test('are forgotten one by one, and for good with the account', async () => {
+
+        const homes = await newHomes();
+
+        const { grok, owners } = hostedServer(homes);
+
+        const account = newAccount();
+
+        const uids: (number | undefined)[] = [];
+
+        for (const tool of HOME_TOOLS) {
+
+            const setup = await grok.find(account, { tool, prepare: true });
+
+            uids.push(uidOf(setup));
+
+            if ('loginHome' in setup) await fill(setup.loginHome, ['.claude/.credentials.json', 'file']);
+        }
+
+        await grok.forget(account, { tool: 'codex' });
+        expect(
+            await Promise.all(HOME_TOOLS.map(async (tool) => (await readdir(join(homes, (tool === 'grok-build' ? '' : tool + '-') + account.replace('acct:', 'a-')))).length)),
+        ).toEqual([2, 2, 0]);
+
+        for (const tool of HOME_TOOLS) await grok.forget(account, { tool, forever: true });
+        expect((await readdir(homes)).sort()).toEqual(uids.map((uid) => 'gone-' + uid).sort());
+        expect((await Promise.all((await readdir(homes)).map((name) => readdir(join(homes, name))))).flat()).toEqual([]);
+
+        for (const tool of HOME_TOOLS) await expect(grok.find(account, { tool, prepare: true })).rejects.toThrow('could not prepare');
+
+        // Nobody gets a system user again that somebody else had.
+        expect(uids).not.toContain(uidOf(await hostedServer(homes, { owners }).grok.find('ana', { tool: 'codex', prepare: true })));
+        expect(log.join('\n')).not.toContain(account.slice(5));
+    });
+
+    test('keep only the real sign-in when their home is cleaned', async () => {
+
+        const homes = await newHomes();
+
+        const { grok } = hostedServer(homes);
+
+        for (const [tool, name, file] of [
+            ['claude-code', '.claude', '.credentials.json'],
+            ['codex', '.codex', 'auth.json'],
+        ] as const) {
+
+            const home = join(homes, tool + '-u-ana');
+
+            await grok.find('ana', { tool, prepare: true });
+            await fill(home, [
+                name + '/' + file,
+                name + '/settings.json',
+                name + '/hooks/run.sh',
+                name + '/projects/one/chat.jsonl',
+                '.claude.json',
+                '.profile',
+                'work/.git/config',
+                file,
+            ]);
+            await grok.userTools!.clean('ana', tool);
+            expect(await allIn(home)).toEqual([name, name + '/' + file]);
+            expect(await readFile(join(home, name, file), 'utf8')).toBe(name + '/' + file);
+
+            // Of the sign-in to another tool it takes everything, and an empty home stays one.
+            await rm(join(home, name), { recursive: true });
+            await fill(home, ['.grok/auth.json']);
+            await grok.userTools!.clean('ana', tool);
+            await grok.userTools!.clean('ana', tool);
+            expect(await allIn(home)).toEqual([]);
+        }
+
+        // Nobody signed in here yet, and looking makes no folder.
+        await grok.userTools!.clean('ben', 'codex');
+        expect(await readdir(homes)).not.toContain('codex-u-ben');
+    });
+
+    test('lead nobody to the files of somebody else through a link', async () => {
+
+        const homes = await newHomes();
+
+        const { grok } = hostedServer(homes);
+
+        const other = join(homes, 'claude-code-u-ben');
+
+        const home = join(homes, 'claude-code-u-ana');
+
+        await fill(other, ['.claude/.credentials.json', '.claude/settings.json']);
+
+        const traps: (() => Promise<unknown>)[] = [
+            // The folder with the sign-in, the sign-in itself, and everything else.
+            () => symlink(join(other, '.claude'), join(home, '.claude')),
+            () => mkdir(join(home, '.claude')).then(() => symlink(join(other, '.claude/.credentials.json'), join(home, '.claude/.credentials.json'))),
+            () => symlink(other, join(home, 'more')),
+            () => mkdir(join(home, 'deep/.claude'), { recursive: true }).then(() => symlink(other, join(home, 'deep/.claude/other'))),
+            // No sign-in either: a folder with its name, and a file that would fill the memory.
+            () => mkdir(join(home, '.claude/.credentials.json'), { recursive: true }),
+            () => mkdir(join(home, '.claude')).then(() => writeFile(join(home, '.claude/.credentials.json'), Buffer.alloc(1024 * 1024 + 1))),
+        ];
+
+        for (const trap of traps) {
+
+            await grok.find('ana', { tool: 'claude-code', prepare: true });
+            await trap();
+            await grok.userTools!.clean('ana', 'claude-code');
+            expect(await allIn(home)).toEqual([]);
+            expect(await allIn(other)).toEqual(['.claude', '.claude/.credentials.json', '.claude/settings.json']);
+        }
+
+        // Also when the whole home is one.
+        await rm(home, { recursive: true });
+        await symlink(other, home);
+        await grok.userTools!.clean('ana', 'claude-code');
+        expect(await allIn(other)).toHaveLength(3);
+    });
+
+    test('lose nothing while a run works, also when it began just before', async () => {
+
+        const homes = await newHomes();
+
+        const { grok } = hostedServer(homes);
+
+        const home = join(homes, 'codex-u-ana');
+
+        await grok.find('ana', { tool: 'codex', prepare: true });
+        await fill(home, ['.codex/config.toml']);
+
+        let isRunning = false;
+
+        const cleaning = grok.userTools!.clean('ana', 'codex', () => isRunning);
+
+        isRunning = true;
+        await cleaning;
+        await grok.tidy!((owner, tool) => owner === 'ana' && tool === 'codex');
+        expect(await allIn(home)).toEqual(['.codex', '.codex/config.toml']);
+
+        // A run of another tool is none of this one.
+        await grok.tidy!((owner, tool) => owner === 'ana' && tool === 'claude-code');
+        expect(await allIn(home)).toEqual([]);
+    });
+
+    test('say when something could not be erased', async () => {
+
+        const homes = await newHomes();
+
+        const { grok } = hostedServer(homes);
+
+        const locked = join(homes, 'codex-u-ana/locked');
+
+        await grok.find('ana', { tool: 'codex', prepare: true });
+        await fill(locked, ['file']);
+        await chmod(locked, 0o500);
+
+        try {
+
+            await expect(grok.userTools!.clean('ana', 'codex')).rejects.toThrow();
+        } finally {
+
+            await chmod(locked, 0o700);
+        }
+
+        await grok.userTools!.clean('ana', 'codex');
+        expect(await allIn(join(homes, 'codex-u-ana'))).toEqual([]);
+    });
+
+    test('are cleaned every few hours, which does not count as use, and emptied when nobody used them for a long time', async () => {
+
+        const homes = await newHomes();
+
+        const { grok } = hostedServer(homes);
+
+        const [idle, recent] = [newAccount(), newAccount()];
+
+        const signIn = '.codex/auth.json';
+
+        const homeOf = (owner: string) => join(homes, 'codex-' + (owner === 'ana' ? 'u-ana' : owner.replace('acct:', 'a-')));
+
+        const age = (owner: string, ms: number) => utimes(homeOf(owner), new Date(), new Date(Date.now() - ms));
+
+        for (const owner of [idle, recent, 'ana']) {
+
+            await grok.find(owner, { tool: 'codex', prepare: true });
+            await fill(homeOf(owner), [signIn, 'planted']);
+        }
+
+        for (const owner of [idle, 'ana']) await age(owner, TOOL_FOLDER_IDLE_MS + 60_000);
+        await age(recent, TOOL_FOLDER_IDLE_MS - 60_000);
+
+        await grok.tidy!(() => false);
+        expect(await allIn(homeOf(idle))).toEqual([]);
+        expect(await allIn(homeOf(recent))).toEqual(['.codex', signIn]);
+        expect(await allIn(homeOf('ana'))).toEqual(['.codex', signIn]);
+
+        // It was not used since then, so its time goes on.
+        expect(Date.now() - (await stat(homeOf(recent))).mtimeMs).toBeGreaterThan(TOOL_FOLDER_IDLE_MS - 2 * 60_000);
+    });
+});
+
+/** A server whose environment its system users could read. */
+const SYSTEM_THAT_FAILS = {
+    run: () => Promise.reject(Object.assign(new Error('exit'), { code: 12 })),
+    own: async () => {},
+    ownerOf: async () => undefined,
+} as unknown as NonNullable<ServerGrokOptions['system']>;
+
 describe('Grok Build that cannot be offered on a server', () => {
 
     async function unavailable(options: Partial<ServerGrokOptions>) {
@@ -702,13 +1083,7 @@ describe('Grok Build that cannot be offered on a server', () => {
 
     test('because the system user could see the settings of the server', async () => {
 
-        const system = {
-            run: () => Promise.reject(Object.assign(new Error('exit'), { code: 12 })),
-            own: async () => {},
-            ownerOf: async () => undefined,
-        } as unknown as ServerGrokOptions['system'];
-
-        expect(await unavailable({ uid: 0, system })).toContain('environment of the server');
+        expect(await unavailable({ uid: 0, system: SYSTEM_THAT_FAILS })).toContain('environment of the server');
     });
 });
 

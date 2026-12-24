@@ -1,4 +1,4 @@
-import type { ConnectionStatus, ProviderOption } from '@repo/types';
+import type { ConnectionStatus, ProviderOption, SignIn } from '@repo/types';
 
 import { optionOf } from './problems.ts';
 
@@ -73,12 +73,36 @@ export function afterRemoving({ fallback, place, options }: Pick<ConnectionStatu
     return place === 'computer' ? 'You then choose a provider again.' : 'No run can start until you connect another one.';
 }
 
-/** What to do on the page of a sign-in. It asks to compare a code with a terminal, which nobody has open here, so the code is told instead. */
-export function whileSigningIn(url: string | undefined) {
+/** What to do on the page of a sign-in. One of them asks to compare a code with a terminal, which nobody has open here, so the code is told instead. */
+export function whileSigningIn({ url, code, asksForCode }: Pick<SignIn, 'url' | 'code' | 'asksForCode'>) {
 
-    const code = url && /[?&]user_code=([A-Z0-9-]{4,20})(?:&|$)/i.exec(url)?.[1];
+    if (asksForCode) return 'Finish signing in in the browser tab that opened. It ends with a code: copy it and paste it here.';
 
-    if (!code) return 'Finish signing in in the browser tab that opened. This page goes on by itself.';
+    if (code) return 'Open the sign-in page and enter this code there. This page goes on by itself.';
 
-    return 'If the browser tab shows the code ' + code + ', continue there and allow access. You need no terminal. This page goes on by itself.';
+    const shown = /[?&]user_code=([A-Z0-9-]{4,20})(?:&|$)/i.exec(url)?.[1];
+
+    if (!shown) return 'Finish signing in in the browser tab that opened. This page goes on by itself.';
+
+    return 'If the browser tab shows the code ' + shown + ', continue there and allow access. You need no terminal. This page goes on by itself.';
+}
+
+/** The same in a notice, which has no room for a code. */
+export function waitingFor({ code, asksForCode }: Pick<SignIn, 'code' | 'asksForCode'>) {
+
+    if (asksForCode) return 'Finish it in the browser tab that opened. It ends with a code that you enter here.';
+
+    return code ? 'It needs a code that you enter on the sign-in page.' : 'Finish it in the browser tab that opened. This page goes on by itself.';
+}
+
+/**
+ * What somebody has to know before they enter the code of a sign-in elsewhere. That page warns of codes from websites,
+ * and with reason: whoever shows the code gets the sign-in. So this says who that is, and leaves the choice to the person.
+ */
+export function beforeEnteringCode({ name, app }: { /** The tool. */ name: string; app: string }) {
+
+    return {
+        place: 'This signs in ' + name + ' on the ' + app + ' server, not on your computer. If you do not want that, cancel.',
+        setting: 'Device code login has to be on in the security settings of ChatGPT. Use a personal plan. The account of a workspace does not work here.',
+    };
 }

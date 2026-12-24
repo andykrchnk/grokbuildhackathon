@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { ExternalLink } from 'lucide-react';
 
 import { CliIdZod, type ConnectionStatus, type ProviderOption } from '@repo/types';
@@ -10,10 +10,11 @@ import { Button } from '@/shared/ui/button';
 import { FieldError } from '@/shared/ui/field';
 
 import { useConnect, useConnection, useToolSignIn } from '../model/connection';
-import { docsLabel, toolBadge, toolState } from '../model/problems';
+import { codeProblem, docsLabel, isInUse, toolBadge, toolState } from '../model/problems';
 import { beforeUsing, ownership, terminalTitle, whileSigningIn } from '../model/words';
 
 import { ProblemSteps, useCheckAgain } from './ProviderProblem';
+import { CodeToBring, CodeToEnter } from './SignInCode';
 
 interface ToolPanelProps {
     status: ConnectionStatus;
@@ -36,7 +37,7 @@ export function ToolPanel({ status, option, titled = true, focus = false, onConn
 
     const tool = CliIdZod.safeParse(option.id).data;
 
-    // The status looks at the sign-in of Grok Build each time. What the other tools said counts for some seconds, so they are asked again.
+    // The status looks each time for a sign-in that the app started. What the other tools said counts for some seconds, so they are asked again.
     const { checking, check } = useCheckAgain(() => (option.canSignIn ? refresh() : recheck(tool)));
 
     const signIn = useToolSignIn(tool);
@@ -45,18 +46,10 @@ export function ToolPanel({ status, option, titled = true, focus = false, onConn
 
     const { state, problem } = toolState(status, option);
 
-    const current = status.provider === option.id && status.source === 'own' && status.ready;
+    const current = isInUse(status, option);
 
     // Whoever signs in from here wants to use it, so that is not asked again.
     const wanted = useRef(false);
-
-    useEffect(() => {
-
-        if (state !== 'ready' || !wanted.current) return;
-        wanted.current = false;
-
-        if (!current) connect(option.id);
-    }, [connect, current, option.id, state]);
 
     // The one in use works until it says otherwise.
     const shown = refused ?? (current && state === 'checking' ? undefined : problem);
@@ -74,11 +67,22 @@ export function ToolPanel({ status, option, titled = true, focus = false, onConn
         signIn.start();
     };
 
+    const open = state === 'waiting' ? status.signIn : undefined;
+
+    // One that asks for a code stays here with its error when the code was wrong, although the sign-in is over then.
+    const asksForCode = !current && state !== 'ready' && (open?.asksForCode === true || signIn.finishing || signIn.refused !== undefined);
+
+    // The answer can come later than this page waits for it. Then the status has the reason.
+    const refusedCode = signIn.refused && (open || !tool ? signIn.refused : codeProblem(status, tool));
+
+    /** Of the part of the panel that is about the code. */
+    const codeId = useId();
+
     const badge = current ? { label: 'In use', color: 'green' as const } : toolBadge({ state, problem });
 
     const action = useRef<HTMLButtonElement>(null);
 
-    const busy = signIn.starting || connecting || checking;
+    const busy = signIn.starting || signIn.finishing || signIn.cancelling || connecting || checking;
 
     /** Whether the button was pressed with the keyboard on it. It is disabled while it works, which drops the focus. */
     const held = useRef(false);
@@ -93,6 +97,17 @@ export function ToolPanel({ status, option, titled = true, focus = false, onConn
         action.current?.focus();
     }, [busy]);
 
+    useEffect(() => {
+
+        if (state !== 'ready' || !wanted.current) return;
+        wanted.current = false;
+
+        if (current) return;
+        // What had the focus while the sign-in waited is gone. Whoever went on to something else stays there.
+        held.current = document.activeElement === document.body || document.activeElement === action.current;
+        connect(option.id);
+    }, [connect, current, option.id, state]);
+
     const press = (work: () => void) => () => {
 
         held.current = document.activeElement === action.current;
@@ -102,8 +117,13 @@ export function ToolPanel({ status, option, titled = true, focus = false, onConn
     // Where the name stands above, so does what the tool is.
     const intro = titled ? option.detail : current ? ownership(status) + '.' : beforeUsing(option);
 
-    const text =
-        state === 'waiting' ? whileSigningIn(status.signIn?.url) : shown ? [shown.title, shown.detail, shown.hint].filter(Boolean).join('. ').replaceAll('..', '.') : intro;
+    const text = open
+        ? whileSigningIn(open)
+        : asksForCode
+          ? 'This sign-in is over. Try again to get a new code.'
+          : shown
+            ? [shown.title, shown.detail, shown.hint].filter(Boolean).join('. ').replaceAll('..', '.')
+            : intro;
 
     const error = signIn.failure ?? failure;
 
@@ -130,22 +150,48 @@ export function ToolPanel({ status, option, titled = true, focus = false, onConn
                 </p>
             </div>
             {!signingIn && <ProblemSteps steps={steps} title={terminalTitle(status.place)} />}
+            {open?.code && <CodeToEnter id={codeId} code={open.code} name={option.name} />}
+            {asksForCode && (
+                <CodeToBring
+                    id={codeId}
+                    name={option.name}
+                    url={open?.url}
+                    busy={signIn.finishing}
+                    refused={refusedCode}
+                    onSubmit={(code) => {
+
+                        // Also after a reload, or when the notice of a problem started it.
+                        wanted.current = true;
+                        held.current = true;
+                        void signIn.finish(code);
+                    }}
+                />
+            )}
             <div className="flex min-h-9 flex-wrap items-center gap-2">
-                {state === 'waiting' ? (
+                {open || signIn.finishing ? (
                     <>
-                        <Button
-                            variant="secondary"
-                            trailingIcon={ExternalLink}
-                            nativeButton={false}
-                            render={<a href={status.signIn?.url} target="_blank" rel="noopener noreferrer" />}
-                        >
-                            Open the sign-in page
-                        </Button>
+                        {asksForCode ? (
+                            <Button type="submit" form={codeId} loading={signIn.finishing}>
+                                Finish signing in
+                            </Button>
+                        ) : (
+                            <Button
+                                ref={action}
+                                variant={open?.code ? 'primary' : 'secondary'}
+                                trailingIcon={ExternalLink}
+                                nativeButton={false}
+                                // The focus is here when the code shows up, and what stands above it has to be known first.
+                                render={<a href={open?.url} target="_blank" rel="noopener noreferrer" aria-describedby={open?.code && codeId} />}
+                            >
+                                Open the sign-in page
+                            </Button>
+                        )}
                         <Button
                             variant="ghost"
                             loading={signIn.cancelling}
-                            onClick={() => {
+                            onClick={({ currentTarget }) => {
 
+                                held.current = document.activeElement === currentTarget;
                                 wanted.current = false;
                                 signIn.cancel();
                             }}
@@ -159,7 +205,7 @@ export function ToolPanel({ status, option, titled = true, focus = false, onConn
                     </Button>
                 ) : option.canSignIn && (state === 'sign-in' || state === 'failed') ? (
                     <Button ref={action} autoFocus={focus} loading={signIn.starting || connecting} onClick={press(start)}>
-                        {state === 'failed' ? 'Try again' : 'Sign in to ' + option.name}
+                        {state === 'failed' || signIn.refused ? 'Try again' : 'Sign in to ' + option.name}
                     </Button>
                 ) : (
                     <Button
@@ -178,7 +224,7 @@ export function ToolPanel({ status, option, titled = true, focus = false, onConn
                         Check again
                     </Button>
                 )}
-                {shown?.docsUrl && state !== 'waiting' && (
+                {shown?.docsUrl && !open && !asksForCode && (
                     <Button variant="ghost" trailingIcon={ExternalLink} nativeButton={false} render={<a href={shown.docsUrl} target="_blank" rel="noopener noreferrer" />}>
                         {docsLabel(shown.code)}
                     </Button>
@@ -188,7 +234,7 @@ export function ToolPanel({ status, option, titled = true, focus = false, onConn
             {signingIn && <ProblemSteps steps={steps} title="Or in a terminal" />}
             {error && <FieldError errors={[{ message: error }]} />}
             <span role="status" className="sr-only">
-                {asked && !checking ? 'Checked. ' + badge.label : ''}
+                {signIn.finishing ? 'Checking the code' : open?.code ? 'Your one-time code is ' + open.code : asked && !checking ? 'Checked. ' + badge.label : ''}
             </span>
         </section>
     );

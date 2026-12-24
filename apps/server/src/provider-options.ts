@@ -1,7 +1,7 @@
 import type { OpenAiOptions } from '@repo/agent';
 import { ModelIdZod, type AgentModel, type ProviderId, type ProviderOption } from '@repo/types';
 
-import { isOwnTool, type OwnToolId } from './cli-tools.ts';
+import { OWN_TOOLS, type OwnToolId, type UserToolId } from './cli-tools.ts';
 
 // The ways to connect the design agent, in the order they are offered, and what the server
 // knows about each: where its API is, and which of its models fit this work.
@@ -50,6 +50,12 @@ const OPTIONS: readonly Option[] = [
     { id: 'custom', name: 'Local or other server', detail: 'Ollama, LM Studio or any server with an OpenAI-compatible API.', needs: 'address' },
     { id: 'demo', name: 'Scripted demo', detail: 'Plays a prepared design without an AI model, to look around.', needs: 'nothing' },
 ];
+
+/** What is said of these where every user signs in to them in the app, as to Grok Build. */
+const USER_TOOL_DETAILS: Readonly<Record<UserToolId, string>> = {
+    'claude-code': 'Works with your own Claude Pro or Max plan. You sign in here, no API key needed.',
+    codex: 'Works with your own personal ChatGPT plan. You sign in here, no API key needed.',
+};
 
 /** What a provider with an OpenAI-compatible API needs besides the key. */
 export interface Api extends Pick<OpenAiOptions, 'name' | 'baseUrl' | 'wire' | 'effort'> {
@@ -116,15 +122,31 @@ export function isApi(id: ProviderId): id is ApiId {
     return Object.hasOwn(APIS, id);
 }
 
-/** The options a user gets. Addresses users type and the script are for people on their own computer only. `tools`: the ones of that person that this user may use. */
-export function optionsFor({ place, demo, tools }: { place: 'computer' | 'server'; demo: boolean; tools: readonly OwnToolId[] }): readonly Option[] {
+export interface OptionsInput {
+    place: 'computer' | 'server';
+    demo: boolean;
+    /** The tools of the person who runs TendonAI that this user may use. */
+    tools: readonly OwnToolId[];
+    /** The tools that every user signs in to here. */
+    userTools?: readonly UserToolId[];
+}
+
+/** The options a user gets. Addresses users type and the script are for people on their own computer only. */
+export function optionsFor({ place, demo, tools, userTools = [] }: OptionsInput): readonly Option[] {
 
     return OPTIONS.filter(({ id }) => {
 
-        if (isOwnTool(id)) return tools.includes(id);
+        if (OWN_TOOLS.some((tool) => tool === id)) return [...tools, ...userTools].some((tool) => tool === id);
 
         return id === 'custom' ? place === 'computer' : id === 'demo' ? place === 'computer' && demo : true;
-    }).map((option) => (place === 'server' ? { ...option, detail: option.detail.replace('on this computer', 'on this server') } : option));
+    }).map((option) => {
+
+        const tool = userTools.find((id) => id === option.id);
+
+        if (tool) return { ...option, detail: USER_TOOL_DETAILS[tool], canSignIn: true };
+
+        return place === 'server' ? { ...option, detail: option.detail.replace('on this computer', 'on this server') } : option;
+    });
 }
 
 export function optionOf(id: ProviderId): Pick<Option, 'id' | 'name' | 'keyUrl'> {

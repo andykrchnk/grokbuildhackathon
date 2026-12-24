@@ -174,6 +174,44 @@ function commonFailures({ name, service, command, install, update, signIn }: Cli
             title: 'The run took too long',
             message: 'The run timed out after %. Ask for a smaller change.',
         },
+        slowSignIn: {
+            code: 'timed_out',
+            title: 'The sign-in took too long',
+            message: 'The sign-in was not finished within %, so its link no longer works. Start it again.',
+            steps: signInSteps,
+        },
+        signInFailed: {
+            code: 'sign_in_failed',
+            title: 'The sign-in did not finish',
+            message: 'The sign-in to ' + name + ' did not finish. Start it again.',
+            steps: signInSteps,
+        },
+        signInOffline: {
+            code: 'sign_in_failed',
+            title: 'The sign-in did not finish',
+            message: name + ' could not reach the sign-in service. Check the internet connection, then start the sign-in again.',
+            steps: signInSteps,
+        },
+        signInNotFound: {
+            code: 'sign_in_failed',
+            title: 'The sign-in was not found',
+            message: name + ' finished signing in, but TendonAI could not find the sign-in. Start it again.',
+            steps: signInSteps,
+        },
+        organization: {
+            code: 'sign_in_failed',
+            title: 'Use a personal account',
+            message:
+                'This account has no personal ' +
+                service +
+                ' plan that works on this server. The accounts of organizations are refused, because their settings could start programs here. Sign in with another account, or connect with an API key instead.',
+        },
+        noLink: {
+            code: 'sign_in_failed',
+            title: 'No sign-in link',
+            message: name + ' did not show a sign-in link. Start the sign-in again. If that does not help, ' + name + ' needs an update.',
+            steps: (commands) => [...updateSteps(commands), ...signInSteps(commands)],
+        },
         tooLong: {
             code: 'context_too_long',
             title: 'Too much to read at once',
@@ -403,7 +441,8 @@ export function describeProblems<Extra extends Failures = Record<never, Failure>
 
         if (switched && /^setpriv: /m.test(diagnosis)) {
 
-            if (code === 127) return fail('missing');
+            // It ends with 127 for a filter that it cannot load too.
+            if (code === 127 && /^setpriv: failed to execute /m.test(diagnosis)) return fail('missing');
 
             return fail(code === 126 ? 'notExecutable' : 'userSwitch');
         }

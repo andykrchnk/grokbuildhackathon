@@ -41,7 +41,7 @@ There are two kinds of accounts. The team signs in with a username and a passwor
 
 A signed-in user with a password can add up to ten passkeys. This needs the password again unless the sign-in is less than ten minutes old. They can rename and remove their own. Passkeys are stored in the `auth_passkeys` collection, which the server creates. Each belongs to the host name it was made on, needs HTTPS (or `localhost`) and stops working when its user is removed from `ALLOWED_USERS`. A new `SESSION_SECRET` ends sessions, not passkeys. The server never deletes them by itself, so before you give a removed person's username to someone else, delete that username's entries in `auth_passkeys`, or choose another username.
 
-The AI connection of a removed username stays as well, and the next person with that username would use it. So before you take a username out of `ALLOWED_USERS`, let the person remove the connection in the app. Afterwards you can only do it yourself: delete the entry with that `_id` in `provider_connections` and empty the folder `u-<username>` in `GROK_HOMES`, which is `grok-homes` beside `EXPERIMENTS_ROOT` unless you set it. Do not delete the folder, because it keeps its system user taken. Somebody who moves to a GitHub account in `ADMIN_GITHUB_IDS` finds the projects of the team there and connects their AI again.
+The AI connection of a removed username stays as well, and the next person with that username would use it. So before you take a username out of `ALLOWED_USERS`, let the person remove the connection in the app. Afterwards you can only do it yourself: delete the entry with that `_id` in `provider_connections` and empty the folder `u-<username>` in `GROK_HOMES`, which is `grok-homes` beside `EXPERIMENTS_ROOT` unless you set it, and those with a tool in front of that name, such as `codex-u-<username>`. Do not delete a folder, because it keeps its system user taken. Somebody who moves to a GitHub account in `ADMIN_GITHUB_IDS` finds the projects of the team there and connects their AI again.
 
 ### Accounts from Google and GitHub
 
@@ -136,17 +136,26 @@ The server asks for its memory at start and needs no setting for it:
 | From 3 GB on   | Three runs, four CAD builds and [more places for members](#limits-for-members) |
 | More than 6 GB | Two simulations and two stress tests as well                                   |
 
-The volume holds the files of all projects and the sign-ins to Grok Build. Count up to 25 MB for each member, about 15 MB more for one who uses Grok Build, the projects of the team, which have no limit, and the 15% that stay free. MongoDB needs a disk of its own for the accounts, the conversations and compressed copies of all projects.
+The volume holds the files of all projects and the sign-ins to the command line tools. Count up to 25 MB for each member, about 15 MB more for one who uses Grok Build, the projects of the team, which have no limit, and the 15% that stay free. MongoDB needs a disk of its own for the accounts, the conversations and compressed copies of all projects.
 
 Grok Build for Linux is a single program. Everybody runs the one in the image, and nobody gets a copy. The build for macOS unpacks another program of about 350 MB. If a version for Linux ever does the same, the server unpacks it once for everybody into the temporary folder of the container, outside the volume. When that does not work, each person gets a copy on the volume. The log says at start which of the three it is.
 
 The image uses Bun 1.3.14. Do not run a server that others can reach with a Bun before 1.3.11. A stranger could stop it: it hangs for ever when an upload that is sent in pieces is cut in the middle of a line end.
 
+### Command line tools of other people
+
+Grok Build, and with `USER_TOOLS` also Claude Code and Codex, work on the server for people nobody knows. Each person has a home folder and a system user of their own for each tool. The tools are told to load no hooks, plugins or MCP servers. That is not enough: the settings that an organization sends to its members are stronger than ours, and they can start programs. So two more things hold there:
+
+- **The kernel refuses other programs.** `cli-barrier.ts` prepares it and `setpriv` applies it to every start, which needs util-linux 2.41 or newer. Claude Code and Grok Build get a filter that lets them start threads but no processes. Codex needs one helper for every step, so for Codex Landlock names the two files that may run.
+- **Only personal plans.** Claude Code and Codex note the plan in the sign-in. When it is not a personal one, or none that TendonAI knows, the sign-in ends and its files are deleted. The plan is checked again before each run. When it is no longer a personal one, nothing starts and the person has to sign in again.
+
+At start, the server tries for each tool whether a shell behind the same barrier can still start a program, and whether the tool itself starts. When one of them goes wrong, nobody can sign in to that tool, and the log says why. The build of the image tries the same with the real tools, and with settings that would start a program.
+
 ### Deleting an account
 
 Members find **Delete account** in the account menu. They type a word, and sign in again when the last sign-in is more than ten minutes old. That shows that the browser can still open the same Google or GitHub account. It does not ask for a password. Admins cannot delete their account there, because their projects belong to the team.
 
-`account-erase.ts` first closes the account, ends its open requests, its runs and its sign-in to Grok Build. Then it erases the connected AI provider, the files, stored versions and messages of every design, the designs and at last the account. When a step fails, the account stays closed, and the deletion goes on at the next start or clean-up. The same person can sign in again later and starts with an empty account. Backups of the database are not touched.
+`account-erase.ts` first closes the account, ends its open requests, its runs and its sign-ins to the command line tools. Then it erases the connected AI provider, the files, stored versions and messages of every design, the designs and at last the account. When a step fails, the account stays closed, and the deletion goes on at the next start or clean-up. The same person can sign in again later and starts with an empty account. Backups of the database are not touched.
 
 To delete the account of a member yourself, set `deletingAt` of its entry in `auth_accounts` to a date and restart the server. `subject` in that entry is the ID at Google or GitHub.
 
@@ -418,6 +427,6 @@ The server saves an experiment when created and after each agent run, including 
 
 Opening a saved project restores its current version under `EXPERIMENTS_ROOT` on demand. Wait for the run to finish before switching machines. Live streams, unfinished edits, credentials and CLI-only runs stay local. The archive limit is 256 MiB before compression including base64 overhead. Older versions of the team's designs and local restore directories have no automatic cleanup. Of a design in a private account only the newest two versions stay stored.
 
-`clean-up.ts` runs at start and every six hours. On every server it tidies the Grok Build folders on its own disk: it erases conversations and old copies of the program, and empties the folders of Google and GitHub accounts that nobody used for 14 days. In production, and wherever sign-in with Google or GitHub is set up, it also goes on with [deletions of accounts](#deleting-an-account) that did not finish and erases the designs that members removed more than a day ago. Any other server leaves the accounts in its database alone, because their files may be on the server they belong to. The clean-up never touches the team's designs.
+`clean-up.ts` runs at start and every six hours. On every server it tidies the folders of the command line tools on its own disk: it erases conversations and old copies of the program, and empties the folders of Google and GitHub accounts that nobody used for 14 days. In production, and wherever sign-in with Google or GitHub is set up, it also goes on with [deletions of accounts](#deleting-an-account) that did not finish and erases the designs that members removed more than a day ago. Any other server leaves the accounts in its database alone, because their files may be on the server they belong to. The clean-up never touches the team's designs.
 
 Run `bun apps/server/src/import-projects.ts` from the repository root on each machine with pre-existing projects. It skips experiments already in MongoDB and reports missing local files.

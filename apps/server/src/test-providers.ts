@@ -187,3 +187,85 @@ export async function writeFakeTools(home: string) {
 
     for (const command of ['claude', 'codex', 'agy'] as const) await writeFakeTool(home, command);
 }
+
+/** What the page of Claude ends with when the sign-in worked. */
+export const GOOD_CODE = 'fixture-code-of-ana#fixture-state';
+
+/**
+ * Programs that answer like Claude Code and Codex on a server where every user signs in to them. Claude Code waits for
+ * `GOOD_CODE`, and does not answer a `slow-` code until it gets another one, which it must not. Codex waits until a file named `finish` appears in its home, and fails
+ * when something stands in it: `full` for a full disk, anything else for an account without this sign-in. Both sign in with a plan of a person, or with the one that the file `plan` names. Each start leaves its arguments in the file `starts` next to them, and a run does what the
+ * file `run` there says, because the homes are emptied before each start.
+ */
+export async function writeFakeUserTools(folder: string) {
+
+    const program = async (name: string, answers: string) => {
+
+        const executable = join(folder, name);
+
+        await writeFile(
+            executable,
+            `#!/bin/sh
+echo "${name} $*" >> "${folder}/starts"
+plan=pro; [ ! -f "${folder}/plan" ] || plan=$(cat "${folder}/plan")
+case "$1 $2" in
+${answers}
+esac
+`,
+            { mode: 0o755 },
+        );
+        await chmod(executable, 0o755);
+
+        return executable;
+    };
+
+    const claude = await program(
+        'claude',
+        `    "--version "*) echo '2.1.337 (Claude Code)' ;;
+    "auth status")
+        if [ -f "$HOME/.claude/.credentials.json" ]; then echo '{"loggedIn": true, "email": "${ACCOUNT.email}"}'; exit 0; fi
+        echo '{"loggedIn": false}'; exit 1 ;;
+    "auth login")
+        printf 'Opening browser to sign in…\\nIf the browser didn'"'"'t open, visit:\\nhttps://claude.ai/oauth/authorize?state=fixture\\nPaste code here if prompted > '
+        read -r code
+        case "$code" in
+            '${GOOD_CODE}') ;;
+            slow-*) read -r code || while [ -d "${folder}" ]; do sleep 0.05; done ;;
+            *) echo "Couldn't log in: That code wasn't accepted. It may be incomplete. ($code)" >&2; exit 1 ;;
+        esac
+        mkdir -p "$HOME/.claude"
+        echo '{"claudeAiOauth":{"accessToken":"fixture-access","refreshToken":"fixture-refresh","subscriptionType":"'"$plan"'"}}' > "$HOME/.claude/.credentials.json"
+        echo '{}' > "$HOME/.claude.json" ;;
+    *)
+        cat > /dev/null
+        if [ -f "${folder}/run" ]; then . "${folder}/run"; exit; fi
+        echo '{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","result":"From Claude"}' ;;`,
+    );
+
+    const codex = await program(
+        'codex',
+        `    "--version "*) echo 'codex-cli 0.180.0' ;;
+    "login status")
+        if [ -f "$HOME/.codex/auth.json" ]; then echo 'Logged in using ChatGPT' >&2; exit 0; fi
+        echo 'Not logged in' >&2; exit 1 ;;
+    "login --device-auth")
+        printf '1. Open this link in your browser and sign in to your account\\n   \\033[94mhttps://auth.openai.com/codex/device\\033[0m\\n'
+        printf '2. Enter this one-time code \\033[90m(expires in 15 minutes)\\033[0m\\n   \\033[94mFXTR-CODE1\\033[0m\\n'
+        while [ -d "$HOME" ] && [ ! -f "$HOME/finish" ]; do sleep 0.05; done
+        case "$(cat "$HOME/finish")" in
+            '') ;;
+            full) echo 'Error: No space left on device (os error 28)' >&2; exit 1 ;;
+            *) echo 'Error logging in: device code login is not enabled for this account' >&2; exit 1 ;;
+        esac
+        mkdir -p "$HOME/.codex"
+        note=$(printf '{"https://api.openai.com/auth":{"chatgpt_plan_type":"%s"}}' "$plan" | base64 | tr '+/' '-_' | tr -d '=\\n')
+        echo '{"tokens":{"access_token":"fixture-access","refresh_token":"fixture-refresh","id_token":"e30.'"$note"'.x"}}' > "$HOME/.codex/auth.json" ;;
+    *)
+        cat > /dev/null
+        if [ -f "${folder}/run" ]; then . "${folder}/run"; exit; fi
+        echo '{"type":"item.completed","item":{"type":"agent_message","text":"From Codex"}}'
+        echo '{"type":"turn.completed"}' ;;`,
+    );
+
+    return { claude, codex };
+}

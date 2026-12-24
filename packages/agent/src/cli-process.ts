@@ -1,5 +1,5 @@
 import { spawn, spawnSync, type ChildProcessByStdio } from 'node:child_process';
-import { lchown, readdir } from 'node:fs/promises';
+import { lchown, lstat, mkdir, readdir } from 'node:fs/promises';
 import { userInfo } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -8,6 +8,7 @@ import { makeFolder, removeFolder, removeFolders } from './cli-folder.ts';
 import { $$memory } from './cli-memory.ts';
 
 import type { Readable, Writable } from 'node:stream';
+import type { SystemUser } from './cli-barrier.ts';
 import type { RunAs } from './index.ts';
 
 // Starting a command line tool, reading what it writes and ending it with everything it started.
@@ -17,9 +18,11 @@ export type Launch = {
     args: readonly string[];
     cwd: string;
     env: Record<string, string>;
-    runAs?: RunAs;
+    runAs?: SystemUser;
     /** What the tool reads from its stdin, such as a prompt. The arguments of a program are visible to everybody on the computer. */
     input?: string;
+    /** Leaves stdin open for `write`, for a tool that asks for something while it runs. */
+    asks?: boolean;
     /** Called when a line arrives, even while nobody reads it yet. */
     onLine?: () => void;
     /** Called for every line on stderr, where a tool can write its sign-in link. */
@@ -37,6 +40,8 @@ export type Program = {
     exited: Promise<Exit>;
     /** The end of what it wrote to stderr. For finding the cause only, never for the user. */
     diagnosis(): string;
+    /** Answers a tool that was started with `asks`. */
+    write(text: string): void;
     /** Notes what it has started so far. Once it is gone, nothing tells any more what belonged to it. */
     remember(): void;
     stop(): void;
@@ -66,6 +71,8 @@ type Surroundings = {
     /** Set for the tool, whatever the environment says. */
     set?: Readonly<Record<string, string>>;
     runAs?: RunAs;
+    /** The tool works for a user of this server, who is not the person the environment belongs to. */
+    hosted?: boolean;
 };
 
 function accountName() {
@@ -81,14 +88,14 @@ function accountName() {
 }
 
 /** The whole environment of a tool: what a terminal of its user says about the computer, and nothing of the server. */
-export function cleanEnvironment({ executable, home, env = {}, keep = [], set = {}, runAs }: Surroundings): Record<string, string> {
+export function cleanEnvironment({ executable, home, env = {}, keep = [], set = {}, runAs, hosted }: Surroundings): Record<string, string> {
 
     const passed: Record<string, string> = {};
 
-    for (const [name, value] of Object.entries(env)) if (value !== undefined && (HARMLESS.test(name) || keep.includes(name))) passed[name] = value;
+    for (const [name, value] of Object.entries(hosted ? {} : env)) if (value !== undefined && (HARMLESS.test(name) || keep.includes(name))) passed[name] = value;
 
     // The keychain of a Mac finds a sign-in by the name of the account.
-    const user = passed.USER ?? (runAs ? undefined : accountName());
+    const user = passed.USER ?? (runAs || hosted ? undefined : accountName());
 
     // Tools that are scripts need their interpreter, which is installed next to them.
     const folders = (passed.PATH ?? '/usr/local/bin:/usr/bin:/bin').split(':');
@@ -114,7 +121,7 @@ export function command({ executable, args, runAs }: Pick<Launch, 'executable' |
     // On somebody's own computer.
     if (!runAs) return [executable, ...args];
 
-    const switched = ['setpriv', '--reuid=' + runAs.uid, '--regid=' + runAs.gid, '--clear-groups', '--no-new-privs', executable, ...args] as const;
+    const switched = ['setpriv', '--reuid=' + runAs.uid, '--regid=' + runAs.gid, '--clear-groups', '--no-new-privs', ...(runAs.barrier ?? []), executable, ...args] as const;
 
     return platform === 'linux' ? [...EXPENDABLE, ...switched] : [...switched];
 }
@@ -179,7 +186,7 @@ function notStarted(error: unknown): Program {
 
     const cause = error instanceof Error ? error : new Error('Unknown start failure');
 
-    return { lines: nothing, exited: Promise.resolve({ code: null, signal: null, error: cause }), diagnosis: () => '', remember: () => {}, stop: () => {} };
+    return { lines: nothing, exited: Promise.resolve({ code: null, signal: null, error: cause }), diagnosis: () => '', write: () => {}, remember: () => {}, stop: () => {} };
 }
 
 export function start(launch: Launch): Program {
@@ -195,7 +202,9 @@ export function start(launch: Launch): Program {
         const options = { cwd: launch.cwd, env: launch.env, detached: true };
 
         child =
-            launch.input === undefined ? spawn(file, args, { ...options, stdio: ['ignore', 'pipe', 'pipe'] }) : spawn(file, args, { ...options, stdio: ['pipe', 'pipe', 'pipe'] });
+            launch.input === undefined && !launch.asks
+                ? spawn(file, args, { ...options, stdio: ['ignore', 'pipe', 'pipe'] })
+                : spawn(file, args, { ...options, stdio: ['pipe', 'pipe', 'pipe'] });
     } catch (error) {
 
         // Some start failures, such as a program for another processor, are thrown and not sent as an event.
@@ -291,12 +300,14 @@ export function start(launch: Launch): Program {
 
     // A tool that ends early closes its stdin. Why it ended is what counts.
     child.stdin?.on('error', () => {});
-    child.stdin?.end(launch.input);
+
+    if (!launch.asks) child.stdin?.end(launch.input);
 
     child.once('exit', (code, signal) => {
 
         // Nothing of a finished run may stay behind, and leftovers would keep the output open.
         kill();
+        child.stdin?.destroy();
         clearTimeout(ending);
         ending = setTimeout(() => finish({ code, signal }), DRAIN_TIME);
         child.once('close', () => finish({ code, signal }));
@@ -314,6 +325,11 @@ export function start(launch: Launch): Program {
         }
     }
 
+    function write(text: string) {
+
+        if (child.stdin?.writable) child.stdin.write(text);
+    }
+
     function stop() {
 
         if (finished || ending) return;
@@ -322,7 +338,7 @@ export function start(launch: Launch): Program {
         ending = setTimeout(killAll, STOP_GRACE);
     }
 
-    return { lines, exited, diagnosis: () => diagnosis, remember, stop };
+    return { lines, exited, diagnosis: () => diagnosis, write, remember, stop };
 }
 
 const MAX_OUTPUT = 200_000;
@@ -386,4 +402,22 @@ export async function give(folder: string, user: RunAs) {
         if (entry.isDirectory()) await give(path, user);
         else await lchown(path, user.uid, user.gid);
     }
+}
+
+/** Makes sure that a tool can keep its sign-in in the given folder of a home. */
+export async function prepareFolder(folder: string, runAs?: RunAs) {
+
+    const created = await mkdir(folder, { recursive: true, mode: 0o700 });
+
+    if (!runAs) return;
+
+    // An operator who signed in as root leaves files that the unprivileged user cannot read.
+    if (created) return void (await give(created, runAs));
+
+    const info = await lstat(folder);
+
+    // A link in its place could lead to the sign-in of somebody else.
+    if (!info.isDirectory()) throw new Error('The folder of the sign-in is not a real folder');
+
+    if (info.uid !== runAs.uid) await give(folder, runAs);
 }

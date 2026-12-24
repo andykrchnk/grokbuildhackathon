@@ -46,7 +46,8 @@ test('a server that offers only Grok Build says where the other tools work', () 
     const hosted = options.filter(({ id }) => id !== 'claude-code' && id !== 'codex');
 
     assert.equal(groupProviders({ place: 'server', options: hosted }).hasToolsElsewhere, true);
-    // The operator of a server can have them there.
+    // A server can offer some of them too: to its operator, or to everybody.
     assert.equal(groupProviders({ place: 'server', options }).hasToolsElsewhere, false);
+    assert.equal(groupProviders({ place: 'server', options: [...hosted, option('claude-code', 'sign-in', { canSignIn: true })] }).hasToolsElsewhere, false);
     assert.equal(groupProviders({ place: 'computer', options: hosted }).hasToolsElsewhere, false);
 });

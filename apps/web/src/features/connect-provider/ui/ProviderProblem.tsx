@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { ArrowRight, ExternalLink } from 'lucide-react';
 
-import type { AgentProblem, ConnectionStatus } from '@repo/types';
+import type { AgentProblem, ConnectionStatus, SignIn } from '@repo/types';
 import { env } from '@/shared/config/env';
 import { CodeBlock } from '@/shared/ui/code-block';
 import { Banner, BannerAction, BannerActions, BannerDescription, BannerTitle } from '@/shared/ui/banner';
@@ -9,7 +9,7 @@ import { Banner, BannerAction, BannerActions, BannerDescription, BannerTitle } f
 import { openProviderDialog } from '../model/dialog';
 import { describeFailure, useConnection, useRemoveConnection, useToolSignIn } from '../model/connection';
 import { actionsFor, docsLabel, optionOf, signInTool, type ProblemAction, type ProblemActionKind } from '../model/problems';
-import { terminalTitle } from '../model/words';
+import { terminalTitle, waitingFor } from '../model/words';
 
 /** The commands that fix a problem, ready to be copied into a terminal. */
 export function ProblemSteps({ steps, title }: { steps: readonly string[]; title: string }) {
@@ -91,17 +91,26 @@ export function ProviderProblem({ problem, place = 'computer', run, notice = fal
     );
 }
 
+/** Whether a sign-in needs more room than a notice has: one shows a code, another asks for one. */
+const needsPanel = ({ code, asksForCode }: SignIn) => code !== undefined || asksForCode === true;
+
 /** A sign-in that waits for the user in another tab. The link stays, for browsers that block the tab. */
-function SignInWaiting({ name, url, onCancel, cancelling }: { name: string; url: string; onCancel: () => void; cancelling: boolean }) {
+function SignInWaiting({ name, signIn, onCancel, cancelling }: { name: string; signIn: SignIn; onCancel: () => void; cancelling: boolean }) {
 
     return (
         <Banner status="info" size="compact" role="status">
             <BannerTitle>Waiting for your sign-in to {name}</BannerTitle>
-            <BannerDescription>Finish it in the browser tab that opened. This page goes on by itself.</BannerDescription>
+            <BannerDescription>{waitingFor(signIn)}</BannerDescription>
             <BannerActions>
-                <BannerAction variant="secondary" href={url} external trailingIcon={ExternalLink}>
-                    Open the sign-in page
-                </BannerAction>
+                {needsPanel(signIn) ? (
+                    <BannerAction variant="secondary" onClick={() => openProviderDialog(signIn.provider)}>
+                        {signIn.code ? 'Show the code' : 'Enter the code'}
+                    </BannerAction>
+                ) : (
+                    <BannerAction variant="secondary" href={signIn.url} external trailingIcon={ExternalLink}>
+                        Open the sign-in page
+                    </BannerAction>
+                )}
                 <BannerAction variant="ghost" loading={cancelling} onClick={onCancel}>
                     Cancel
                 </BannerAction>
@@ -140,7 +149,10 @@ export function ConnectionNotice({ run, onEdit, onChoose }: ConnectionNoticeProp
 
     const { checking, check } = useCheckAgain(recheck);
 
-    const signIn = useToolSignIn(status && signInTool(status));
+    const signIn = useToolSignIn(status && signInTool(status), (started) => {
+
+        if (needsPanel(started)) openProviderDialog(started.provider);
+    });
 
     const remove = useRemoveConnection();
 
@@ -163,7 +175,7 @@ export function ConnectionNotice({ run, onEdit, onChoose }: ConnectionNoticeProp
         return (
             <SignInWaiting
                 name={optionOf(status.options, status.signIn.provider)?.name ?? 'the tool'}
-                url={status.signIn.url}
+                signIn={status.signIn}
                 cancelling={signIn.cancelling}
                 onCancel={signIn.cancel}
             />

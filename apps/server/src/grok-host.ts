@@ -6,13 +6,23 @@ import { promisify } from 'node:util';
 import { $$grok, AgentError } from '@repo/agent';
 import type { AgentProblem } from '@repo/types';
 
+import { TOOLS, USER_TOOLS, type HomeToolId, type UserToolId } from './cli-tools.ts';
 import { problem } from './connection-problems.ts';
-import { GROK_FOLDER_IDLE_MS, MAX_GROK_FOLDERS } from './limits.ts';
+import { MAX_TOOL_FOLDERS, TOOL_FOLDER_IDLE_MS } from './limits.ts';
+import { optionOf } from './provider-options.ts';
 import { isAlmostFull, type Space, spaceOf } from './room.ts';
 
-// Where the Grok Build CLI of a user is, whose sign-in it uses and which system user runs it.
+// Where the Grok Build CLI of a user is, whose sign-in it uses and which system user runs it. A server whose
+// operator set USER_TOOLS keeps Claude Code and Codex in the same way, each in folders of its own.
 
 type Env = Readonly<Record<string, string | undefined>>;
+
+/** What is special about each tool with a home folder for every user. `setting`: where its program is. */
+const HOMES: Readonly<Record<HomeToolId, { setting: string; key: string; signIn: readonly [folder: string, file: string] }>> = {
+    'grok-build': { setting: 'GROK_BIN', key: 'a Grok API key', signIn: ['.grok', 'auth.json'] },
+    'claude-code': { setting: 'CLAUDE_BIN', key: 'an Anthropic API key', signIn: ['.claude', '.credentials.json'] },
+    codex: { setting: 'CODEX_BIN', key: 'an OpenAI API key', signIn: ['.codex', 'auth.json'] },
+};
 
 export interface GrokSetup {
     executable: string;
@@ -21,9 +31,13 @@ export interface GrokSetup {
     runtime?: string;
     /** The system user the CLI runs as; absent means the one of this server. */
     runAs?: { uid: number; gid: number };
+    /** One of many people signed in there, so the tool gets nothing that could start a program. */
+    hosted?: boolean;
 }
 
 export interface FindOptions {
+    /** Grok Build when left out. */
+    tool?: HomeToolId;
     /** Makes what a run or a sign-in needs. */
     prepare?: boolean;
     /** Refuses to do that while the accounts of this server fill it up already. */
@@ -31,10 +45,19 @@ export interface FindOptions {
 }
 
 export interface GrokHost {
+    /** Claude Code and Codex, where every user can sign in to them as to Grok Build. Absent without USER_TOOLS. */
+    userTools?: {
+        ids: readonly UserToolId[];
+        /**
+         * Erases everything but the sign-in in the home of a user, unless a run still works there. A model can write any
+         * file in it, and no later run may load one. Rejects when something is left.
+         */
+        clean(owner: string, tool: UserToolId, isRunning?: () => boolean): Promise<void>;
+    };
     /** The setup of one user, or why there is none. */
     find(owner: string, options?: FindOptions): Promise<GrokSetup | { problem: AgentProblem }>;
     /** Forgets the sign-in of a user, where this server keeps it. `forever`: the user is gone too, so nothing may name them any more. Can be repeated. */
-    forget(owner: string, options?: { forever?: boolean }): Promise<void>;
+    forget(owner: string, options?: { tool?: HomeToolId; forever?: boolean }): Promise<void>;
     /**
      * Erases the conversations that the CLI keeps of the runs of a user, unless one of them still works. Absent on
      * the person's own computer, where the CLI is theirs and so is what it keeps.
@@ -45,7 +68,7 @@ export interface GrokHost {
      * program that is shared by now, and everything of accounts that nobody used for a long time. Never rejects.
      * Absent where there are no accounts.
      */
-    tidy?(isBusy: (owner: string) => boolean): Promise<void>;
+    tidy?(isBusy: (owner: string, tool: HomeToolId) => boolean): Promise<void>;
 }
 
 /** Names the reason for the log. The text of a file error would name the folder, and with it the user. */
@@ -71,10 +94,12 @@ export async function traceFiles(paths: readonly string[]) {
     return JSON.stringify(files);
 }
 
-/** Changes when the CLI is replaced or somebody signs in again. What a run met before then says nothing any more. */
-export function traceGrok({ executable, loginHome }: GrokSetup) {
+export const programSetting = (tool: HomeToolId) => HOMES[tool].setting;
 
-    return traceFiles([executable, join(loginHome, '.grok/auth.json')]);
+/** Changes when the CLI is replaced or somebody signs in again. What a run met before then says nothing any more. */
+export function traceSignIn(tool: HomeToolId, { executable, loginHome }: GrokSetup) {
+
+    return traceFiles([executable, join(loginHome, ...HOMES[tool].signIn)]);
 }
 
 /** Long enough for one page load, short enough that a CLI installed a moment ago shows up. */
@@ -112,12 +137,18 @@ export function createComputerGrok({ env, home }: { env: Env; home: string }): G
 
 const TRY_IT = 'https://github.com/andykrchnk/grokbuildhackathon#try-it';
 
-const UNAVAILABLE = problem('cli_missing', 'Use a Grok API key here, or run TendonAI on your own computer, where it works with your own Grok Build.', {
-    title: 'Grok Build is not set up on this server',
-    docsUrl: TRY_IT,
-});
+const nameOf = (tool: HomeToolId) => optionOf(tool).name;
 
-const FULL = problem('not_allowed', 'Use a Grok API key or another provider, or try again in a few days.', { title: 'This server has no room for another Grok Build sign-in' });
+const unavailable = (tool: HomeToolId) =>
+    problem('cli_missing', 'Use ' + HOMES[tool].key + ' here, or run TendonAI on your own computer, where it works with your own ' + nameOf(tool) + '.', {
+        title: nameOf(tool) + ' is not set up on this server',
+        docsUrl: TRY_IT,
+    });
+
+const full = (tool: HomeToolId) =>
+    problem('not_allowed', 'Use ' + HOMES[tool].key + ' or another provider, or try again in a few days.', {
+        title: 'This server has no room for another ' + nameOf(tool) + ' sign-in',
+    });
 
 /** What only root can do. Tests bring their own. */
 const SYSTEM = {
@@ -130,9 +161,11 @@ const SYSTEM = {
             () => undefined,
         ),
     share: $$grok.shareRuntime,
+    /** Proves that the kernel keeps a tool from starting other programs, whatever settings the organization of a user sends. */
+    confine: (tool: HomeToolId, setup: GrokSetup) => TOOLS[tool].prove(setup),
 };
 
-/** How many numbers of system users belong to the Grok Build of a server, counted from GROK_UID_BASE. */
+/** How many numbers of system users belong to the homes of a server, counted from GROK_UID_BASE. */
 export const GROK_UIDS = 10_000;
 
 export interface ShareGrokOptions {
@@ -185,10 +218,13 @@ const REASONS: Record<number, string> = {
     13: 'the home folder cannot be opened by its system user; it and every folder above it need the x permission',
 };
 
-/** Starts a program once, as the user and in the home it will run with. Throws with the reason for the log. */
-export async function startAs(command: string, home: string, user: GrokSetup['runAs'], run = SYSTEM.run) {
+/** What Claude Code and Codex get besides their home, as in a run. */
+const USER_TOOL_ENV = { PATH: '/usr/local/bin:/usr/bin:/bin', DISABLE_AUTOUPDATER: '1' };
 
-    const options = { env: { HOME: home, PATH: '/usr/bin:/bin', GROK_DISABLE_AUTOUPDATER: '1' }, timeout: 20_000 };
+/** Starts a program once, as the user and in the home it will run with. Throws with the reason for the log. */
+export async function startAs(command: string, home: string, user: GrokSetup['runAs'], run = SYSTEM.run, env: Record<string, string> = {}) {
+
+    const options = { env: { HOME: home, PATH: '/usr/bin:/bin', GROK_DISABLE_AUTOUPDATER: '1', ...env }, timeout: 20_000 };
 
     try {
 
@@ -228,13 +264,16 @@ export interface ServerGrok extends GrokHost {
 export interface ServerGrokOptions {
     /** GROK_BIN. */
     executable: string | undefined;
-    /** Folder with one private folder per user. */
+    /** The tools of USER_TOOLS, each with its CLAUDE_BIN or CODEX_BIN. */
+    userTools?: ReadonlyMap<UserToolId, string | undefined>;
+    /** Folder with one private folder per user and tool. */
     homes: string;
     /** First system user ID to give away. */
     firstUid: number;
     production: boolean;
     /** Who the server runs as. */
     uid?: number | undefined;
+    platform?: NodeJS.Platform;
     system?: typeof SYSTEM;
     space?: (root: string) => Promise<Space>;
 }
@@ -302,17 +341,60 @@ async function removeCopy(home: string) {
     if ((await isFolder(folder)) && (await isFolder(copy))) await rm(copy, { recursive: true, force: true });
 }
 
+/** Erases everything in a folder, or all but one entry. Of a link it takes the link, never what that leads to. */
+async function emptyBut(folder: string, kept?: string) {
+
+    const others = async () => (await readdir(folder)).filter((name) => name !== kept);
+
+    for (const name of await others()) await rm(join(folder, name), { recursive: true, force: true });
+
+    if ((await others()).length) throw new Error('Something is left in a folder');
+}
+
+/** No sign-in is that large. A file with its name could otherwise fill the memory of the server, which reads it. */
+const MAX_SIGN_IN_BYTES = 1024 * 1024;
+
+/** Leaves nothing in a home but the file with the sign-in, and that only when it is a real one. */
+async function keepSignIn(home: string, tool: HomeToolId) {
+
+    const [name, file] = HOMES[tool].signIn;
+
+    const folder = join(home, name);
+
+    if (!(await isFolder(home))) return;
+
+    const info = (await isFolder(folder)) ? await lstat(join(folder, file)).catch(orIfMissing(undefined)) : undefined;
+
+    if (!info?.isFile() || info.size > MAX_SIGN_IN_BYTES) return emptyBut(home);
+
+    await emptyBut(home, name);
+    await emptyBut(folder, file);
+}
+
 /** About what such a copy takes, with some room for the next version. */
 const COPY_BYTES = 400 * 1024 * 1024;
 
 /**
  * The CLI on a server others use too. Every user signs in with an account of their own, kept in
  * a folder of their own. A server that runs as root gives each folder a system user of its own,
- * so neither the server's settings nor the sign-in of another user is in reach of a run.
+ * so neither the server's settings nor the sign-in of another user is in reach of a run. Each tool of
+ * a user has its own folder and system user, so none of them reaches the sign-in of another one either.
  */
-export function createServerGrok({ executable, homes, firstUid, production, uid = process.getuid?.(), system = SYSTEM, space = spaceOf }: ServerGrokOptions): ServerGrok {
+export function createServerGrok({
+    executable,
+    userTools = new Map(),
+    homes,
+    firstUid,
+    production,
+    uid = process.getuid?.(),
+    platform = process.platform,
+    system = SYSTEM,
+    space = spaceOf,
+}: ServerGrokOptions): ServerGrok {
 
     const root = uid === 0;
+
+    const programs = new Map<HomeToolId, string | undefined>([...(executable ? [['grok-build', executable] as const] : []), ...userTools]);
 
     // One folder at a time, so that two users never get the same system user.
     let queue: Promise<unknown> = Promise.resolve();
@@ -332,32 +414,47 @@ export function createServerGrok({ executable, homes, firstUid, production, uid 
     /** Folders of deleted accounts. A request that was on its way must not make them again. */
     const deleted = new Set<string>();
 
-    function folderOf(owner: string) {
+    function folderOf(owner: string, tool: HomeToolId) {
+
+        // The folders of Grok Build came first and have no prefix. The names of all of them start in another way.
+        const prefix = tool === 'grok-build' ? '' : tool + '-';
 
         const account = ACCOUNT.exec(owner)?.[1];
 
-        if (account) return join(homes, 'a-' + account);
+        if (account) return join(homes, prefix + 'a-' + account);
 
         // Names of users come from the settings and are plain, but "." and ".." are names too.
         if (!/^(\*|[a-z0-9._+-]{1,40})$/.test(owner)) throw new Error('Unexpected user name');
 
-        return join(homes, owner === '*' ? 'everybody' : 'u-' + owner);
+        return join(homes, prefix + (owner === '*' ? 'everybody' : 'u-' + owner));
+    }
+
+    /** The tool of a folder and what is left of its name, which says for whom it was made. */
+    function split(name: string): { tool: HomeToolId; rest: string } {
+
+        const tool = USER_TOOLS.find((id) => name.startsWith(id + '-'));
+
+        return tool ? { tool, rest: name.slice(tool.length + 1) } : { tool: 'grok-build', rest: name };
     }
 
     /** The account a folder was made for; undefined for every other folder. */
     function accountOf(name: string) {
 
-        const owner = 'acct:' + name.slice(2);
+        const { rest } = split(name);
 
-        return name.startsWith('a-') && ACCOUNT.test(owner) ? owner : undefined;
+        const owner = 'acct:' + rest.slice(2);
+
+        return rest.startsWith('a-') && ACCOUNT.test(owner) ? owner : undefined;
     }
 
     /** The user a folder was made for; undefined for every other folder. */
     function userOf(name: string) {
 
-        if (name === 'everybody') return '*';
+        const { rest } = split(name);
 
-        return name.startsWith('u-') ? name.slice(2) : accountOf(name);
+        if (rest === 'everybody') return '*';
+
+        return rest.startsWith('u-') ? rest.slice(2) : accountOf(name);
     }
 
     async function freeUid() {
@@ -411,7 +508,7 @@ export function createServerGrok({ executable, homes, firstUid, production, uid 
     async function getProgram(): Promise<Program> {
 
         // As one and the same system user, anybody could change it.
-        if (!root || !executable || !(await works(executable))) return { isCopied: true };
+        if (!root || !executable || !(await works('grok-build'))) return { isCopied: true };
 
         return (shared ??= shareGrok({ executable, firstUid, share: system.share }));
     }
@@ -426,7 +523,7 @@ export function createServerGrok({ executable, homes, firstUid, production, uid 
         // Whoever signs in again has what takes the room already.
         if (used[folders.indexOf(path)]) return false;
 
-        if (used.filter(Boolean).length >= MAX_GROK_FOLDERS) return true;
+        if (used.filter(Boolean).length >= MAX_TOOL_FOLDERS) return true;
 
         const { free, total } = await space(homes);
 
@@ -444,17 +541,29 @@ export function createServerGrok({ executable, homes, firstUid, production, uid 
         return isAlmostFull({ free: free - COPY_BYTES, total });
     }
 
-    function assertPossible(command: string) {
+    function assertPossible(tool: HomeToolId, command: string | undefined): asserts command is string {
 
-        if (!isAbsolute(command)) throw new Error('GROK_BIN must be an absolute path');
+        const { setting } = HOMES[tool];
 
-        if (!root && production) throw new Error('the server does not run as root, so it cannot give Grok Build a system user of its own');
+        if (!command) throw new Error(setting + ' is missing');
+
+        if (!isAbsolute(command)) throw new Error(setting + ' must be an absolute path');
+
+        if (!root && production) throw new Error('the server does not run as root, so it cannot give ' + nameOf(tool) + ' a system user of its own');
     }
 
-    /** Proves that the CLI starts, and as whom. Throws with the reason for the log. */
-    async function prove(command: string) {
+    /** Proves that the CLI starts, as whom, and that it can start nothing else. Throws with the reason for the log. */
+    async function prove(tool: HomeToolId) {
 
-        assertPossible(command);
+        const command = programs.get(tool);
+
+        assertPossible(tool, command);
+
+        // Whoever signs in would replace the sign-in of the person at the computer.
+        if (tool === 'claude-code' && platform === 'darwin') throw new Error('on a Mac it keeps its sign-in in the keychain and not in the folder of each user');
+
+        // The image has these only when it was built for them.
+        if (tool !== 'grok-build' && !(await Bun.file(command).exists())) throw new Error('there is no program at ' + HOMES[tool].setting);
 
         const trial = join(homes, '.trial');
 
@@ -466,7 +575,13 @@ export function createServerGrok({ executable, homes, firstUid, production, uid 
 
             try {
 
-                console.log('Users can sign in with their own Grok Build: ' + (await startAs(command, trial, user, system.run)) + '.');
+                const isGrok = tool === 'grok-build';
+
+                const version = await startAs(command, trial, user, system.run, isGrok ? {} : USER_TOOL_ENV);
+
+                if (user) await system.confine(tool, { executable: command, loginHome: trial, runAs: user, ...(!isGrok && { hosted: true }) });
+
+                console.log('Users can sign in with their own ' + nameOf(tool) + ': ' + version + '.');
             } finally {
 
                 await rm(trial, { recursive: true, force: true });
@@ -474,51 +589,68 @@ export function createServerGrok({ executable, homes, firstUid, production, uid 
         });
     }
 
-    let proof: { at: number; ok: Promise<boolean> } | undefined;
+    const proofs = new Map<HomeToolId, { at: number; ok: Promise<boolean> }>();
 
-    let reported: string | undefined;
+    const reported = new Map<HomeToolId, string>();
 
-    async function works(command: string) {
+    async function works(tool: HomeToolId) {
 
-        proof ??= {
+        const current = proofs.get(tool) ?? {
             at: Date.now(),
-            ok: prove(command).then(
+            ok: prove(tool).then(
                 () => true,
                 (error: unknown) => {
 
                     const reason = error instanceof Error ? error.message : 'unknown error';
 
-                    if (reason !== reported) console.error('Users cannot sign in with their own Grok Build: ' + reason + '.');
-                    reported = reason;
+                    if (reason !== reported.get(tool)) console.error('Users cannot sign in with their own ' + nameOf(tool) + ': ' + reason + '.');
+                    reported.set(tool, reason);
 
                     return false;
                 },
             ),
         };
 
-        const current = proof;
+        proofs.set(tool, current);
 
         const ok = await current.ok;
 
         // A slow start of the machine must not switch it off for good.
-        if (!ok && proof === current && Date.now() - current.at > RETRY_MS) proof = undefined;
+        if (!ok && proofs.get(tool) === current && Date.now() - current.at > RETRY_MS) proofs.delete(tool);
 
         return ok;
     }
 
     // Asked at the start, because the first start of a program can take longer than the page waits.
-    if (executable) void works(executable);
+    for (const tool of programs.keys()) void works(tool);
 
     return {
-        async find(owner, { prepare = false, limited = false } = {}) {
+        userTools: userTools.size
+            ? {
+                  ids: [...userTools.keys()],
+                  clean: (owner, tool, isRunning = () => false) =>
+                      inTurn(async () => {
 
-            if (!executable || !(await works(executable))) return { problem: UNAVAILABLE };
+                          if (!isRunning()) await keepSignIn(folderOf(owner, tool), tool);
+                      }),
+              }
+            : undefined,
+        async find(owner, { tool = 'grok-build', prepare = false, limited = false } = {}) {
 
-            const loginHome = folderOf(owner);
+            const command = programs.get(tool);
 
-            if (!prepare) return { executable, loginHome };
+            if (!command || !(await works(tool))) return { problem: unavailable(tool) };
 
-            const program = await getProgram();
+            const isGrok = tool === 'grok-build';
+
+            const setup = { executable: command, loginHome: folderOf(owner, tool), ...(!isGrok && { hosted: true }) };
+
+            if (!prepare) return setup;
+
+            const { loginHome } = setup;
+
+            // The other tools have nothing to share.
+            const program: Program = isGrok ? await getProgram() : { isCopied: false };
 
             try {
 
@@ -526,26 +658,25 @@ export function createServerGrok({ executable, homes, firstUid, production, uid 
 
                     if (deleted.has(loginHome)) throw new Error('This account was deleted');
 
-                    if (limited && (await isFull(loginHome, program))) return { problem: FULL };
+                    if (limited && (await isFull(loginHome, program))) return { problem: full(tool) };
 
-                    if (program.isCopied && (await hasNoRoomForCopy(loginHome))) return { problem: FULL };
+                    if (program.isCopied && (await hasNoRoomForCopy(loginHome))) return { problem: full(tool) };
 
                     const runAs = await makeFolder(loginHome);
 
                     if (ACCOUNT.test(owner)) ready.add(loginHome);
 
-                    return { executable, loginHome, runtime: program.runtime, runAs };
+                    return { ...setup, runtime: program.runtime, runAs };
                 });
             } catch (error) {
 
-                console.error('Could not prepare the Grok Build folder of a user', reasonOf(error));
-                throw new AgentError('The server could not prepare your Grok Build folder. Try again later.', 'cli_broken', { cause: error });
+                console.error('Could not prepare the ' + nameOf(tool) + ' folder of a user', reasonOf(error));
+                throw new AgentError('The server could not prepare your ' + nameOf(tool) + ' folder. Try again later.', 'cli_broken', { cause: error });
             }
         },
         async operatorUser(loginHome) {
 
-            if (!executable) throw new Error('GROK_BIN is missing');
-            assertPossible(executable);
+            assertPossible('grok-build', executable);
 
             if (!root) return undefined;
 
@@ -559,9 +690,9 @@ export function createServerGrok({ executable, homes, firstUid, production, uid 
             return user;
         },
         runtime: async () => (await getProgram()).runtime,
-        async forget(owner, { forever = false } = {}) {
+        async forget(owner, { tool = 'grok-build', forever = false } = {}) {
 
-            const path = folderOf(owner);
+            const path = folderOf(owner, tool);
 
             await inTurn(async () => {
 
@@ -587,7 +718,7 @@ export function createServerGrok({ executable, homes, firstUid, production, uid 
         },
         async forgetChats(owner, isRunning) {
 
-            await inTurn(() => emptyChats(folderOf(owner), isRunning));
+            await inTurn(() => emptyChats(folderOf(owner, 'grok-build'), isRunning));
         },
         async tidy(isBusy) {
 
@@ -598,20 +729,35 @@ export function createServerGrok({ executable, homes, firstUid, production, uid 
 
             const { isCopied } = await getProgram();
 
-            const attempt = (work: () => Promise<void>) => inTurn(work).catch((error: unknown) => console.error('Could not clean a Grok Build folder', reasonOf(error)));
-
             for (const name of await readdir(homes).catch(() => [])) {
 
                 const path = join(homes, name);
+
+                const { tool } = split(name);
+
+                const attempt = (work: () => Promise<void>) =>
+                    inTurn(work).catch((error: unknown) => console.error('Could not clean a ' + nameOf(tool) + ' folder', reasonOf(error)));
 
                 const owner = userOf(name);
 
                 if (owner === undefined && !name.startsWith(GONE)) continue;
 
-                const isTaken = () => owner !== undefined && isBusy(owner);
+                const isTaken = () => owner !== undefined && isBusy(owner, tool);
 
                 // A crash and older versions of this server left conversations and copies.
-                if (owner !== undefined) await attempt(() => emptyChats(path, isTaken));
+                if (owner !== undefined)
+                    await attempt(async () => {
+
+                        if (tool === 'grok-build') return emptyChats(path, isTaken);
+
+                        if (isTaken()) return;
+
+                        const { atime, mtime } = await stat(path);
+
+                        await keepSignIn(path, tool);
+                        // This is no use of it.
+                        await utimes(path, atime, mtime);
+                    });
 
                 await attempt(async () => {
 
@@ -621,7 +767,7 @@ export function createServerGrok({ executable, homes, firstUid, production, uid 
                 await attempt(async () => {
 
                     // The team keeps its sign-ins. A folder without an owner should be empty, unless the server stopped in the middle of it.
-                    const isOver = owner === undefined || (accountOf(name) && Date.now() - (await stat(path)).mtimeMs >= GROK_FOLDER_IDLE_MS);
+                    const isOver = owner === undefined || (accountOf(name) && Date.now() - (await stat(path)).mtimeMs >= TOOL_FOLDER_IDLE_MS);
 
                     if (!isOver || isTaken()) return;
 

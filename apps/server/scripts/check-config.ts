@@ -11,10 +11,11 @@ import { createAuth } from '../src/auth.ts';
 import { checkCadIsolation } from '../src/cad-guard.ts';
 import { parseServerConfig } from '../src/config.ts';
 import { createServerGrok, shareGrok } from '../src/grok-host.ts';
-import { openOperatorTools } from '../src/operator-tools.ts';
+import { openOperatorTools, readUserTools } from '../src/operator-tools.ts';
+import { timeLimit } from '../src/time-limit.ts';
 
 // Railway gives this check 60 seconds. A program that is stopped takes some more to end.
-const deadline = AbortSignal.timeout(45_000);
+const deadline = timeLimit(45_000);
 
 try {
 
@@ -44,7 +45,9 @@ try {
     }
 
     // Unclear settings only switch these tools off, so they stop no deploy. The line that says why is the one of the server.
-    await openOperatorTools(process.env, { firstUid, production, homeMayBeMissing: true });
+    const userTools = [...readUserTools(process.env).keys()];
+
+    await openOperatorTools(process.env, { firstUid, production, homeMayBeMissing: true, userTools });
 
     // It writes the reason itself.
     if ((await checkCadIsolation(process.env)) === false) throw new Error('the CAD compiler has to work and be isolated first');

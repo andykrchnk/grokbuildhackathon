@@ -5,14 +5,14 @@ import { DEMO_LIMITS } from '@repo/types';
 // How much of this server the accounts that anybody can create with Google or GitHub may take. Everybody
 // shares one container and one volume, so one stranger must not be able to fill them.
 
-/** Grok folders that hold something, of all accounts together. Each one takes up to about 15 MB of the volume with everybody's projects, as long as no home gets a copy of the CLI. */
-export const MAX_GROK_FOLDERS = 40;
+/** Home folders of command line tools that hold something, of all accounts and tools together. One of Grok Build takes up to about 15 MB of the volume with everybody's projects, as long as no home gets a copy of the CLI. The others hold little more than a sign-in between two runs. */
+export const MAX_TOOL_FOLDERS = 40;
 
-/** After this long without use, the Grok folder of an account is emptied. Its owner only has to sign in again. */
-export const GROK_FOLDER_IDLE_MS = 14 * 24 * 60 * 60_000;
+/** After this long without use, such a folder of an account is emptied. Its owner only has to sign in again. */
+export const TOOL_FOLDER_IDLE_MS = 14 * 24 * 60 * 60_000;
 
-/** Grok sign-ins that wait for somebody in the browser, of all users together. Each one is a running program for up to five minutes. */
-export const MAX_GROK_SIGN_INS = 5;
+/** Sign-ins to a command line tool that wait for somebody in the browser, of all users together. Each one is a running program for up to ten minutes. */
+export const MAX_SIGN_INS = 5;
 
 /** Checks of a connection per minute and account. They reach the provider from the address of this server, which must not become a tester for stolen keys. */
 export const CHECKS_PER_MINUTE = 5;
@@ -20,8 +20,13 @@ export const CHECKS_PER_MINUTE = 5;
 /** Bytes of memory that this server may use. A container can have less than the computer it runs on. */
 const MEMORY = Math.min(process.constrainedMemory() || Infinity, totalmem());
 
-/** Whether there is no room for two command line tools of accounts beside everything else. Each run of one takes about 450 MB. */
+/** Whether there is no room for two command line tools of accounts beside everything else. Each run of one takes about 450 MB, Claude Code a little less. */
 const isSmall = (memory: number) => memory < 3e9;
+
+/** How many of the waiting sign-ins may be for Claude Code with this much memory. Its program takes about 126 MB until its user brings the code, and a small server needs that for the runs. */
+export const maxClaudeSignIns = (memory: number) => (isSmall(memory) ? 2 : MAX_SIGN_INS);
+
+export const MAX_CLAUDE_SIGN_INS = maxClaudeSignIns(MEMORY);
 
 /** Runs of the design agent at once, of everybody, with this much memory. Each one keeps a compiler busy. */
 export const maxRuns = (memory: number) => (isSmall(memory) ? 2 : 3);

@@ -4,19 +4,19 @@ Grok Build runs TendonAI by default. You can also connect a provider of your own
 
 ## What you can connect
 
-| Provider                   | Access                                                  | On your computer | On a hosted server                                          |
-| -------------------------- | ------------------------------------------------------- | ---------------- | ----------------------------------------------------------- |
-| Grok Build                 | Your sign-in in the [command line tool](GROK.md)        | Yes              | When the operator set it up                                 |
-| Claude Code                | Your sign-in in the command line tool, 2.1.259 or newer | Yes              | [For the operator only](#your-own-tools-on-your-own-server) |
-| Codex (experimental)       | Your sign-in in the command line tool, 0.150.0 or newer | Yes              | For the operator only                                       |
-| Antigravity (experimental) | Your sign-in in the command line tool, 1.5.29 or newer  | Yes              | For the operator only                                       |
-| Grok API                   | API key from [xAI](https://console.x.ai)                | Yes              | Yes                                                         |
-| OpenAI                     | API key                                                 | Yes              | Yes                                                         |
-| Claude                     | API key from Anthropic                                  | Yes              | Yes                                                         |
-| Google Gemini              | API key                                                 | Yes              | Yes                                                         |
-| OpenRouter                 | API key                                                 | Yes              | Yes                                                         |
-| Own server                 | Address of an OpenAI-compatible API, such as Ollama     | Yes              | No                                                          |
-| Scripted demo              | Nothing                                                 | `pnpm demo` only | No                                                          |
+| Provider                   | Access                                                  | On your computer | On a hosted server                                                      |
+| -------------------------- | ------------------------------------------------------- | ---------------- | ----------------------------------------------------------------------- |
+| Grok Build                 | Your sign-in in the [command line tool](GROK.md)        | Yes              | When the operator set it up                                             |
+| Claude Code                | Your sign-in in the command line tool, 2.1.259 or newer | Yes              | [When the operator turned it on](#claude-code-and-codex-for-every-user) |
+| Codex (experimental)       | Your sign-in in the command line tool, 0.150.0 or newer | Yes              | When the operator turned it on                                          |
+| Antigravity (experimental) | Your sign-in in the command line tool, 1.5.29 or newer  | Yes              | [For the operator only](#your-own-tools-on-your-own-server)             |
+| Grok API                   | API key from [xAI](https://console.x.ai)                | Yes              | Yes                                                                     |
+| OpenAI                     | API key                                                 | Yes              | Yes                                                                     |
+| Claude                     | API key from Anthropic                                  | Yes              | Yes                                                                     |
+| Google Gemini              | API key                                                 | Yes              | Yes                                                                     |
+| OpenRouter                 | API key                                                 | Yes              | Yes                                                                     |
+| Own server                 | Address of an OpenAI-compatible API, such as Ollama     | Yes              | No                                                                      |
+| Scripted demo              | Nothing                                                 | `pnpm demo` only | No                                                                      |
 
 Saving a provider checks the key and sends one tiny request to the chosen model, so a wrong key, an empty balance or a model without tool support shows up right there and not in the middle of a design. If a provider fails later, the app names the reason and what to do about it. Your designs and chats stay as they are.
 
@@ -24,7 +24,7 @@ Live design runs were made with Grok Build and with Claude models. Claude Code w
 
 ## Command line tools
 
-TendonAI starts the tool that is installed on the computer, unchanged, and gives it one design folder to work in. You sign in with the command of the tool itself. TendonAI only asks the tool whether it is signed in. It never starts that sign-in for Claude Code, Codex or Antigravity, and it never reads, copies or passes on what the tool stores.
+TendonAI starts the tool that is installed on the computer, unchanged, and gives it one design folder to work in. You sign in with the command of the tool itself. TendonAI only asks the tool whether it is signed in. On your own computer it never starts that sign-in for Claude Code, Codex or Antigravity, and it never reads, copies or passes on what the tool stores. A server can be set up [in another way](#claude-code-and-codex-for-every-user).
 
 - **Claude Code** gets its file tools only, confined to the design folder. Your settings, hooks, MCP servers and skills are not loaded.
 - **Codex** also runs commands, in its own sandbox: without network, and without your home folder. It can read system folders. Your `~/.codex/AGENTS.md` is still loaded.
@@ -40,7 +40,7 @@ Every run counts against the plan or key you signed the tool in with, and its te
 
 - **On your computer** in `connections.json` inside the git-ignored `.local/` folder, readable by your user only.
 - **On a hosted server** encrypted with `SESSION_SECRET` and tied to your account, so a copied record is useless for anybody else. It is deleted when you remove the connection or delete your account.
-- **A sign-in to Grok Build on a hosted server** is different. The command line tool keeps it in a private folder on the server, and it is not encrypted. It is deleted when you remove the connection or delete your account, but not when you only switch to another provider. The tool also notes your conversations there. They are deleted when your run ends.
+- **A sign-in to Grok Build, Claude Code or Codex on a hosted server** is different. The command line tool keeps it in a private folder on the server, and it is not encrypted. It is deleted when you remove the connection or delete your account, but not when you only switch to another provider. Grok Build also notes your conversations there. They are deleted when your run ends. Everything else that Claude Code and Codex write there is deleted before and after each run.
 - The browser sends the key once and does not store it. The app shows only its last four characters. Keys never appear in logs, chats or exports.
 
 Requests go directly from the server to the provider you picked. They contain your prompts, the design source, pictures of the model and earlier messages of the chat. The provider charges you for them.
@@ -67,5 +67,25 @@ If you host TendonAI for yourself, your account can use Claude Code, Codex or An
 In production the server has to run as root, as it does in the Docker image, because it starts the tools as the user from step 1, away from its own settings. In that image, take a user with another number than 1000 to 1003, because those run the CAD compiler, and keep the home folder on a volume. Switching users this way was only tested with simulated programs so far.
 
 Nobody else gets to use your sign-in. Other accounts do not see these tools, and the server refuses them, also in projects they share with you. When a setting is missing or unclear the tools stay off, and the log says why.
+
+### Claude Code and Codex for every user
+
+A server can let everybody sign in to their own Claude Code or Codex in the app, as they do with Grok Build. This is off by default.
+
+**Get permission first.** The public terms of Anthropic and OpenAI do not let an app offer the sign-in of their plans to its users. Turn this on only when you, who run the server, have the permission of the company behind each tool you name. TendonAI does not give you one and cannot get it for you. Without it, your users can connect an API key of either company.
+
+1. Set `USER_TOOLS` to the tools, for example `claude-code,codex`. Antigravity cannot be one of them. Name each tool here or in `OWNER_TOOLS`, not in both.
+2. Build the Docker image with the same value, as in `docker build --build-arg USER_TOOLS=claude-code,codex .`, because it installs only the tools you name. Railway passes the setting on to the build by itself. `CLAUDE_VERSION` and `CODEX_VERSION` name other versions. Without the image, install the tools yourself and set `CLAUDE_BIN` and `CODEX_BIN` to their absolute paths.
+3. Run the server as root, as the image does, and keep `GROK_HOMES` on a volume. Give it [at least 2 GB of memory](engineering.md#what-a-server-needs): 1 GB is not enough for several people. A sign-in to Claude Code takes about 130 MB while it waits, and a run about 400 MB.
+
+To turn it off, remove `USER_TOOLS`. Everybody then goes back to the other providers. The server erases the sign-ins of Google and GitHub accounts after 14 days without use. To be rid of all of them at once, empty the folders in `GROK_HOMES` whose names start with `claude-code-` or `codex-`, but do not delete the folders.
+
+- **Signing in.** The sign-in page of Claude Code ends with a code, which the person enters in TendonAI. A wrong code ends that sign-in, and the next try starts a new one. Codex works the other way round: TendonAI shows a one-time code for the page of OpenAI. Device code login has to be on in the security settings of ChatGPT. Both sign in the tool on your server and not on the computer of the person.
+- **Personal plans only.** A Team or Enterprise plan of Claude and a workspace of ChatGPT are refused. Their admins can send settings to the tools of all members, and such settings can start programs, here on your server. People with such an account connect an API key instead.
+- **No other programs.** The kernel keeps all three tools from starting anything else on the server. [How that works](engineering.md#command-line-tools-of-other-people).
+- **Kept apart.** Each person gets a private folder and a system user for each tool, so no run reaches the sign-in of somebody else or the settings of the server.
+- **What they can do.** Claude Code reads, writes and edits files. It cannot search in them, which it can on your own computer, because each search is a program of its own. Codex cannot run commands here, which it can on your own computer, because its sandbox does not start in a container. It only reads and edits the files of the design.
+- **Limits.** The folders and the waiting sign-ins count together with those of Grok Build. Below 3 GB of memory only two sign-ins to Claude Code can wait at once.
+- **Tried so far.** Neither tool has been tried on a server with a real account yet.
 
 `pnpm demo` is not a way to host the app. It has no sign-in and answers only to the computer it runs on.

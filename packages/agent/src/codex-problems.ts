@@ -29,6 +29,19 @@ const shared = describeProblems(
                     'Codex did not find its sign-in for this run. Sign in again. If your Codex settings keep the sign-in in the system keychain, the design agent cannot use it: set cli_auth_credentials_store to file first.',
                 steps: ({ tool }) => [tool + ' login'],
             },
+            deviceLoginOff: {
+                code: 'sign_in_failed',
+                title: 'Signing in with a code is switched off',
+                message:
+                    'OpenAI does not let this account sign in to Codex with a code yet. Switch on device code login in the security settings of ChatGPT. Then start the sign-in again.',
+            },
+            // The page of OpenAI refuses a code when the account does not allow them, and Codex goes on waiting.
+            slowSignIn: {
+                code: 'timed_out',
+                title: 'The sign-in took too long',
+                message:
+                    'The sign-in was not finished within %, so its code no longer works. Start it again. If OpenAI did not take the code, first switch on device code login in the security settings of ChatGPT.',
+            },
             usageLimit: {
                 code: 'no_credit',
                 title: 'Your Codex limit is reached',
@@ -79,6 +92,7 @@ const shared = describeProblems(
         // The texts in the source of version 0.180.0. The apostrophe in "You’ve" is a typographic one, so no sign relies on it.
         signs: [
             [/unknown configuration field|error parsing -c|requires a newer version of codex/i, 'outdated'],
+            [/device code login is not enabled/i, 'deviceLoginOff'],
             [/requirements\.toml|requirements do not allow/i, 'managed'],
             [/error loading configuration/i, 'settings'],
             // A setting that this version does not understand, because a run reads none of the user's.

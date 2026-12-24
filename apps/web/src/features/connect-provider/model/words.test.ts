@@ -3,7 +3,20 @@ import { test } from 'node:test';
 
 import type { ConnectionStatus, ProviderOption } from '@repo/types';
 
-import { afterRemoving, beforeConnecting, beforeUsing, currentName, formTitle, keyPlace, modelInUse, ownership, terminalTitle, whileSigningIn } from './words.ts';
+import {
+    afterRemoving,
+    beforeConnecting,
+    beforeEnteringCode,
+    beforeUsing,
+    currentName,
+    formTitle,
+    keyPlace,
+    modelInUse,
+    ownership,
+    terminalTitle,
+    waitingFor,
+    whileSigningIn,
+} from './words.ts';
 
 const options: ProviderOption[] = [
     { id: 'grok-build', name: 'Grok Build', detail: '', needs: 'sign-in', available: true },
@@ -74,8 +87,34 @@ test('the form is named after the provider, or says that the server is any', () 
 
 test('the code of a sign-in page is told, because that page speaks of a terminal', () => {
 
-    assert.match(whileSigningIn('https://accounts.x.ai/oauth2/device?user_code=ABCD-EFGH'), /shows the code ABCD-EFGH, .*You need no terminal\./);
+    assert.match(whileSigningIn({ url: 'https://accounts.x.ai/oauth2/device?user_code=ABCD-EFGH' }), /shows the code ABCD-EFGH, .*You need no terminal\./);
 
-    for (const url of [undefined, 'https://cursor.com/loginDeepControl?challenge=1', 'https://accounts.x.ai/oauth2/device?user_code=%3Cb%3Eclick%20here'])
-        assert.equal(whileSigningIn(url), 'Finish signing in in the browser tab that opened. This page goes on by itself.');
+    for (const url of ['https://cursor.com/loginDeepControl?challenge=1', 'https://accounts.x.ai/oauth2/device?user_code=%3Cb%3Eclick%20here'])
+        assert.equal(whileSigningIn({ url }), 'Finish signing in in the browser tab that opened. This page goes on by itself.');
+});
+
+test('a sign-in that needs a code says where it comes from and where it goes', () => {
+
+    const url = 'https://auth.test/device';
+
+    assert.match(whileSigningIn({ url, asksForCode: true }), /ends with a code: copy it and paste it here/);
+    assert.match(waitingFor({ asksForCode: true }), /a code that you enter here/);
+
+    // No tab opened, because the code has to be read first.
+    for (const text of [whileSigningIn({ url, code: 'ABCD-EFGHI' }), waitingFor({ code: 'ABCD-EFGHI' })]) {
+
+        assert.match(text, /enter .*sign-in page|sign-in page .*enter/i);
+        assert.doesNotMatch(text, /tab that opened/);
+    }
+
+    assert.match(waitingFor({}), /goes on by itself/);
+});
+
+test('nobody enters a code without knowing where they sign in, or is told to pass over a warning', () => {
+
+    const { place, setting } = beforeEnteringCode({ name: 'Codex', app: 'TendonAI' });
+
+    assert.match(place, /signs in Codex on the TendonAI server, not on your computer\. .*cancel/);
+    assert.match(setting, /Device code login has to be on in the security settings of ChatGPT/);
+    assert.doesNotMatch(place + setting, /ignore|warning|safe/i);
 });

@@ -1,7 +1,8 @@
 import { AgentError } from '@repo/agent';
 import type { AgentProblem, AgentProblemCode, ProviderOption } from '@repo/types';
 
-import { isCli, TOOLS, type OwnToolId } from './cli-tools.ts';
+import { isCli, TOOLS, type OwnToolId, type UserToolId } from './cli-tools.ts';
+import { optionOf } from './provider-options.ts';
 
 // The words for everything that can be wrong with a provider that has an API. What can be
 // wrong with a command line tool is described in @repo/agent.
@@ -66,6 +67,30 @@ export function onServer(id: OwnToolId, reason: AgentProblem): AgentProblem {
     const byOwner = steps.some((step) => !step.startsWith('sudo '));
 
     return { ...reason, steps, ...(byOwner && { hint: 'Run the command as the system user who owns the home folder of the tool.' }) };
+}
+
+/**
+ * A problem with a tool that a user signed in to on a server, for that user. The words of a tool are for the person at
+ * its computer. This one has no terminal there, so what has to be repaired is left to whoever runs the server.
+ */
+export function forUser(id: UserToolId, { code, title, detail }: AgentProblem): AgentProblem {
+
+    const { name } = optionOf(id);
+
+    if (code.startsWith('cli_'))
+        return problem(code, 'Try again in a few minutes. If it goes on, only the person who runs this server can fix it. You can choose another AI provider.', {
+            title: name + ' does not work here right now',
+        });
+
+    if (code === 'not_signed_in') return problem(code, 'Sign in again with your own account.', { title });
+
+    const words = detail
+        .replace(/the computer it runs on|this computer/g, 'this server')
+        // Nobody but the operator can update the tool or repair the connection of the server.
+        .replace(/ If (it happens again|that does not help), .+$/, '')
+        .replace(/ Check the internet connection, then .+$/, ' Try again in a few minutes.');
+
+    return problem(code, words, { title });
 }
 
 /** The problem as one sentence for the chat. */

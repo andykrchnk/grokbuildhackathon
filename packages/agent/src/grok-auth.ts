@@ -1,11 +1,9 @@
 import { readFile } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
-import { stripVTControlCharacters } from 'node:util';
 
-import { minutes } from './cli-problems.ts';
-import { start } from './cli-process.ts';
-import { crash, explain, fail, startFailure } from './grok-problems.ts';
-import { environment, prepareHome } from './grok-process.ts';
+import { defineLogin } from './cli-login.ts';
+import { fail, problems } from './grok-problems.ts';
+import { confined, environment } from './grok-process.ts';
 
 import type { CliSignIn, RunAs } from './index.ts';
 
@@ -66,116 +64,16 @@ export async function status({ loginHome }: Pick<GrokAuthOptions, 'loginHome'>):
     }
 }
 
-const SIGN_IN_HOSTS = ['cursor.com', 'x.ai', 'grok.com'];
-
-/** The sign-in link in a line of the CLI. Any other address is ignored, because the app opens the link for the user. */
-function parseLoginUrl(line: string) {
-
-    for (const [text] of stripVTControlCharacters(line).matchAll(/https:\/\/[^\s"'<>]+/g)) {
-
-        const url = URL.parse(text);
-
-        if (!url || url.username || url.password || url.port) continue;
-
-        if (SIGN_IN_HOSTS.some((host) => url.hostname === host || url.hostname.endsWith('.' + host))) return url.href;
-    }
-
-    return undefined;
-}
-
-const SIGN_IN_TIME = 5 * 60_000;
-
-const LINK_TIME = 30_000;
-
-async function begin({ executable, loginHome, runtime, runAs, timeoutMs = SIGN_IN_TIME, linkMs = LINK_TIME }: GrokAuthOptions, forget: () => void): Promise<GrokLoginSession> {
-
-    await prepareHome(loginHome, runAs).catch(() => Promise.reject(fail('wrongHome')));
-
-    const link = Promise.withResolvers<string>();
-
+const signIn = defineLogin(problems, {
     // The device flow needs no code and no port on this computer, so it also works on a server.
-    // The CLI writes its link to stderr.
-    const program = start({
-        executable,
-        args: ['login', '--device-code'],
-        cwd: loginHome,
-        env: environment(loginHome, { runtime }),
-        runAs,
-        onErrorLine: offer,
-    });
-
-    let reason: Error | undefined;
-
-    function offer(line: string) {
-
-        const url = parseLoginUrl(line);
-
-        if (url) link.resolve(url);
-    }
-
-    function end(cause: Error) {
-
-        reason ??= cause;
-        // A new sign-in may start right away, while the old one is still ending.
-        forget();
-        link.reject(reason);
-        program.stop();
-    }
-
-    const linkTimer = setTimeout(() => end(fail('noLink')), linkMs);
-
-    const timer = setTimeout(() => end(fail('slowSignIn', minutes(timeoutMs))), timeoutMs);
-
-    async function finish() {
-
-        for await (const line of program.lines()) offer(line);
-
-        const exit = await program.exited;
-
-        clearTimeout(linkTimer);
-        clearTimeout(timer);
-        forget();
-
-        if (reason) throw reason;
-
-        const failure = startFailure({ exit, diagnosis: program.diagnosis(), heard: program.diagnosis() !== '', switched: Boolean(runAs) });
-
-        if (failure) throw failure;
-
-        if (exit.code === 0) {
-
-            // Without this the page would only ask for the sign-in again, and nobody would know why.
-            if (!(await status({ loginHome })).signedIn) throw fail('signInNotFound');
-
-            return;
-        }
-
-        const known = explain(program.diagnosis());
-
-        if (!known && exit.outOfMemory) throw crash(exit);
-
-        // A lost connection has its own text. Everything else is one failed sign-in to the user.
-        throw known?.code === 'cli_outdated' || known?.code === 'cli_broken' ? known : fail(known?.code === 'unreachable' ? 'signInOffline' : 'signInFailed');
-    }
-
-    const done = finish();
-
-    done.then(
-        () => link.reject(fail('noLink')),
-        (error: unknown) => link.reject(error),
-    );
-
-    const url = await link.promise;
-
-    clearTimeout(linkTimer);
-
-    return { url, done, cancel: () => end(new DOMException('The sign-in was cancelled', 'AbortError')) };
-}
-
-const active = new Map<string, Promise<GrokLoginSession>>();
+    args: ['login', '--device-code'],
+    folder: '.grok',
+    hosts: ['cursor.com', 'x.ai', 'grok.com'],
+    timeoutMs: 5 * 60_000,
+});
 
 /** Starts a sign-in, or returns the one that already waits for the user in this home. */
-export function login(options: GrokAuthOptions): Promise<GrokLoginSession> {
+export function login({ runtime, runAs, ...options }: GrokAuthOptions): Promise<GrokLoginSession> {
 
     const { executable, loginHome } = options;
 
@@ -183,24 +81,7 @@ export function login(options: GrokAuthOptions): Promise<GrokLoginSession> {
 
     if (!isAbsolute(loginHome)) return Promise.reject(fail('wrongHome'));
 
-    const waiting = active.get(loginHome);
-
-    if (waiting) return waiting;
-
-    const session: Promise<GrokLoginSession> = begin(options, () => {
-
-        if (active.get(loginHome) === session) active.delete(loginHome);
-    });
-
-    active.set(loginHome, session);
-
-    // Covers a home that cannot be used, which fails before the CLI starts.
-    session.catch(() => {
-
-        if (active.get(loginHome) === session) active.delete(loginHome);
-    });
-
-    return session;
+    return signIn({ ...options, runAs: confined(runAs, executable), env: environment(loginHome, { runtime }), isStored: async () => (await status({ loginHome })).signedIn });
 }
 
 export const $$grokAuth = { status, login } as const;

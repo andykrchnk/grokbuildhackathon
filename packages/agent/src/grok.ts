@@ -7,9 +7,9 @@ import { createRunner, sessionRules, type CliEvent, type Ending, type Limits, ty
 import { openingMessage } from './files.ts';
 import { closedPaths } from './grok-access.ts';
 import { login, status } from './grok-auth.ts';
-import { check, find, inspect } from './grok-cli.ts';
+import { check, find, inspect, prove } from './grok-cli.ts';
 import { explain, fail, problem, problems, type FailureName } from './grok-problems.ts';
-import { environment, prepareHome } from './grok-process.ts';
+import { confined, environment, prepareHome } from './grok-process.ts';
 import { shareRuntime } from './grok-runtime.ts';
 
 import type { AgentError } from './agent-error.ts';
@@ -179,7 +179,7 @@ function create({ executable, model, effort, models, loginHome, apiKey, runtime,
         executable,
         problems,
         model,
-        runAs,
+        runAs: confined(runAs, executable),
         explain: (text, chosen) => explain(text, { apiKey, model: chosen }),
         reader: ({ model: chosen }) => createReader((text) => explain(text, { apiKey, model: chosen })),
         async launch({ request, cwd, scratch, model: chosen }) {
@@ -212,6 +212,6 @@ function create({ executable, model, effort, models, loginHome, apiKey, runtime,
     return { models, ...runner, probe };
 }
 
-const tool = { find, check, status, login, problem, create } as const satisfies CliTool;
+const tool = { find, check, status, login, problem, create, prove } as const satisfies CliTool;
 
 export const $$grok = { ...tool, shareRuntime } as const;

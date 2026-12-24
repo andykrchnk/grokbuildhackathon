@@ -1,4 +1,4 @@
-import { chmodSync, readdirSync, rmSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readdirSync, realpathSync, rmSync } from 'node:fs';
 import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -14,6 +14,16 @@ export async function makeFolder(name: string) {
 
     // A sandbox can refuse a folder that is reached through a link, as the temporary folder of a Mac is.
     const folder = await realpath(await mkdtemp(join(tmpdir(), name + '-')));
+
+    used.add(folder);
+
+    return folder;
+}
+
+/** The same for a caller that cannot wait. */
+export function makeFolderSync(name: string) {
+
+    const folder = realpathSync(mkdtempSync(join(tmpdir(), name + '-')));
 
     used.add(folder);
 

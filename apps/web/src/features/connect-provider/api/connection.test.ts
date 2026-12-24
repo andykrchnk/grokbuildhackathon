@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 
-import { checkConnection, ConnectionError, fetchConnection, startSignIn } from './connection.ts';
+import { checkConnection, ConnectionError, fetchConnection, finishSignIn, startSignIn } from './connection.ts';
 
 const key = 'sk-secret-1234567890';
 
@@ -68,6 +68,34 @@ test('somebody who has to wait for others is not told that they tried too often'
 
 test('a sign-in link must be https', async (t) => {
 
-    answer(t, () => Response.json({ result: { data: { url: 'javascript:alert(1)' } } }));
+    answer(t, () => Response.json({ result: { data: { provider: 'grok-build', url: 'javascript:alert(1)' } } }));
     await assert.rejects(startSignIn('grok-build'), ConnectionError);
+});
+
+test('a sign-in says whether it shows a code or asks for one', async (t) => {
+
+    for (const signIn of [
+        { provider: 'grok-build', url: 'https://auth.test/device' },
+        { provider: 'claude-code', url: 'https://auth.test/authorize', asksForCode: true },
+        { provider: 'codex', url: 'https://auth.test/device', code: 'ABCD-EFGHI' },
+    ] as const) {
+
+        answer(t, () => Response.json({ result: { data: signIn } }));
+        assert.deepEqual(await startSignIn(signIn.provider), signIn);
+        t.mock.restoreAll();
+    }
+});
+
+test('the code of a sign-in goes out in the body only, and no error repeats it', async (t) => {
+
+    const code = 'one-time-code#state';
+
+    const mock = answer(t, () => trpcError('BAD_REQUEST', 'Invalid input: ' + code));
+
+    await assert.rejects(finishSignIn(code), (error: ConnectionError) => !JSON.stringify([error.message, error.stack]).includes(code));
+
+    const [url, init] = mock.calls[0].arguments as unknown as [string, RequestInit];
+
+    assert.equal(url, '/trpc/connection.finishSignIn');
+    assert.deepEqual(JSON.parse(String(init.body)), { code });
 });

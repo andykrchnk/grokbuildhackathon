@@ -94,6 +94,25 @@ export const ConnectionCheckZod = z.discriminatedUnion('ok', [
 ]);
 export type ConnectionCheck = z.infer<typeof ConnectionCheckZod>;
 
+/** A sign-in to a command line tool, as the page has to show it. */
+export const SignInZod = z.object({
+    provider: CliIdZod,
+    url: z.url({ protocol: /^https$/ }),
+    /** The user has to type it in on that page. */
+    code: z.string().min(1).max(40).optional(),
+    /** That page ends with a code, which the user brings back with `connection.finishSignIn`. */
+    asksForCode: z.boolean().optional(),
+});
+export type SignIn = z.infer<typeof SignInZod>;
+
+/** What the page of a sign-in shows at its end. It is worth an account for some minutes, so it is never logged or stored. */
+export const SignInCodeZod = z
+    .string()
+    .trim()
+    .min(8)
+    .max(4000)
+    .regex(/^[\x21-\x7e]+$/);
+
 /** What the design agent of one user runs on. Never carries a key, only its last characters. */
 export const ConnectionStatusZod = z.object({
     /** `computer`: TendonAI runs on the user's own computer. `server`: others host it. */
@@ -113,7 +132,7 @@ export const ConnectionStatusZod = z.object({
     ready: z.boolean(),
     problem: AgentProblemZod.optional(),
     /** A sign-in to a command line tool that waits for the user in the browser. */
-    signIn: z.object({ provider: CliIdZod, url: z.url({ protocol: /^https$/ }) }).optional(),
+    signIn: SignInZod.optional(),
     options: z.array(ProviderOptionZod),
 });
 export type ConnectionStatus = z.infer<typeof ConnectionStatusZod>;

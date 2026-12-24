@@ -1,6 +1,6 @@
 import { TRPCError } from '@trpc/server';
 
-import { $$grok, type AgentError, type AgentProvider, type CliSetup, type CliSignIn } from '@repo/agent';
+import { AgentError, type AgentProvider, type CliSetup, type CliSignIn } from '@repo/agent';
 import {
     ModelIdZod,
     type AgentProblem,
@@ -11,15 +11,17 @@ import {
     type ConnectionStatus,
     type ProviderId,
     type ProviderOption,
+    type SignIn,
 } from '@repo/types';
 
-import { isCli, isOwnTool, type OwnToolId } from './cli-tools.ts';
+import { HOME_TOOLS, isCli, TOOLS, type HomeToolId } from './cli-tools.ts';
 import { createChecker, Refusal, type CheckOptions } from './connection-check.ts';
 import { NOT_CONNECTED, notOfferedAnyMore, problem, sentence } from './connection-problems.ts';
 import { brokenProvider, watchProvider } from './connection-watch.ts';
-import { reasonOf, traceFiles, traceGrok, type GrokSetup } from './grok-host.ts';
-import { CHECKS_PER_MINUTE, MAX_GROK_SIGN_INS } from './limits.ts';
+import { reasonOf, traceFiles, traceSignIn, type GrokSetup } from './grok-host.ts';
+import { CHECKS_PER_MINUTE, MAX_CLAUDE_SIGN_INS, MAX_SIGN_INS } from './limits.ts';
 import { optionOf, optionsFor } from './provider-options.ts';
+import { timeLimit } from './time-limit.ts';
 
 import type { ConnectionRecord, ConnectionStore } from './connection-store.ts';
 import type { ToolState } from './own-tools.ts';
@@ -59,7 +61,10 @@ const LIMITS = {
     checksAtOnce: 2,
     checksPerMinute: 12,
     accountChecksPerMinute: CHECKS_PER_MINUTE,
-    signInsAtOnce: MAX_GROK_SIGN_INS,
+    signInsAtOnce: MAX_SIGN_INS,
+    claudeSignInsAtOnce: MAX_CLAUDE_SIGN_INS,
+    /** How long a tool may take to say what it thinks of the code that the user brought. The web app waits 60 s. */
+    finishMs: 30_000,
     /** How long a used-up limit or a lost connection stays in the status when nothing runs. */
     passingMs: 15 * 60_000,
     /** How long the status waits for a provider that could not be reached, and how often it asks. */
@@ -100,11 +105,33 @@ const CHECKED: ReadonlySet<AgentProblemCode> = new Set(['cli_missing', 'cli_brok
 
 /** What the last request met. */
 interface Failure {
+    id: ProviderId;
     problem: AgentProblem;
     at: number;
     from: 'run' | 'ask';
     /** The tool it was met with, as soon as that has said how it stands. */
     trace?: string;
+}
+
+/** What goes on in the home folder of one tool of a user. */
+interface HomeState {
+    /** What works there: runs, and for the tools of USER_TOOLS also checks and sign-ins, because each start loads what lies in the home. */
+    uses: number;
+    /** How many of them are runs. */
+    runs: number;
+    /** A run may have left files there that no other one may load. */
+    isDirty?: boolean;
+    /** The last cleaning before something started. Whatever starts meanwhile waits for it too. */
+    cleaned?: Promise<void>;
+    /** A forgotten sign-in can still be on the disk, because a run stores it again or it could not be deleted. */
+    leftover?: boolean;
+}
+
+/** A sign-in that waits for the user in the browser. */
+interface Waiting extends Pick<CliSignIn, 'cancel' | 'submit'> {
+    shown: SignIn;
+    /** Its program is gone and what it left is cleaned up. */
+    ended: Promise<void>;
 }
 
 interface UserState {
@@ -113,17 +140,16 @@ interface UserState {
     failure?: Failure;
     /** When the status last asked a provider that could not be reached. */
     looked?: number;
-    /** Runs of the user's own Grok Build that still work. */
-    grokRuns: number;
-    /** A forgotten sign-in can still be on the disk, because such a run stores it again or it could not be deleted. */
-    leftover?: boolean;
-    starting?: Promise<{ url: string }>;
-    signIn?: { url: string; cancel(): void };
-    signInProblem?: AgentProblem;
+    homes: Record<HomeToolId, HomeState>;
+    /** There is one sign-in at a time, whatever the tool. */
+    starting?: { tool: HomeToolId; work: Promise<SignIn> };
+    signIn?: Waiting;
+    /** Why the last sign-in came to nothing. */
+    signInFailure?: { tool: HomeToolId; problem: AgentProblem };
     /** Counts the cancelled sign-ins, so one that only then gets its page is ended too. */
     cancelled: number;
-    /** One for each sign-in program that still runs, also when it was cancelled a moment ago. */
-    programs: Set<Promise<void>>;
+    /** Each sign-in program that still runs and its tool, also when it was cancelled a moment ago. */
+    programs: Map<Promise<void>, HomeToolId>;
     /** The last record on its way to the store. */
     writing?: Promise<void>;
     checking: number;
@@ -152,19 +178,22 @@ async function within<T>(signal: AbortSignal, work: Promise<T>) {
     }
 }
 
-const limit = (ms: number, signal?: AbortSignal) => AbortSignal.any([AbortSignal.timeout(ms), ...(signal ? [signal] : [])]);
-
 export type Connections = ReturnType<typeof createConnections>;
 
 export function createConnections({ store, server: shared, mayUseServer = (owner) => !owner.startsWith('acct:'), locked = false, limits, ...options }: ConnectionsOptions) {
 
     const { place, grok, tools, demo } = options;
 
-    const { checkMs, probeMs, checksAtOnce, checksPerMinute, accountChecksPerMinute, signInsAtOnce, passingMs, lookMs, lookAgainMs, toolMs } = { ...LIMITS, ...limits };
+    const { checkMs, probeMs, checksAtOnce, checksPerMinute, accountChecksPerMinute, signInsAtOnce, claudeSignInsAtOnce, finishMs, passingMs, lookMs, lookAgainMs, toolMs } = {
+        ...LIMITS,
+        ...limits,
+    };
 
-    const offeredTo = (owner: string) => optionsFor({ place, demo: demo !== undefined, tools: tools?.offeredTo(owner) ?? [] });
+    const offeredTo = (owner: string) => optionsFor({ place, demo: demo !== undefined, tools: tools?.offeredTo(owner) ?? [], userTools: grok.userTools?.ids });
 
     const checker = createChecker({ ...options, offeredTo });
+
+    const { ownTool, userTool, homeTool } = checker;
 
     const states = new Map<string, UserState>();
 
@@ -182,7 +211,14 @@ export function createConnections({ store, server: shared, mayUseServer = (owner
 
         if (!state) {
 
-            state = { grokRuns: 0, cancelled: 0, programs: new Set(), checking: 0, checked: [], changes: 0 };
+            state = {
+                homes: { 'grok-build': { uses: 0, runs: 0 }, 'claude-code': { uses: 0, runs: 0 }, codex: { uses: 0, runs: 0 } },
+                cancelled: 0,
+                programs: new Map(),
+                checking: 0,
+                checked: [],
+                changes: 0,
+            };
             states.set(owner, state);
         }
 
@@ -204,7 +240,7 @@ export function createConnections({ store, server: shared, mayUseServer = (owner
 
         const id = locked ? undefined : (await store.load(owner))?.provider;
 
-        return id && isOwnTool(id) && !tools?.offeredTo(owner).includes(id) ? notOfferedAnyMore(optionOf(id), serverFor(owner) !== undefined) : undefined;
+        return id && isCli(id) && !offeredTo(owner).some((option) => option.id === id) ? notOfferedAnyMore(optionOf(id), serverFor(owner) !== undefined) : undefined;
     }
 
     function allow(owner: string) {
@@ -214,34 +250,100 @@ export function createConnections({ store, server: shared, mayUseServer = (owner
         if (erased.has(owner)) throw new TRPCError({ code: 'FORBIDDEN', message: 'This account was deleted.' });
     }
 
-    /** Whether the Grok folder of a user is needed right now. */
-    const isBusy = ({ grokRuns, starting, signIn }: UserState) => grokRuns > 0 || starting !== undefined || signIn !== undefined;
+    /** Whether somebody signs in to this tool right now. */
+    const isSigningIn = ({ starting, signIn }: UserState, tool: HomeToolId) => starting?.tool === tool || signIn?.shown.provider === tool;
 
-    /** Deletes the sign-in of a user from the disk. What fails now, and what a run stores after it, is deleted later. */
-    async function forgetGrok(owner: string, state: UserState) {
+    /** Whether the home folder of this tool is needed right now. */
+    const isBusy = (state: UserState, tool: HomeToolId) => state.homes[tool].uses > 0 || isSigningIn(state, tool);
 
-        state.leftover = true;
-        await grok.forget(owner, { forever: erased.has(owner) });
+    /** Deletes a sign-in of a user from the disk. What fails now, and what a run stores after it, is deleted later. */
+    async function forgetHome(owner: string, state: UserState, tool: HomeToolId) {
 
-        if (!state.grokRuns) state.leftover = false;
+        const home = state.homes[tool];
+
+        home.leftover = true;
+        await grok.forget(owner, { tool, forever: erased.has(owner) });
+
+        if (!home.uses) home.leftover = false;
     }
 
-    /** Counts a run of the user's own Grok Build. Until it ends, the CLI can store its sign-in, also after the user removed it, and it keeps the conversation. */
-    function holdGrok(owner: string, state: UserState) {
+    /** Deletes the sign-ins of a user to all tools, also to one that is not offered any more. One that fails keeps none of the others. Returns what failed. */
+    async function forgetHomes(owner: string, state: UserState) {
 
-        state.grokRuns++;
+        const results = await Promise.allSettled(HOME_TOOLS.map((tool) => forgetHome(owner, state, tool)));
+
+        return HOME_TOOLS.flatMap((tool, index) => {
+
+            const result = results[index]!;
+
+            return result.status === 'rejected' ? [{ tool, error: result.reason as unknown }] : [];
+        });
+    }
+
+    /**
+     * Counts something that works in the home folder of a tool. Until it ends, the CLI can store its sign-in, also after
+     * the user removed it, and it keeps the conversation. In the home of a tool from USER_TOOLS the model can write any
+     * file, so nothing starts there before the files of the last run are gone.
+     */
+    async function holdHome(owner: string, state: UserState, tool: HomeToolId, isRun = true) {
+
+        const home = state.homes[tool];
+
+        const { name } = optionOf(tool);
+
+        const hosted = userTool(tool);
+
+        const add = (change: 1 | -1) => {
+
+            home.uses += change;
+
+            if (isRun) home.runs += change;
+        };
+
+        add(1);
+
+        try {
+
+            // A sign-in can wait for minutes, and it must not carry the files of one run over to whatever starts next.
+            const isFirst = home.uses === 1 || (home.isDirty && home.runs === (isRun ? 1 : 0));
+
+            if (hosted && isFirst)
+                home.cleaned = grok.userTools?.clean(owner, hosted).then(() => {
+
+                    home.isDirty = false;
+                });
+            await home.cleaned;
+            home.isDirty ||= isRun;
+        } catch (error) {
+
+            add(-1);
+            console.error('Could not clean a ' + name + ' folder before a start', reasonOf(error));
+            throw new AgentError('The server could not prepare your ' + name + ' folder, so nothing was started. Try again later.', 'cli_broken', { cause: error });
+        }
 
         return async () => {
 
-            state.grokRuns--;
+            add(-1);
 
-            if (state.grokRuns) return;
+            if (home.uses) return;
 
-            const cleaning = state.leftover ? forgetGrok(owner, state) : grok.forgetChats?.(owner, () => state.grokRuns > 0);
+            const isRunning = () => home.uses > 0;
+
+            const clean = () => (hosted ? grok.userTools?.clean(owner, hosted, isRunning) : grok.forgetChats?.(owner, isRunning));
 
             // The answer of the run is there already, so nothing that fails here may take it away. `tidy` tries again.
-            await cleaning?.catch((error: unknown) => console.error('Could not clean a Grok Build folder after a run', reasonOf(error)));
+            await (home.leftover ? forgetHome(owner, state, tool) : clean())?.catch((error: unknown) =>
+                console.error('Could not clean a ' + name + ' folder after a run', reasonOf(error)),
+            );
         };
+    }
+
+    /** The same for a check or a sign-in, which only matter to the tools of USER_TOOLS. */
+    async function holdUserTool(owner: string, state: UserState, id: ProviderId) {
+
+        const tool = userTool(id);
+
+        return tool && holdHome(owner, state, tool, false);
     }
 
     interface Source {
@@ -250,7 +352,7 @@ export function createConnections({ store, server: shared, mayUseServer = (owner
         id: ProviderId;
         key?: string;
         setup?: CliSetup;
-        hold?: () => () => Promise<void>;
+        hold?: () => Promise<() => Promise<void>>;
         make: () => AgentProvider;
     }
 
@@ -263,10 +365,20 @@ export function createConnections({ store, server: shared, mayUseServer = (owner
         return reason.code === 'no_credit' && !isCli(id) ? { ...reason, hint: 'Your next request shows whether it worked.' } : reason;
     }
 
-    /** Changes when a tool is replaced or somebody signs in again. The files of a sign-in are looked at for Grok Build only; the others are asked, and `answer` is what they said. */
-    async function traceTool(setup: CliSetup, answer?: ToolState) {
+    /** Changes when a tool is replaced or somebody signs in again. The files of a sign-in are looked at only where the app started it; the other tools are asked, and `answer` is what they said. */
+    async function traceTool(id: ProviderId, setup: CliSetup, answer?: ToolState) {
 
-        return answer ? (await traceFiles([setup.executable])) + (answer.problem?.code ?? '') : traceGrok(setup);
+        return answer ? (await traceFiles([setup.executable])) + (answer.problem?.code ?? '') : traceSignIn(homeTool(id) ?? 'grok-build', setup);
+    }
+
+    /** An error of a run for the chat. A tool speaks to the person at its computer, and whoever signed in to it here is somebody else. */
+    function reword(error: AgentError, id: ProviderId) {
+
+        const reason = checker.describe(error, { id });
+
+        const isNew = reason.code.startsWith('cli_') || reason.code === 'not_signed_in';
+
+        return new AgentError(isNew ? sentence(reason) : reason.detail, error.code);
     }
 
     /** The provider in use, made anew only when what is behind it changed. */
@@ -278,24 +390,27 @@ export function createConnections({ store, server: shared, mayUseServer = (owner
 
         const isCurrent = () => state.current?.provider === watched;
 
+        const own = ownTool(id);
+
         // A tool can take its time to say how it stands, and nobody waits for that.
         const trace = async (failure: Failure, tool: CliSetup) => {
 
-            failure.trace = await traceTool(tool, isOwnTool(id) ? await tools?.look(owner, id) : undefined);
+            failure.trace = await traceTool(id, tool, own && (await tools?.look(owner, own)));
         };
 
         const watched = watchProvider(make(), {
             key,
             hold,
+            reword: userTool(id) && ((error) => reword(error, id)),
             failed(error, from) {
 
                 if (!error.code || !REMEMBERED.has(error.code)) return;
 
-                if (isOwnTool(id)) tools?.doubt(id);
+                if (own) tools?.doubt(own);
 
                 if (!isCurrent()) return;
 
-                const failure: Failure = { problem: remember(error, source), at: Date.now(), from };
+                const failure: Failure = { id, problem: remember(error, source), at: Date.now(), from };
 
                 state.failure = failure;
 
@@ -339,6 +454,8 @@ export function createConnections({ store, server: shared, mayUseServer = (owner
 
             const setup = isCli(record.provider) ? await checker.findTool(owner, record.provider) : undefined;
 
+            const tool = homeTool(record.provider);
+
             return use(state, {
                 // The environment stays the same as long as the server runs, and is nothing to keep in a text.
                 identity: JSON.stringify([record, { ...setup, env: undefined }]),
@@ -346,7 +463,7 @@ export function createConnections({ store, server: shared, mayUseServer = (owner
                 id: record.provider,
                 key: record.apiKey,
                 setup,
-                hold: record.provider === 'grok-build' ? () => holdGrok(owner, state) : undefined,
+                hold: tool && (() => holdHome(owner, state, tool)),
                 make: () => checker.create(record, setup),
             });
         } catch (error) {
@@ -378,11 +495,24 @@ export function createConnections({ store, server: shared, mayUseServer = (owner
         count(owner, state);
         state.checking++;
 
+        const held = async (stored: ConnectionRecord | undefined) => {
+
+            const release = await holdUserTool(owner, state, input.provider);
+
+            try {
+
+                return await work(stored);
+            } finally {
+
+                await release?.();
+            }
+        };
+
         try {
 
             const stored = await load(owner);
 
-            return await work(stored).catch((error: unknown): ConnectionCheck => ({
+            return await held(stored).catch((error: unknown): ConnectionCheck => ({
                 ok: false,
                 problem: checker.describe(error, { id: input.provider, key: input.apiKey ?? stored?.apiKey }),
             }));
@@ -415,7 +545,7 @@ export function createConnections({ store, server: shared, mayUseServer = (owner
 
         return checked(owner, input, async (stored) => {
 
-            const { record, models } = await examine(owner, input, stored, limit(checkMs, signal));
+            const { record, models } = await examine(owner, input, stored, timeLimit(checkMs, signal));
 
             return { ok: true, models, model: record.model };
         });
@@ -432,16 +562,17 @@ export function createConnections({ store, server: shared, mayUseServer = (owner
 
             const change = ++state.changes;
 
-            const time = limit(checkMs, signal);
+            const time = timeLimit(checkMs, signal);
 
             const { record, models, setup } = await within(time, checker.examine(owner, input, stored, time));
 
             if (record.provider === 'custom' && !record.model)
                 throw new Refusal(problem('model_unavailable', 'This server lists no model. Load one there, or enter its name.', { title: 'Choose a model' }));
 
-            const proof = limit(probeMs, signal);
+            const proof = timeLimit(probeMs, signal);
 
-            await within(proof, Promise.resolve(checker.create(record, setup).probe?.(proof)));
+            // The check has just asked such a tool the same, and each time starts a program of the server.
+            if (!userTool(record.provider)) await within(proof, Promise.resolve(checker.create(record, setup).probe?.(proof)));
 
             if (state.changes !== change)
                 throw new Refusal(
@@ -461,9 +592,11 @@ export function createConnections({ store, server: shared, mayUseServer = (owner
             // A run may still work with the old provider. What it meets says nothing about the new one.
             state.current = undefined;
             state.failure = undefined;
-            state.signInProblem = undefined;
+            state.signInFailure = undefined;
 
-            if (record.provider === 'grok-build') state.leftover = false;
+            const tool = homeTool(record.provider);
+
+            if (tool) state.homes[tool].leftover = false;
 
             return { ok: true, models, model: record.model };
         });
@@ -481,7 +614,7 @@ export function createConnections({ store, server: shared, mayUseServer = (owner
         state.failure = undefined;
     }
 
-    /** Forgets the user's own provider, key and sign-in. What the server brings works again, for those who may use it. */
+    /** Forgets the user's own provider, key and sign-ins. What the server brings works again, for those who may use it. */
     async function remove(user: string | undefined) {
 
         const owner = ownerOf(user);
@@ -490,20 +623,25 @@ export function createConnections({ store, server: shared, mayUseServer = (owner
 
         allow(owner);
         await disconnect(owner, state);
-        await forgetGrok(owner, state).catch((error: unknown) => {
 
-            console.error('Could not forget a sign-in', reasonOf(error));
+        const failed = await forgetHomes(owner, state);
+
+        for (const { error } of failed) console.error('Could not forget a sign-in', reasonOf(error));
+
+        if (failed.length)
             throw new TRPCError({
                 code: 'INTERNAL_SERVER_ERROR',
-                message: 'Your provider is disconnected, but the server could not delete your Grok Build sign-in yet. It will try again.',
+                message:
+                    'Your provider is disconnected, but the server could not delete your ' +
+                    failed.map(({ tool }) => optionOf(tool).name).join(' and ') +
+                    ' sign-in yet. It will try again.',
             });
-        });
 
         return status(user);
     }
 
     /**
-     * Forgets a user whose account is deleted: their sign-in ends, and their provider, key and Grok folder are
+     * Forgets a user whose account is deleted: their sign-in ends, and their provider, key and home folders are
      * gone for good. Can be repeated when something failed. Their runs should have ended before.
      */
     async function forgetUser(user: string) {
@@ -513,8 +651,11 @@ export function createConnections({ store, server: shared, mayUseServer = (owner
         erased.add(user);
         await disconnect(user, state);
         // A program that is still ending could store something.
-        await Promise.all(state.programs);
-        await forgetGrok(user, state);
+        await Promise.all(state.programs.keys());
+
+        const [failed] = await forgetHomes(user, state);
+
+        if (failed) throw failed.error;
         states.delete(user);
     }
 
@@ -522,18 +663,20 @@ export function createConnections({ store, server: shared, mayUseServer = (owner
     async function tidy() {
 
         for (const [owner, state] of states)
-            if (state.leftover && !isBusy(state)) await forgetGrok(owner, state).catch((error: unknown) => console.error('Could not forget a sign-in', reasonOf(error)));
+            for (const tool of HOME_TOOLS)
+                if (state.homes[tool].leftover && !isBusy(state, tool))
+                    await forgetHome(owner, state, tool).catch((error: unknown) => console.error('Could not forget a sign-in', reasonOf(error)));
 
-        await grok.tidy?.((owner) => {
+        await grok.tidy?.((owner, tool) => {
 
             const state = states.get(owner);
 
-            return state !== undefined && isBusy(state);
+            return state !== undefined && isBusy(state, tool);
         });
     }
 
     /** Starts the sign-in of a command line tool and returns the page where the user goes on. */
-    async function signIn(user: string | undefined, tool: CliId): Promise<{ url: string }> {
+    async function signIn(user: string | undefined, id: CliId): Promise<SignIn> {
 
         const owner = ownerOf(user);
 
@@ -541,49 +684,64 @@ export function createConnections({ store, server: shared, mayUseServer = (owner
 
         allow(owner);
 
-        if (!offeredTo(owner).some((option) => option.id === tool && option.canSignIn))
+        const tool = homeTool(id);
+
+        if (!tool || !offeredTo(owner).some((option) => option.id === id && option.canSignIn))
             throw new TRPCError({ code: 'PRECONDITION_FAILED', message: 'TendonAI cannot start this sign-in.' });
 
-        if (state.signIn) return { url: state.signIn.url };
-
         // Two clicks share one sign-in.
-        if (!state.starting) {
+        if (state.signIn?.shown.provider === tool) return state.signIn.shown;
 
-            const others = [...states.values()].filter((other) => other !== state && other.programs.size).length;
+        if (state.starting?.tool === tool) return state.starting.work;
 
-            if (!mayUseServer(owner) && others >= signInsAtOnce)
-                throw new TRPCError({ code: 'TOO_MANY_REQUESTS', message: 'Several people are signing in to Grok Build right now. Try again in a few minutes.' });
+        if (!mayUseServer(owner) && isCrowded(state, tool))
+            throw new TRPCError({ code: 'TOO_MANY_REQUESTS', message: 'Several people are signing in to ' + optionOf(tool).name + ' right now. Try again in a few minutes.' });
 
-            count(owner, state);
+        count(owner, state);
 
-            const starting = startSignIn(owner, state).finally(() => {
+        // One for another tool, which the page does not show any more.
+        if (state.signIn || state.starting) endSignIn(state);
 
-                if (state.starting === starting) state.starting = undefined;
-            });
+        const work = startSignIn(owner, state, tool).finally(() => {
 
-            state.starting = starting;
-        }
+            if (state.starting?.work === work) state.starting = undefined;
+        });
 
-        return state.starting;
+        state.starting = { tool, work };
+
+        return work;
     }
 
-    async function startSignIn(owner: string, state: UserState) {
+    /** Whether the sign-ins of the others take all the room there is for programs that only wait. */
+    function isCrowded(state: UserState, tool: HomeToolId) {
+
+        const others = [...states.values()].filter((other) => other !== state).map(({ programs }) => [...programs.values()]);
+
+        if (others.filter((programs) => programs.length).length >= signInsAtOnce) return true;
+
+        return tool === 'claude-code' && others.filter((programs) => programs.includes(tool)).length >= claudeSignInsAtOnce;
+    }
+
+    async function startSignIn(owner: string, state: UserState, tool: HomeToolId): Promise<SignIn> {
 
         const { cancelled } = state;
 
         const isWanted = () => state.cancelled === cancelled;
 
-        state.signInProblem = undefined;
+        state.signInFailure = undefined;
         // The new sign-in must outlive a run that still works with the old one.
-        state.leftover = false;
+        state.homes[tool].leftover = false;
 
         const { promise: ended, resolve } = Promise.withResolvers<void>();
 
-        state.programs.add(ended);
+        state.programs.set(ended, tool);
+
+        let release: Awaited<ReturnType<typeof holdUserTool>>;
 
         const end = async () => {
 
-            await cleanUp(owner, state);
+            await release?.();
+            await cleanUp(owner, state, tool);
             state.programs.delete(ended);
             resolve();
         };
@@ -594,22 +752,32 @@ export function createConnections({ store, server: shared, mayUseServer = (owner
 
         try {
 
-            setup = await checker.findGrok(owner, { prepare: true, limited: !mayUseServer(owner) });
-            session = await $$grok.login(setup);
+            const { login } = TOOLS[tool];
 
-            const current = { url: session.url, cancel: session.cancel };
+            if (!login) throw new Refusal(problem('sign_in_failed', 'TendonAI cannot start this sign-in.'));
+
+            setup = await checker.findHome(owner, { tool, prepare: true, limited: !mayUseServer(owner) });
+            release = await holdUserTool(owner, state, tool);
+            session = await login(setup);
+
+            const { url, code, submit, cancel } = session;
+
+            const current: Waiting = { shown: { provider: tool, url, code, asksForCode: submit && true }, submit, cancel, ended };
 
             session.done
                 .then(
                     () => {
 
-                        if (state.failure?.problem.code === 'not_signed_in') state.failure = undefined;
+                        if (state.failure?.id === tool && state.failure.problem.code === 'not_signed_in') state.failure = undefined;
                     },
                     (error: unknown) => {
 
                         if (!isWanted()) return;
-                        state.signInProblem = signInFailed(error, setup);
-                        console.error('A sign-in to Grok Build failed: ' + state.signInProblem.title);
+
+                        const reason = signInFailed(error, tool, setup);
+
+                        state.signInFailure = { tool, problem: reason };
+                        console.error('A sign-in to ' + optionOf(tool).name + ' failed: ' + reason.title);
                     },
                 )
                 .finally(() => {
@@ -621,48 +789,48 @@ export function createConnections({ store, server: shared, mayUseServer = (owner
             if (!isWanted()) {
 
                 // The same one may already serve a second try.
-                if (!state.starting && !state.signIn) session.cancel();
+                if (!isSigningIn(state, tool)) session.cancel();
                 throw new Refusal(problem('sign_in_failed', 'It was cancelled. Start it again.'));
             }
 
             state.signIn = current;
 
-            return { url: session.url };
+            return current.shown;
         } catch (error) {
 
             if (!session) void end();
 
-            const reason = error instanceof Refusal ? error.problem : signInFailed(error, setup);
+            const reason = error instanceof Refusal ? error.problem : signInFailed(error, tool, setup);
 
             // What is missing for a sign-in is shown with the option itself.
-            if (isWanted() && !(error instanceof Refusal)) state.signInProblem = reason;
+            if (isWanted() && !(error instanceof Refusal)) state.signInFailure = { tool, problem: reason };
             throw new TRPCError({ code: 'PRECONDITION_FAILED', message: sentence(reason) });
         }
     }
 
     /** A sign-in that came to nothing leaves no files behind, or people who only try it would fill the server. */
-    async function cleanUp(owner: string, state: UserState) {
+    async function cleanUp(owner: string, state: UserState, tool: HomeToolId) {
 
         try {
 
-            const found = await grok.find(owner);
+            const found = await grok.find(owner, { tool });
 
-            if ('problem' in found || (await $$grok.status(found)).signedIn) return;
+            if ('problem' in found || (await checker.isSignedIn(tool, found))) return;
 
             // The next try may have begun already.
-            if (!isBusy(state)) await forgetGrok(owner, state);
+            if (!isBusy(state, tool)) await forgetHome(owner, state, tool);
         } catch (error) {
 
             console.error('Could not clean up after a sign-in', reasonOf(error));
         }
     }
 
-    function signInFailed(error: unknown, setup: CliSetup | undefined): AgentProblem {
+    function signInFailed(error: unknown, tool: HomeToolId, setup: CliSetup | undefined): AgentProblem {
 
-        const reason = checker.describe(error, { id: 'grok-build', setup });
+        const reason = checker.describe(error, { id: tool, setup });
 
-        // Whatever stopped it, the page has to know that it was the sign-in.
-        return reason.code.startsWith('cli_') ? reason : { ...reason, code: 'sign_in_failed' };
+        // Whatever stopped it, the page has to know that it was the sign-in. Of several tools it finds the right one by this code.
+        return reason.code.startsWith('cli_') && !userTool(tool) ? reason : { ...reason, code: 'sign_in_failed' };
     }
 
     function endSignIn(state: UserState) {
@@ -672,7 +840,7 @@ export function createConnections({ store, server: shared, mayUseServer = (owner
         state.cancelled++;
         state.starting = undefined;
         state.signIn = undefined;
-        state.signInProblem = undefined;
+        state.signInFailure = undefined;
         current?.cancel();
     }
 
@@ -683,13 +851,46 @@ export function createConnections({ store, server: shared, mayUseServer = (owner
         return status(user);
     }
 
-    async function grokOption(found: Awaited<ReturnType<typeof grok.find>>): Promise<Pick<ProviderOption, 'available' | 'problem'>> {
+    /** Brings the code that the page of a sign-in showed to the program that waits for it, and says how that went. */
+    async function finishSignIn(user: string | undefined, code: string): Promise<ConnectionStatus> {
 
-        if ('problem' in found) return { available: false, problem: checker.here(found.problem) };
+        const owner = ownerOf(user);
 
-        const { signedIn } = await $$grok.status({ loginHome: found.loginHome });
+        const state = stateOf(owner);
 
-        return signedIn ? { available: true } : { available: true, problem: checker.notSignedIn(found) };
+        const { signIn: current } = state;
+
+        allow(owner);
+
+        if (!current?.submit) throw new TRPCError({ code: 'PRECONDITION_FAILED', message: 'No sign-in waits for a code any more. Start it again.' });
+
+        count(owner, state);
+
+        try {
+
+            // The program takes only one, so a second click just waits with the first one.
+            current.submit(code);
+        } catch {
+
+            // Its error could repeat the code. The program ends by itself when it got none.
+            console.error('Could not hand over the code of a sign-in');
+        }
+
+        await within(timeLimit(finishMs), current.ended).catch(() => {});
+
+        return status(user);
+    }
+
+    /** How a tool stands that this user signs in to in the app. Looks at files only. */
+    async function lookAtHome(owner: string, tool: HomeToolId): Promise<{ option: Pick<ProviderOption, 'available' | 'problem'>; setup?: CliSetup }> {
+
+        const found = await grok.find(owner, { tool });
+
+        if ('problem' in found) return { option: { available: false, problem: checker.here(found.problem) } };
+
+        const signedIn = await checker.isSignedIn(tool, found);
+
+        return { option: { available: true, problem: signedIn ? undefined : checker.notSignedIn(tool, found) }, setup: found };
     }
 
     /** The person's own tools that this user may use, as they stand. */
@@ -699,7 +900,7 @@ export function createConnections({ store, server: shared, mayUseServer = (owner
 
         const answers = await Promise.all(ids.map((id) => tools!.look(owner, id, { maxAgeMs: state.signIn && SIGN_IN_MS, waitMs: toolMs })));
 
-        return new Map(ids.map((id, index) => [id, answers[index]!] as const));
+        return new Map<ProviderId, ToolState>(ids.map((id, index) => [id, answers[index]!]));
     }
 
     async function serverProblem(server: ServerProvider | undefined): Promise<AgentProblem | undefined> {
@@ -715,14 +916,19 @@ export function createConnections({ store, server: shared, mayUseServer = (owner
     }
 
     /** What the last request met, unless it is over by now. `tool`: the one of the connection as it is now, and what it says about itself. */
-    async function lastFailure(owner: string, state: UserState, record: ConnectionRecord | undefined, tool: { setup: CliSetup; answer?: ToolState } | undefined) {
+    async function lastFailure(owner: string, state: UserState, record: ConnectionRecord | undefined, tool: { id: ProviderId; setup: CliSetup; answer?: ToolState } | undefined) {
 
         // The user may have started their own server or be online again, and the list of models is free.
-        // The other tools answer without a connection, so asking them would prove nothing.
-        if (record && !isOwnTool(record.provider) && state.failure?.problem.code === 'unreachable' && Date.now() - (state.looked ?? 0) > lookAgainMs) {
+        // The tools other than Grok Build answer without a connection, so asking them would prove nothing.
+        if (
+            record &&
+            (!isCli(record.provider) || record.provider === 'grok-build') &&
+            state.failure?.problem.code === 'unreachable' &&
+            Date.now() - (state.looked ?? 0) > lookAgainMs
+        ) {
 
             state.looked = Date.now();
-            await examine(owner, { provider: record.provider, model: record.model }, record, limit(lookMs)).catch(() => {});
+            await examine(owner, { provider: record.provider, model: record.model }, record, timeLimit(lookMs)).catch(() => {});
         }
 
         const { failure } = state;
@@ -732,7 +938,7 @@ export function createConnections({ store, server: shared, mayUseServer = (owner
         const isOver =
             (PASSING.has(failure.problem.code) && Date.now() - failure.at > passingMs) ||
             // A tool that has not answered says nothing about it.
-            (failure.trace !== undefined && tool && !tool.answer?.pending && failure.trace !== (await traceTool(tool.setup, tool.answer)));
+            (failure.trace !== undefined && tool && !tool.answer?.pending && failure.trace !== (await traceTool(tool.id, tool.setup, tool.answer)));
 
         if (isOver && state.failure === failure) state.failure = undefined;
 
@@ -752,46 +958,58 @@ export function createConnections({ store, server: shared, mayUseServer = (owner
 
         const closed = locked ? { available: false, problem: problem('not_allowed', LOCKED) } : undefined;
 
-        const [found, own] = await Promise.all([closed ? { problem: closed.problem } : grok.find(owner), closed ? new Map<OwnToolId, ToolState>() : lookAtTools(owner, state)]);
+        const offered = offeredTo(owner);
 
-        const forGrok = closed ?? (await grokOption(found));
+        const inHomes = closed ? [] : HOME_TOOLS.filter((tool) => offered.some((option) => option.id === tool && homeTool(tool)));
+
+        const [homes, own] = await Promise.all([
+            Promise.all(inHomes.map(async (tool) => [tool, await lookAtHome(owner, tool)] as const)).then((entries) => new Map<ProviderId, (typeof entries)[number][1]>(entries)),
+            closed ? new Map<ProviderId, ToolState>() : lookAtTools(owner, state),
+        ]);
 
         function howIs(id: ProviderId): Pick<ProviderOption, 'available' | 'problem' | 'pending'> {
 
-            if (closed) return closed;
+            const home = homes.get(id);
 
-            if (id === 'grok-build') return forGrok;
+            if (closed || home) return closed ?? home!.option;
 
-            const tool = isOwnTool(id) ? own.get(id) : undefined;
+            const tool = own.get(id);
 
             return { available: !tool?.problem?.code.startsWith('cli_'), problem: tool?.problem, pending: tool?.pending };
         }
 
+        const { signInFailure } = state;
+
+        // With several tools to sign in to, the page has to know which one it was.
+        const refused = grok.userTools && signInFailure?.problem.code === 'sign_in_failed' ? signInFailure : undefined;
+
         const common = {
             place,
             fallback: server?.id,
-            signIn: state.signIn && { provider: 'grok-build' as const, url: state.signIn.url },
-            options: offeredTo(owner).map((option) => ({ ...option, ...howIs(option.id) })),
+            signIn: state.signIn?.shown,
+            options: offered.map((option) => ({ ...option, ...howIs(option.id), ...(refused?.tool === option.id && { problem: refused.problem }) })),
         };
 
         const lost = record ? undefined : await lostTool(owner);
 
-        if (!record && !server) return { ...common, chosen: false, ready: false, problem: state.signInProblem ?? lost ?? NOT_CONNECTED };
+        if (!record && !server) return { ...common, chosen: false, ready: false, problem: signInFailure?.problem ?? lost ?? NOT_CONNECTED };
 
-        const inUse = record && isOwnTool(record.provider) ? own.get(record.provider) : undefined;
+        const inUse = record && own.get(record.provider);
 
         // True right now, unlike a failure, which is what the last request met. A tool that takes its time is no problem yet.
         const now = record ? (inUse?.pending ? undefined : howIs(record.provider).problem) : await serverProblem(server);
 
-        const setup = !record ? server?.setup : record.provider === 'grok-build' && !('problem' in found) ? found : inUse?.setup;
+        const id = record?.provider ?? server!.id;
 
-        const last = await lastFailure(owner, state, record, setup && { setup, answer: inUse });
+        const setup = record ? (homes.get(id)?.setup ?? inUse?.setup) : server?.setup;
+
+        const last = await lastFailure(owner, state, record, setup && { id, setup, answer: inUse });
 
         const how = {
             chosen: true,
             // After a refusal only a new key helps. The key of the server is not the user's to change.
             ready: !now && !(record && last?.code === 'key_refused'),
-            problem: state.signInProblem ?? now ?? last ?? lost,
+            problem: signInFailure?.problem ?? now ?? last ?? lost,
         };
 
         if (!record) return { ...common, ...how, provider: server?.id, source: 'server', model: ModelIdZod.safeParse(server?.model).data };
@@ -805,5 +1023,5 @@ export function createConnections({ store, server: shared, mayUseServer = (owner
         for (const { signIn } of states.values()) signIn?.cancel();
     }
 
-    return { provider, status, check, save, remove, signIn, cancelSignIn, forgetUser, tidy, close };
+    return { provider, status, check, save, remove, signIn, finishSignIn, cancelSignIn, forgetUser, tidy, close };
 }

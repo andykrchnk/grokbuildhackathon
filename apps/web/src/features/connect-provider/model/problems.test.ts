@@ -3,7 +3,7 @@ import { test } from 'node:test';
 
 import { AgentProblemCodeZod, type AgentProblem, type AgentProblemCode, type ConnectionStatus, type ProviderOption } from '@repo/types';
 
-import { actionsFor, canTalk, causedRun, placeholderFor, problemOf, signInTool, tellsProblem, toolBadge, toolState } from './problems.ts';
+import { actionsFor, canTalk, causedRun, codeProblem, isInUse, placeholderFor, problemOf, signInTool, tellsProblem, toolBadge, toolState } from './problems.ts';
 
 const problem = (code: AgentProblemCode): AgentProblem => ({ code, title: 'Title', detail: 'Detail', steps: [] });
 
@@ -65,6 +65,70 @@ test('a tool the app cannot sign in to is checked after its steps were followed'
     // A failed sign-in to Grok Build while a key is in use.
     assert.equal(signInTool({ provider: 'openai', options }), 'grok-build');
     assert.equal(signInTool({ provider: 'openai', options: [codex] }), undefined);
+});
+
+test('a failed sign-in belongs to one tool, also where the app can sign in to several', () => {
+
+    const claude: ProviderOption = { id: 'claude-code', name: 'Claude Code', detail: '', needs: 'sign-in', canSignIn: true, available: true };
+
+    const failed = problem('sign_in_failed');
+
+    const states = (claudeProblem: AgentProblem | undefined, provider?: ConnectionStatus['provider']) => {
+
+        const now = { ...status, provider, problem: failed, options: [grok, { ...claude, problem: claudeProblem }] };
+
+        return { of: now.options.map((option) => toolState(now, option).state), next: signInTool(now) };
+    };
+
+    // The option says so itself.
+    assert.deepEqual(states(failed), { of: ['ready', 'failed'], next: 'claude-code' });
+    // Only the status does. The one in use is the likely one, else the first.
+    assert.deepEqual(states(undefined, 'claude-code'), { of: ['ready', 'failed'], next: 'claude-code' });
+    assert.deepEqual(states(undefined), { of: ['failed', 'ready'], next: 'grok-build' });
+});
+
+test('a code that did not work is told from the status, whoever it says it of', () => {
+
+    const claude: ProviderOption = { id: 'claude-code', name: 'Claude Code', detail: '', needs: 'sign-in', canSignIn: true, available: true };
+
+    const failed = { ...problem('sign_in_failed'), title: 'The sign-in failed', detail: 'The code was wrong.' };
+
+    const told = (now: Partial<ConnectionStatus>, claudeProblem?: AgentProblem) =>
+        codeProblem({ ...status, ...now, options: [grok, { ...claude, problem: claudeProblem }] }, 'claude-code');
+
+    assert.equal(told({}), undefined);
+    assert.equal(told({ problem: problem('not_connected') }), undefined);
+    assert.equal(told({}, failed), 'The sign-in failed. The code was wrong.');
+    assert.equal(told({ problem: failed }, problem('not_signed_in')), 'The sign-in failed. The code was wrong.');
+    // It was cancelled in another tab, or its program needs longer than the server waits.
+    assert.match(told({ problem: problem('not_connected') }, problem('not_signed_in')) ?? '', /has ended/);
+    assert.match(told({ signIn: { provider: 'claude-code', url: 'https://auth.test', asksForCode: true } }, problem('not_signed_in')) ?? '', /no answer yet/);
+});
+
+test('a tool in use that needs a new sign-in shows that sign-in, although it still counts as ready', () => {
+
+    const claude: ProviderOption = { id: 'claude-code', name: 'Claude Code', detail: '', needs: 'sign-in', canSignIn: true, available: true };
+
+    const inUse = (now: Partial<ConnectionStatus>, claudeProblem?: AgentProblem, pending?: boolean) => {
+
+        const option = { ...claude, problem: claudeProblem, pending };
+
+        return isInUse({ ...status, provider: 'claude-code', source: 'own', ...now, options: [grok, option] }, option);
+    };
+
+    const waiting = (provider: 'claude-code' | 'grok-build') => ({ provider, url: 'https://auth.test', asksForCode: true });
+
+    assert.equal(inUse({}), true);
+    // A run found out that the sign-in is over. Its files are still there, so only the new sign-in changes how the tool stands.
+    assert.equal(inUse({ problem: problem('not_signed_in') }), true);
+    assert.equal(inUse({ problem: problem('not_signed_in'), signIn: waiting('claude-code') }), false);
+    assert.equal(inUse({ problem: problem('sign_in_failed') }, problem('sign_in_failed')), false);
+    // It works until it says otherwise, also while another tool is signed in to.
+    assert.equal(inUse({}, undefined, true), true);
+    assert.equal(inUse({ signIn: waiting('grok-build') }), true);
+    assert.equal(inUse({ ready: false }), false);
+    assert.equal(inUse({ source: 'server' }), false);
+    assert.equal(inUse({ provider: 'openai' }), false);
 });
 
 test('a notice about a lost tool can be ended where the server brings a provider', () => {
