@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Only the pages that open without an account. -->
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+    <url>
+        <loc>https://tendon.oryks.org/</loc>
+    </url>
+    <url>
+        <loc>https://tendon.oryks.org/privacy</loc>
+    </url>
+</urlset>

@@ -3,6 +3,7 @@ import { ArrowLeft } from 'lucide-react';
 
 import { DEMO_LIMITS } from '@repo/types';
 import { env } from '@/shared/config/env';
+import { canonical } from '@/shared/config/share';
 import { typeClass } from '@/shared/lib/size-context';
 import { cn } from '@/shared/lib/utils';
 import { Button } from '@/shared/ui/button';
@@ -28,6 +29,7 @@ export function Privacy() {
 
     return (
         <main className="min-h-dvh bg-background px-6 py-14 text-foreground sm:py-20">
+            <link rel="canonical" href={canonical('/privacy')} />
             <div className="mx-auto flex max-w-prose flex-col gap-10">
                 <div className="flex flex-col items-start gap-6">
                     <Button variant="ghost" className="-ml-3" leadingIcon={ArrowLeft} nativeButton={false} render={<Link to="/" />}>

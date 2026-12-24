@@ -1,0 +1,30 @@
+# TendonAI, https://tendon.oryks.org
+# Search engines and AI crawlers are welcome to read the public pages.
+# A description of TendonAI for language models: https://tendon.oryks.org/llms.txt
+
+User-agent: *
+Allow: /
+# The sign-in screen appears only after this address has answered, so a crawler that renders the page needs it.
+Allow: /auth/me
+Disallow: /auth/
+Disallow: /trpc
+Disallow: /export
+Disallow: /health
+# Private projects. Without an account they show the sign-in screen.
+Disallow: /*?*design=
+Disallow: /*?*experiment=
+
+# These build the preview of a link that somebody shares, also of a link to a project.
+# It shows the same general picture and text for every address.
+User-agent: Twitterbot
+User-agent: LinkedInBot
+User-agent: facebookexternalhit
+User-agent: Slackbot
+User-agent: Discordbot
+Allow: /
+Disallow: /auth/
+Disallow: /trpc
+Disallow: /export
+Disallow: /health
+
+Sitemap: https://tendon.oryks.org/sitemap.xml

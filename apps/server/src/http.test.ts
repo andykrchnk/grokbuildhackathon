@@ -61,6 +61,27 @@ describe('http', () => {
         expect(policy).toContain("frame-ancestors 'none'");
     });
 
+    test('serves the files for crawlers as themselves and not as the page of the app', async () => {
+
+        const folder = join(import.meta.dir, '../../web/public');
+
+        const handle = await handler({ webDist: folder });
+
+        for (const [name, type] of [
+            ['robots.txt', /^text\/plain; ?charset=utf-8$/i],
+            ['llms.txt', /^text\/plain; ?charset=utf-8$/i],
+            ['llms-full.txt', /^text\/plain; ?charset=utf-8$/i],
+            ['sitemap.xml', /^(text|application)\/xml\b/i],
+        ] as const) {
+
+            const response = await handle(new Request('http://app.example.com/' + name));
+
+            expect(response.status).toBe(200);
+            expect(response.headers.get('content-type')).toMatch(type);
+            expect(await response.text()).toBe(await Bun.file(join(folder, name)).text());
+        }
+    });
+
     test('keeps the API and exports behind the sign-in', async () => {
 
         const handle = await handler();
