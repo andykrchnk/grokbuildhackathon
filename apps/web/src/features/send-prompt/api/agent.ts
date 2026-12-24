@@ -178,7 +178,14 @@ export function sendMessage(input: SendMessageInput) {
     return call('agent.sendMessage', SendMessageResultZod, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ designId: input.designId, clientMessageId: input.clientMessageId, message: input.message, model: input.model, team: input.team }),
+        body: JSON.stringify({
+            designId: input.designId,
+            clientMessageId: input.clientMessageId,
+            message: input.message,
+            model: input.model,
+            team: input.team,
+            agents: input.agents,
+        }),
         signal: AbortSignal.timeout(20000),
     });
 }

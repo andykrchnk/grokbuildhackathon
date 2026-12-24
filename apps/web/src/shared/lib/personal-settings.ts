@@ -6,6 +6,7 @@
 export const personalSettings = {
     model: 'axial.agent.model',
     team: 'axial.agent.team',
+    agents: 'axial.agent.agents',
     suggestions: 'axial.agent.suggestions',
     voiceLanguage: 'axial.voice.language',
 } as const;

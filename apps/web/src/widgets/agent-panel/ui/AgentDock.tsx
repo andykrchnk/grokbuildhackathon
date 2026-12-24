@@ -52,6 +52,7 @@ import {
     sendPrompt,
     useSuggestions,
     useTeamChoice,
+    useTeamSetup,
     type ChatTurn,
     type ToolStep,
 } from '@/features/send-prompt';
@@ -75,6 +76,7 @@ import { Tooltip } from '@/shared/ui/tooltip';
 import { starters } from '../lib/next-prompt';
 
 import { StarBorder } from './StarBorder';
+import { TeamSetupButton, TeamSetupDialog } from './TeamSetup';
 import { LanguagePicker, useSpokenColor, VoiceBars, VoiceStage } from './VoiceStage';
 import { WhereNext } from './WhereNext';
 import { AssistantTurn, EmptyState, HistoryLoading } from './turns';
@@ -157,6 +159,8 @@ function ModelPicker({ disabled }: { disabled: boolean }) {
     );
 }
 
+const names = new Intl.ListFormat('en');
+
 /** Asks for specialists in every run; hidden when the provider cannot lead a team. */
 function TeamSwitch({ disabled }: { disabled: boolean }) {
 
@@ -164,10 +168,16 @@ function TeamSwitch({ disabled }: { disabled: boolean }) {
 
     const team = useTeamChoice((state) => state.team);
 
+    const agents = useTeamSetup((state) => state.agents);
+
     if (!teams) return null;
 
+    const who = agents.length
+        ? names.format(agents.map((agent) => agent.name)) + (agents.length === 1 ? ' builds' : ' build') + ' with the lead.'
+        : 'Several agents build together.';
+
     return (
-        <Tooltip content={team ? 'Several agents build together. Takes longer and uses more.' : 'Let several agents build together'}>
+        <Tooltip content={team ? who + ' Takes longer and uses more.' : 'Let several agents build together'}>
             <Button
                 variant="ghost"
                 size="compact"
@@ -582,6 +592,8 @@ registerPrivateReset(() => drafts.clear());
 export function AgentDock({ designId, open, onOpenChange, compact = false, brief = false, side = false, widths, onHeight }: AgentDockProps) {
 
     const [value, setValue] = useState(() => drafts.get(designId ?? '')?.value ?? '');
+
+    const [settingUp, setSettingUp] = useState(false);
 
     const [queue, setQueue] = useState<QueuedMessage[]>(() => drafts.get(designId ?? '')?.queue ?? []);
 
@@ -1006,6 +1018,7 @@ export function AgentDock({ designId, open, onOpenChange, compact = false, brief
                                             <ModelPicker disabled={!ready || blocked || live} />
                                             <ProviderTool named={models.length < 2} size="icon-compact" className="shrink-0" />
                                             <TeamSwitch disabled={!ready || blocked || live} />
+                                            <TeamSetupButton disabled={!ready || blocked || live} onOpen={() => setSettingUp(true)} />
                                         </div>
                                     )
                                 }
@@ -1083,6 +1096,7 @@ export function AgentDock({ designId, open, onOpenChange, compact = false, brief
                 </StarBorder>
             </motion.div>
             <Announcer text={activity?.text ?? (phase === 'error' ? conversation.notice : '')} />
+            <TeamSetupDialog open={settingUp} onOpenChange={setSettingUp} />
         </div>
     );
 }
