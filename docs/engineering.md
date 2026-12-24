@@ -136,7 +136,9 @@ The server asks for its memory at start and needs no setting for it:
 | From 3 GB on   | Three runs, four CAD builds and [more places for members](#limits-for-members) |
 | More than 6 GB | Two simulations and two stress tests as well                                   |
 
-In a team with a command line tool, every specialist is one more such program until the team ends. All teams together have one place for them, three with 4 GB, twelve with 8 GB, and always at least one (`maxSpecialistTools`). A lead that asks for more hears how many are free and does the rest itself. The places are counted with the 450 MB from above. The agent mode of Grok Build took about 95 MB for each program on macOS and was not measured on Linux.
+In a team with a command line tool, every specialist is one more such program until the team ends. Runs and specialists share one pool of places (`maxTools`): two below 3 GB, three with 3 GB, five with 4 GB and fourteen with 8 GB. A lead that asks for more specialists hears how many are free and does the rest itself. A run always finds a place while no team is at work. Below 4 GB a specialist takes the place of another run, and then a new design waits, also one of an admin. Designs with an API key need no place here.
+
+The places are counted with the 450 MB from above, which is on the safe side. The agent mode of Grok Build took about 95 MB for each program after a short conversation, on macOS as well as on Linux. A long run was not measured on Linux.
 
 The volume holds the files of all projects and the sign-ins to the command line tools. Count up to 25 MB for each member, about 15 MB more for one who uses Grok Build, the projects of the team, which have no limit, and the 15% that stay free. MongoDB needs a disk of its own for the accounts, the conversations and compressed copies of all projects.
 
@@ -146,12 +148,12 @@ The image uses Bun 1.3.14. Do not run a server that others can reach with a Bun 
 
 ### Command line tools of other people
 
-Grok Build, and with `USER_TOOLS` also Claude Code and Codex, work on the server for people nobody knows. Each person has a home folder and a system user of their own for each tool. The tools are told to load no hooks, plugins or MCP servers. That is not enough: the settings that an organization sends to its members are stronger than ours, and they can start programs. So two more things hold there:
+Grok Build, and with `USER_TOOLS` also Claude Code and Codex, work on the server for people nobody knows. Each person has a home folder and a system user of their own for each tool. The tools are told to load no hooks, plugins or MCP servers of the person. The only MCP server they get is the one with the [host tools](#runs-with-host-tools), which starts no program. That is not enough: the settings that an organization sends to its members are stronger than ours, and they can start programs. So two more things hold there:
 
 - **The kernel refuses other programs.** `cli-barrier.ts` prepares it and `setpriv` applies it to every start, which needs util-linux 2.41 or newer. Claude Code and Grok Build get a filter that lets them start threads but no processes. Codex needs one helper for every step, so for Codex Landlock names the two files that may run.
 - **Only personal plans.** Claude Code and Codex note the plan in the sign-in. When it is not a personal one, or none that TendonAI knows, the sign-in ends and its files are deleted. The plan is checked again before each run. When it is no longer a personal one, nothing starts and the person has to sign in again.
 
-At start, the server tries for each tool whether a shell behind the same barrier can still start a program, and whether the tool itself starts. When one of them goes wrong, nobody can sign in to that tool, and the log says why. The build of the image tries the same with the real tools, and with settings that would start a program.
+At start, the server tries for each tool whether a shell behind the same barrier can still start a program, and whether the tool itself starts. When one of them goes wrong, nobody can sign in to that tool, and the log says why. The build of the image tries the same with the real tools, and with settings that would start a program. It also lets the real Grok Build and Claude Code lead a conversation with a stand-in for the model: the lists of tools they offer are exact, a call reaches the host, a note and the news of a team arrive, and afterwards the design folder belongs to the server again.
 
 ### Deleting an account
 
@@ -451,6 +453,7 @@ Grok Build and Claude Code lead their conversation themselves, so `cli-run.ts` i
 - **`inbox`** is read after every host tool. The note follows the result behind a mark that only this run knows. The user's message can therefore wait while the model only uses its own file tools.
 - **`standby`** is called when an answer ends. What it returns becomes the next message of the same conversation, and nothing closes it.
 - **Silence** is watched here, because the CLI shows more signs of life than its events do. `ownProcess` tells the server to leave its own seven-minute timer off. Time in a host tool or in `standby` does not count.
+- **Connecting** happens before the model is asked for anything. A tool that has not asked for the host tools a minute after its first event is stopped (`connectMs`), because its model would only guess.
 - **Cancelling** returns at once. It aborts the host tool or the wait and stops the process with everything it started, and the run ends when both are gone. A tool that is changing the design finishes first. A message that nobody read by then stays unread.
 
 A command line tool takes part when its definition has a `talker`. It needs a way to add an MCP server for one run, to refuse all others and to take a second message. Without one it gets a single prompt and file tools.

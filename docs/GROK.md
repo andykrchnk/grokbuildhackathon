@@ -38,14 +38,16 @@ The server selects local OAuth when `GROK_LOGIN_HOME` is set. For API access, om
 | Observer       | Comments on a rendered model or sequence of poses                            | Read-only. Observations can inform edits but cannot change a score.                        |
 | Contact repair | A proposed literal replacement for a qualifying rotary interference failure  | Read-only proposal. The host verifies a unique match and tests the edited copy.            |
 
-For generated test plans, the reviewer sees the frozen checks, part metadata and joints in a separate session. The host records the accepted mapping in the simulation replay. Unsupported requirements remain unverified. Vehicle courses with explicit objectives use their existing chassis checks. The scripted session test below changes the measured part ID between revisions while keeping the same width target.
+With your sign-in, every design works in the way of the designer below, with or without a team. That designer sees, measures and simulates its own work, so three steps do not run: the quick sketch, the reviewer in a separate session and the closing look at the motion. The same holds for every provider with an API key. Grok Build runs them only with `XAI_API_KEY` on the server, which [has no design tools](#design-tools-teams-and-messages). In every case the host scores the design against the frozen checks.
+
+Where the reviewer runs, it sees the frozen checks, part metadata and joints in a separate session. The host records the accepted mapping in the simulation replay. Unsupported requirements remain unverified. Vehicle courses with explicit objectives use their existing chassis checks. The scripted session test below changes the measured part ID between revisions while keeping the same width target.
 
 These are roles within the [session coordinator](../apps/server/src/sessions.ts). A request can skip roles. The [provider](../packages/agent/src/grok.ts) starts the CLI in one of two ways:
 
-- **One prompt, one answer** for the planner, the sketch, the reviewer, the observer and the contact repair. The CLI gets streaming JSON, a file-tool allowlist and an 18-turn limit. No MCP server is available. A run ends after six minutes of silence or 30 minutes in total.
-- **A conversation** for the designer and its specialists, in the agent mode of the CLI (`grok agent stdio`). It has up to 90 rounds of tool calls and 60 minutes, and the server ends it after 45. Six minutes of silence end it too, but waiting for a tool of the host or for the team does not count.
+- **One prompt, one answer** for the planner, the observer and the contact repair, and for all roles with `XAI_API_KEY`. The CLI gets streaming JSON, a file-tool allowlist and an 18-turn limit. No MCP server is available. A run ends after six minutes of silence or 30 minutes in total.
+- **A conversation** for the designer and its specialists, in the agent mode of the CLI (`grok agent stdio`), with your sign-in. There is no way back to single prompts when it does not work: the run ends and says why. It has up to 90 rounds of tool calls and 60 minutes, and the server ends it after 45. Six minutes of silence end it too, but waiting for a tool of the host or for the team does not count.
 
-Both deny Bash and disable web search and subagents.
+Both deny Bash and disable web search and subagents. The agent mode ignores the list of allowed tools in the arguments. On Linux, a profile in the session leaves only the file tools and the two that reach the design tools, and the build of the image checks that list with the real CLI. On a Mac nothing takes the others away: the model sees a terminal and more than ten other tools. The permission rules refuse the terminal and every file outside the design.
 
 ## Design tools, teams and messages
 
@@ -55,9 +57,10 @@ These tools stay in the host. The [bridge](../packages/agent/src/host-bridge.ts)
 
 - It listens on `127.0.0.1` on a free port and answers only requests with the random token of the run. The CLI gets both through its standard input, so they are in no argument and in no file that TendonAI writes.
 - It offers only what the run may use. A specialist gets no tool to start others, for example.
+- The CLI asks for the tools before it asks the model for anything. When it has not done so after a minute, the run ends and says so.
 - It is gone when the run ends. A test or a wait that still goes on is stopped, and a change that is being built is finished first.
 
-Your Grok account can bring MCP servers of its own, such as one for your mail. They stay visible to the model, but [deny rules](../packages/agent/src/grok-access.ts) refuse calls to servers with another name. When Grok asks for something that no rule covers, such as a server with an unusual sign in its name, the answer is no.
+Your Grok account can bring MCP servers of its own, such as one for your mail. They stay visible to the model, but [deny rules](../packages/agent/src/grok-access.ts) refuse calls to servers with another name. When Grok asks for something that no rule covers, such as a server with an unusual sign in its name, the answer is no. On a Mac the CLI has one tool without a rule: it reads resources, which some MCP servers offer beside their tools. When the model uses it, TendonAI stops the run and says so.
 
 Messages from you and from the team arrive with the result of the next design tool. They carry a mark that is new in every run, so a text in a file cannot pose as one of them. Pictures are saved in the design folder until the run ends, because the CLI shows the model a picture only when it reads one from a file.
 
@@ -65,7 +68,7 @@ The agent mode of the CLI does not accept `XAI_API_KEY`. A server that uses it i
 
 ## File access
 
-[Permission rules](../packages/agent/src/grok-access.ts) keep the file tools inside the design folder: everything next to the path that leads there is closed for reading and writing, including the home folder and the sign-in. The sandbox of the CLI stays off, because version 2.0.21 does not start with rules of that size. A hosted server runs the CLI of each person as a separate system user as well. They share one program, which none of them can change. The CLI keeps the conversation of every run. On your own computer they stay with the CLI. A hosted server erases them when the last run of the person ends. The host calls the engineering harness directly. Grok does not need shell access to run a simulation.
+[Permission rules](../packages/agent/src/grok-access.ts) keep the file tools inside the design folder: everything next to the path that leads there is closed for reading and writing, including the home folder and the sign-in. The CLI compares these rules without letter cases, also on Linux, so none of them may match the path of the design in another spelling. The sandbox of the CLI stays off, because version 2.0.21 does not start with rules of that size. A hosted server runs the CLI of each person as a separate system user as well. They share one program, which none of them can change. The CLI keeps the conversation of every run. On your own computer they stay with the CLI. A hosted server erases them when the last run of the person ends. The host calls the engineering harness directly. Grok does not need shell access to run a simulation.
 
 ## Feedback and stopping
 
