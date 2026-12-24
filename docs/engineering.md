@@ -313,7 +313,7 @@ A server that runs as root builds nothing when `CAD_UID` is missing or the filte
 
 At start, `cad-guard.ts` runs a small probe the way a build runs. It tries to read the settings of the server and to open a socket. Then the server builds a tiny design. When the probe gets through, the design does not build, or a production server does not run as root, only admins can sign in. The log says which of these it was, or that the compiler is isolated.
 
-On Railway, `scripts/check-config.ts` of the server runs before a deployment, as `railway.json` says. It checks the settings and does the same check of the compiler. When one of them fails, the deployment stops, its log says why and the old server keeps running. The build of the image also tries a few things that depend on the system, such as uploads and one stress test. When one of them fails, there is no new image.
+On Railway, `scripts/check-config.ts` of the server runs before a deployment, as [.railway/railway.ts](../.railway/railway.ts) says. It checks the settings and does the same check of the compiler. When one of them fails, the deployment stops, its log says why and the old server keeps running. The build of the image also tries a few things that depend on the system, such as uploads and one stress test. When one of them fails, there is no new image.
 
 This does not limit the processor time or all of the memory of a build, and the filter is a list of refused calls, not of allowed ones. A server that is not root, such as `pnpm demo` and `pnpm dev:local`, has only Node's rules and takes your own designs only. Simulations and stress tests run beside the compiler as the user of the server. They read numbers and never code from a design.
 
