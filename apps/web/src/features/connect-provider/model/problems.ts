@@ -1,4 +1,4 @@
-import { CliIdZod, type AgentProblem, type AgentProblemCode, type CliId, type ConnectionStatus, type ProviderId, type ProviderOption } from '@repo/types';
+import { CliIdZod, type AgentProblem, type AgentProblemCode, type CliId, type ConnectionStatus, type OtherConnection, type ProviderId, type ProviderOption } from '@repo/types';
 
 /** What a button next to a problem does. `edit` opens the settings of the provider in use, `choose` all providers, and `accept` goes on with the one the server brings. */
 export type ProblemActionKind = 'sign-in' | 'check' | 'edit' | 'choose' | 'accept';
@@ -31,6 +31,30 @@ type Current = Pick<ConnectionStatus, 'provider' | 'source' | 'options'>;
 export function optionOf(options: readonly ProviderOption[], id: ProviderId | undefined) {
 
     return options.find((option) => option.id === id);
+}
+
+/** The user's own connection to a provider, in use or beside it. What the server brings is not theirs. */
+export function connectionOf(status: Pick<ConnectionStatus, 'provider' | 'source' | 'model' | 'baseUrl' | 'keyEnding' | 'ready' | 'problem' | 'others'>, id: ProviderId) {
+
+    return status.source === 'own' && status.provider === id ? status : otherFor(status, id);
+}
+
+/** What the user connected beside the provider in use. The first of them takes its place when that one is removed. */
+export function ownOthers({ others }: Pick<ConnectionStatus, 'others'>) {
+
+    return others.filter(({ source }) => source === 'own');
+}
+
+/** What the server brings, while something of the user is in use. */
+export function serverOther({ others }: Pick<ConnectionStatus, 'others'>) {
+
+    return others.find(({ source }) => source === 'server');
+}
+
+/** One connection beside the provider in use: the user's own, and for a team also the one that the server brings. */
+export function otherFor({ others }: Pick<ConnectionStatus, 'others'>, id: ProviderId, { team = false } = {}) {
+
+    return others.find(({ provider, source }) => provider === id && (team || source === 'own'));
 }
 
 /** Whether the user sets it up in a form here, with a key or an address. */
@@ -123,6 +147,17 @@ export function leadTool(options: readonly ProviderOption[]) {
     return options.find((option) => option.needs === 'sign-in' && option.recommended);
 }
 
+/**
+ * Where the recommended tool stands: in a panel with all it needs until it is connected and well, then as a row like
+ * the others. In use it is `above` the list already.
+ */
+export function placeOfLead(status: ConnectionStatus, lead: ProviderOption, { team = false } = {}): 'panel' | 'row' | 'above' {
+
+    if (status.source === 'own' && status.provider === lead.id && toolState(status, lead).state === 'ready') return 'above';
+
+    return otherFor(status, lead.id, { team })?.ready ? 'row' : 'panel';
+}
+
 /** Whether the overview has to tell a problem: not when the recommended tool shows it already, and an empty choice is no problem there. */
 export function tellsProblem(status: ConnectionStatus) {
 
@@ -186,8 +221,13 @@ export function codeProblem({ signIn: open, problem, options }: Pick<ConnectionS
 /** Codes of a tool that is there but did not say how it stands. */
 const silent: ReadonlySet<AgentProblemCode | undefined> = new Set(['timed_out', 'unreachable', 'provider_failed', 'rate_limited']);
 
+export interface StateBadge {
+    label: string;
+    color: 'green' | 'amber' | 'red' | 'gray' | 'accent';
+}
+
 /** The state of a tool in a word or two, and its color. */
-export function toolBadge({ state, problem }: ReturnType<typeof toolState>): { label: string; color: 'green' | 'amber' | 'red' | 'gray' | 'accent' } {
+export function toolBadge({ state, problem }: ReturnType<typeof toolState>): StateBadge {
 
     if (state === 'ready') return { label: 'Ready', color: 'green' };
 
@@ -206,4 +246,35 @@ export function toolBadge({ state, problem }: ReturnType<typeof toolState>): { l
     if (problem?.code === 'not_allowed') return { label: 'Not available', color: 'gray' };
 
     return problem?.code === 'cli_outdated' ? { label: 'Update needed', color: 'amber' } : { label: 'Not working', color: 'red' };
+}
+
+const NEEDS_ATTENTION: StateBadge = { label: 'Needs attention', color: 'amber' };
+
+/** The state of the provider in use. */
+export function currentBadge({ ready }: Pick<ConnectionStatus, 'ready'>): StateBadge {
+
+    return ready ? { label: 'In use', color: 'green' } : NEEDS_ATTENTION;
+}
+
+/** The state of a provider that is connected beside the one in use. */
+export function otherBadge({ ready }: Pick<OtherConnection, 'ready'>): StateBadge {
+
+    return ready ? { label: 'Connected', color: 'green' } : NEEDS_ATTENTION;
+}
+
+/** What stands next to a provider in the list. For a team, what the server brings is connected too. */
+export function providerBadge(status: ConnectionStatus, option: ProviderOption, { team = false } = {}): StateBadge | undefined {
+
+    if (status.provider === option.id && status.source === 'own') return currentBadge(status);
+
+    const other = otherFor(status, option.id, { team });
+
+    const tool = option.needs === 'sign-in' ? toolState(status, option) : undefined;
+
+    // What a tool is missing says more than that something is.
+    if (other && (other.ready || !tool || tool.state === 'ready')) return otherBadge(other);
+
+    if (tool) return toolBadge(tool);
+
+    return option.recommended ? { label: 'Recommended', color: 'gray' } : undefined;
 }

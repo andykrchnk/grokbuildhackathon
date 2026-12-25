@@ -613,7 +613,7 @@ export function createRunner({
             await Promise.all(pictures.map((file) => rm(file, { force: true })));
             active.delete(sessionId);
 
-            if (given) await takeBack(given).catch(() => {});
+            if (given && runAs) await takeBack(given, runAs).catch(() => {});
 
             if (scratch) await removeFolder(scratch);
         }

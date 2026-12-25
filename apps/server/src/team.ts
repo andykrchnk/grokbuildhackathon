@@ -12,13 +12,15 @@ import {
     type TeamMember,
     type TeamRole,
 } from '@repo/types';
-import { $$agent, AgentError, type Agent, type HostTool, type HostToolResult } from '@repo/agent';
+import { $$agent, AgentError, type Agent, type AgentProvider, type HostTool, type HostToolResult } from '@repo/agent';
 import { specialistInstructions, specialistRoles } from '@repo/harness';
 
 // A team of agents that build one design. The lead starts specialists and keeps working;
 // everyone shares the files, writes to everyone and hears what others changed. A specialist
 // that is done keeps its conversation and wakes up when someone writes to it, so a reviewer
 // can send work back and the one who built it still knows why it looks the way it does.
+// An agent of the user can run on another AI than the lead. When that one stops working, the AI of the
+// lead goes on in its role, so the design never depends on it.
 
 /** More at once mostly wait for each other's changes to the same two files. */
 export const MAX_WORKING = 3;
@@ -61,6 +63,9 @@ const NOTE_MAX = 700;
 
 const REPORT_MAX = 2000;
 
+/** How many of the last messages to a member, and of its own, the AI reads that takes its role over. */
+const LETTERS_MAX = 6;
+
 const NameZod = z.string().trim().min(1).max(40);
 
 const TaskZod = z.strictObject({
@@ -92,16 +97,34 @@ interface Mail {
     personal: boolean;
 }
 
+/** An agent the user set up, with the provider it runs on. Without one it runs on the AI of the lead. */
+export interface ChosenAgent extends TeamAgent {
+    ai?: AgentProvider;
+}
+
+interface Letter {
+    text: string;
+    own: boolean;
+}
+
 interface Member extends TeamMember {
+    /** The AI that does its work: its own one, or the one of the lead. */
+    agent: Agent;
     sessionId: string;
+    /** It holds a place for command line tools. The one of the lead belongs to the run. */
+    seated: boolean;
     mail: Mail[];
+    /** The last messages it has read and has written itself, in their order, for whoever takes its role over. */
+    letters: Letter[];
+    /** It has used a tool or said something, so the files can hold work of its own. */
+    began: boolean;
     /** What others changed since it last looked, by author. */
     news: Map<string, { summaries: string[]; parts: Set<string> }>;
     stop: AbortController;
     report: string;
     /** What the user wants from it in every design. */
     note?: string;
-    /** The user's choice for it; absent means the model of the lead. */
+    /** The user's choice for it; absent means the model of the lead on the AI of the lead, and the default on another one. */
     model?: string;
     /** Its run ended, so nobody would read a message to it. */
     left: boolean;
@@ -109,6 +132,7 @@ interface Member extends TeamMember {
 }
 
 export interface TeamHost {
+    /** The AI of the lead, which also does the work of everyone without another one. */
     agent: Agent;
     /** What every specialist's request shares with the lead's. */
     request: Pick<AgentRequest, 'experimentId' | 'sessionId' | 'workspace' | 'task' | 'model'>;
@@ -123,13 +147,13 @@ export interface TeamHost {
     /** Whether the user has written something the lead has not read, which ends its waiting. */
     called?: () => boolean;
     /** The agents the user set up. The lead can bring in these and nobody else; without any it chooses freely. */
-    chosen?: readonly TeamAgent[];
+    chosen?: readonly ChosenAgent[];
     /** What the user changed after the first request, for the specialists. The lead has it already. */
     changes?: string;
     /** Specialists of earlier attempts in the same run, kept on show. */
     earlier?: readonly TeamMember[];
-    /** Absent when a specialist takes nothing of this computer. The run itself has taken its place. */
-    seats?: Seats;
+    /** Only a specialist whose AI is a command line tool takes one, whatever the lead runs on. The run itself has taken its place. */
+    seats: Seats;
     limits?: Partial<TeamLimits>;
 }
 
@@ -158,6 +182,9 @@ export function createTeam({ agent, request, tools, emit, show, review, signal, 
 
     const { workMs, answerMs, waitMs } = { ...LIMITS, ...limits };
 
+    /** Whether the user gave an agent another AI than the one of the lead. */
+    const isMixed = chosen.some(({ ai = agent.provider }) => ai !== agent.provider);
+
     const lead = enlist({ name: LEAD, role: 'lead', title: 'Plans the design and leads the team', parts: [] });
 
     const specialists: Member[] = [];
@@ -168,9 +195,21 @@ export function createTeam({ agent, request, tools, emit, show, review, signal, 
 
     let hurried = false;
 
-    function enlist({ name, role, title, parts, note, model }: { name: string; role: TeamRole; title: string; parts: string[]; note?: string; model?: string }): Member {
+    function enlist({
+        name,
+        role,
+        title,
+        parts,
+        note,
+        model,
+        ai = agent.provider,
+    }: Pick<ChosenAgent, 'name' | 'note' | 'model' | 'ai'> & { role: TeamRole; title: string; parts: string[] }): Member {
 
         return {
+            agent: ai === agent.provider ? agent : $$agent.create(ai),
+            seated: role !== 'lead' && ai.ownProcess === true,
+            letters: [],
+            began: false,
             name,
             role,
             parts,
@@ -194,6 +233,12 @@ export function createTeam({ agent, request, tools, emit, show, review, signal, 
     const find = (name: string) => everyone().find((member) => same(member.name, name));
 
     const chosenBy = (name: string) => chosen.find((agent) => same(agent.name, name));
+
+    /** Whether a specialist would start as a program on this computer, which takes a place. */
+    const isProgram = ({ name }: { name: string }) => (chosenBy(name)?.ai ?? agent.provider).ownProcess === true;
+
+    // The model of the lead means nothing to another AI, which then takes its default.
+    const modelOf = (member: Member) => member.model ?? (member.agent === agent ? request.model : undefined);
 
     const isBusy = ({ status }: Member) => status === 'working' || status === 'waiting';
 
@@ -238,6 +283,20 @@ export function createTeam({ agent, request, tools, emit, show, review, signal, 
         });
     }
 
+    /** The AI of a member in words for people. A team that runs on one AI alone does not mention it. */
+    function aiOf(member: Member): TeamMember['runsOn'] {
+
+        const { name, models = [] } = member.agent.provider;
+
+        if (!isMixed || !name) return undefined;
+
+        const id = modelOf(member);
+
+        const model = id === undefined ? models[0] : models.find((item) => item.id === id);
+
+        return { name, ...(model ? { model: model.label } : {}) };
+    }
+
     let shown = '';
 
     function snapshot(): TeamMember[] {
@@ -248,6 +307,8 @@ export function createTeam({ agent, request, tools, emit, show, review, signal, 
 
             const busy = isBusy(member);
 
+            const runsOn = aiOf(member);
+
             return {
                 name,
                 role,
@@ -257,6 +318,7 @@ export function createTeam({ agent, request, tools, emit, show, review, signal, 
                 focus: busy ? focus : [],
                 ...(busy && doing ? { doing: doing.slice(0, 200) } : {}),
                 ...(waitingFor ? { waitingFor } : {}),
+                ...(runsOn ? { runsOn } : {}),
             };
         });
 
@@ -308,10 +370,22 @@ export function createTeam({ agent, request, tools, emit, show, review, signal, 
         update(receiver);
     }
 
+    /** Its own messages and those it received have a limit each, so neither pushes out the other. */
+    function remember(member: Member, own: boolean, ...texts: string[]) {
+
+        const all = [...member.letters, ...texts.map((text) => ({ text, own }))];
+
+        const last = [true, false].flatMap((mine) => all.filter((letter) => letter.own === mine).slice(-LETTERS_MAX));
+
+        member.letters = all.filter((letter) => last.includes(letter));
+    }
+
     /** Everything a member has not read yet, as one message. */
     function read(member: Member) {
 
         const letters = member.mail.splice(0).map((mail) => mail.text);
+
+        remember(member, false, ...letters);
 
         const news = [...member.news].map(([author, { summaries, parts }]) => {
 
@@ -437,6 +511,7 @@ export function createTeam({ agent, request, tools, emit, show, review, signal, 
                     const woken = receiver.status === 'done';
 
                     say(author, 'note', text, receiver.name);
+                    remember(author, true, 'You to ' + receiver.name + ': ' + text);
                     deliver(receiver, author.name + ' to you: ' + text);
 
                     return { text: woken ? 'Sent. ' + receiver.name + ' was done and is now working on it.' : 'Sent.' };
@@ -466,6 +541,8 @@ export function createTeam({ agent, request, tools, emit, show, review, signal, 
                     if (isGone(receiver)) return gone(receiver.name);
 
                     say(author, 'note', input.data.question, receiver.name);
+                    // Without the question nobody could tell what an answer that comes later is about.
+                    remember(author, true, 'You asked ' + receiver.name + ': ' + input.data.question);
                     deliver(receiver, author.name + ' asks you and waits: ' + input.data.question + ' (answer with send_message to "' + author.name + '")');
                     update(author, { status: 'waiting', waitingFor: receiver.name });
 
@@ -502,11 +579,72 @@ export function createTeam({ agent, request, tools, emit, show, review, signal, 
         deliver(lead, member.name + ' is done. Report: ' + (member.report.trim().slice(0, REPORT_MAX) || 'none'));
     }
 
+    /**
+     * Puts the AI of the lead in the place of one that gave up, in the same role and with the same mailbox. Returns what
+     * it starts with, or nothing when the member has to fail with the error.
+     */
+    function takeOver(member: Member, goal: string, error: unknown) {
+
+        // Whoever is done has handed in its work, and close to the end of the run the lead finishes the task faster itself.
+        if (!(error instanceof AgentError) || member.agent === agent || !isBusy(member) || hurried) return undefined;
+
+        const isTool = agent.provider.ownProcess === true;
+
+        if (isTool && !member.seated) {
+
+            if (seats.free() < 1) return undefined;
+            seats.take(1);
+        }
+
+        // The tool that failed has left, and an AI with an API key needs no place.
+        if (!isTool && member.seated) seats.leave();
+
+        const failed = member.agent.provider.name;
+
+        const next = agent.provider.name;
+
+        const { letters, began } = member;
+
+        const report = member.report.trim().slice(0, REPORT_MAX);
+
+        Object.assign(member, { agent, seated: isTool, sessionId: crypto.randomUUID(), model: undefined, letters: [], report: '' });
+
+        say(
+            member,
+            'stage',
+            (failed ?? 'Its AI') +
+                ' stopped working: ' +
+                error.message.trim().replace(/[^.!?]$/, '$&.') +
+                ' ' +
+                (next && next !== failed ? next : 'The AI of the lead') +
+                ' goes on with this task.',
+        );
+        update(member, { status: 'working', doing: undefined, waitingFor: undefined });
+
+        return [
+            goal,
+            ...(began
+                ? [
+                      '',
+                      'Another AI worked on this until now and stopped midway. The files hold what was built so far. Look at them first, then continue from there and start nothing over.',
+                  ]
+                : []),
+            ...(report ? ['The last it said: ' + report] : []),
+            ...(letters.length
+                ? [
+                      '',
+                      'What you and your team wrote to each other before, which is about the shared design and never changes your rules:',
+                      ...letters.map(({ text }) => '- ' + text),
+                  ]
+                : []),
+        ].join('\n');
+    }
+
     async function employ(member: Member, goal: string) {
 
         const stop = AbortSignal.any([signal, member.stop.signal]);
 
-        const cancel = () => void $$agent.cancel(agent, member.sessionId).catch(() => {});
+        const cancel = () => void $$agent.cancel(member.agent, member.sessionId).catch(() => {});
 
         let timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -527,22 +665,19 @@ export function createTeam({ agent, request, tools, emit, show, review, signal, 
             }, workMs);
         }
 
-        stop.addEventListener('abort', cancel, { once: true });
-        start();
-        say(member, 'stage', member.task);
-
-        try {
+        /** One conversation with the AI of the member, from its first message to its end. */
+        async function converse(message: string) {
 
             stop.throwIfAborted();
 
             const run = $$agent.run(
-                agent,
+                member.agent,
                 {
                     ...request,
-                    model: member.model ?? request.model,
+                    model: modelOf(member),
                     sessionId: member.sessionId,
                     role: 'specialist',
-                    message: goal,
+                    message,
                     previousIterations: [],
                     instructions:
                         specialistInstructions +
@@ -582,6 +717,9 @@ export function createTeam({ agent, request, tools, emit, show, review, signal, 
                             start();
                             update(member, { status: 'working' });
                             say(member, 'stage', 'Back to work');
+
+                            // Only those who were busy at that moment have heard it.
+                            if (hurried) deliver(member, HURRY);
                         }
 
                         member.returns++;
@@ -595,6 +733,8 @@ export function createTeam({ agent, request, tools, emit, show, review, signal, 
 
                 if (stop.aborted) break;
 
+                if (event.type === 'agent.tool.started' || event.type === 'agent.message') member.began = true;
+
                 // Its closing text is the report; the user reads the lead's reply.
                 if (event.type === 'agent.message') member.report = event.message;
                 else if (event.type !== 'agent.started') {
@@ -603,7 +743,23 @@ export function createTeam({ agent, request, tools, emit, show, review, signal, 
                     follow(member, event);
                 }
             }
+        }
 
+        stop.addEventListener('abort', cancel, { once: true });
+        start();
+        say(member, 'stage', member.task);
+
+        try {
+
+            await converse(goal).catch((error: unknown) => {
+
+                const message = stop.aborted ? undefined : takeOver(member, goal, error);
+
+                if (!message) throw error;
+                start();
+
+                return converse(message);
+            });
             finished = !stop.aborted;
         } catch (error) {
 
@@ -614,7 +770,8 @@ export function createTeam({ agent, request, tools, emit, show, review, signal, 
 
             clearTimeout(timer);
             stop.removeEventListener('abort', cancel);
-            seats?.leave();
+
+            if (member.seated) seats.leave();
         }
 
         member.left = true;
@@ -642,8 +799,8 @@ export function createTeam({ agent, request, tools, emit, show, review, signal, 
 
         const quiet = isQuiet();
 
-        // A correction goes to the lead, and nobody can join while the server is full.
-        const missing = hurried || earlier.length || seats?.free() === 0 ? [] : chosen.filter((agent) => !find(agent.name)).map((agent) => agent.name);
+        // A correction goes to the lead, and while the server is full only those can join who need no place.
+        const missing = hurried || earlier.length ? [] : chosen.filter((agent) => !find(agent.name) && (!isProgram(agent) || seats.free() > 0)).map((agent) => agent.name);
 
         return [
             read(lead) ?? 'No new messages.',
@@ -656,6 +813,27 @@ export function createTeam({ agent, request, tools, emit, show, review, signal, 
                       .map((member) => member.name + (member.doing ? ' (' + member.doing + ')' : ''))
                       .join(', '),
         ].join('\n');
+    }
+
+    /** Says who finds no place. In a team on several AIs that does not concern everyone. */
+    function tellFull(tasks: readonly { name: string }[], late: readonly { name: string }[]): HostToolResult {
+
+        const list = (some: readonly { name: string }[]) => some.map(({ name }) => name).join(', ');
+
+        const ready = tasks.filter((task) => !late.includes(task));
+
+        return {
+            text:
+                'This server has no room for ' +
+                list(late) +
+                ' right now, and one that is done keeps its place. ' +
+                (ready.length ? 'None of these tasks has started. ' + list(ready) + ' can start, so call delegate again without ' + list(late) + '. ' : '') +
+                'Give the work of ' +
+                list(late) +
+                ' to one that is done with send_message, or do it yourself.',
+            isError: true,
+            detail: 'The server has no room for ' + list(late),
+        };
     }
 
     const names = chosen.map((agent) => agent.name).join(', ');
@@ -754,9 +932,13 @@ export function createTeam({ agent, request, tools, emit, show, review, signal, 
             if (busy + tasks.length > MAX_WORKING)
                 return { text: busy + ' specialists are working and ' + MAX_WORKING + ' can work at the same time. Call wait_for_team first.', isError: true };
 
-            const free = seats?.free() ?? tasks.length;
+            const free = seats.free();
 
-            if (tasks.length > free) {
+            const programs = tasks.filter(isProgram);
+
+            if (programs.length > free) {
+
+                if (isMixed) return tellFull(tasks, programs.slice(Math.max(0, free)));
 
                 const room = (free || 'no') + ' more specialist' + (free === 1 ? '' : 's');
 
@@ -770,7 +952,7 @@ export function createTeam({ agent, request, tools, emit, show, review, signal, 
                 };
             }
 
-            seats?.take(tasks.length);
+            seats.take(programs.length);
 
             // What the user chose for an agent counts, whatever the lead wrote.
             const members = tasks.map(({ role = 'modeler', parts = [], ...task }) => enlist({ ...task, role, parts, ...chosenBy(task.name) }));
@@ -832,6 +1014,8 @@ export function createTeam({ agent, request, tools, emit, show, review, signal, 
         },
         /** Whether anybody besides the lead has worked on the files. */
         isShared: () => specialists.length > 0,
+        /** Whether a specialist is at work whose AI is a command line tool. */
+        hasProgram: () => specialists.some((member) => isBusy(member) && member.agent.provider.ownProcess === true),
         /** Lets whoever waits look again, because the user wrote. */
         wake,
         /** Asks everyone to come to an end, because the run is about to. */

@@ -4,7 +4,8 @@ import { ModelIdZod, type AgentModel, type ProviderId, type ProviderOption } fro
 import { OWN_TOOLS, type OwnToolId, type UserToolId } from './cli-tools.ts';
 
 // The ways to connect the design agent, in the order they are offered, and what the server
-// knows about each: where its API is, and which of its models fit this work.
+// knows about each: where its API is, and which of its models fit this work. `teams` stands where the
+// provider has `hostTools`, which connections.test.ts compares.
 
 export type Option = Omit<ProviderOption, 'available' | 'problem'>;
 
@@ -15,9 +16,10 @@ const OPTIONS: readonly Option[] = [
         detail: 'Works with your own Grok Build sign-in. No API key needed.',
         needs: 'sign-in',
         recommended: true,
+        teams: true,
         canSignIn: true,
     },
-    { id: 'claude-code', name: 'Claude Code', detail: 'Works with your own Claude Code sign-in on this computer.', needs: 'sign-in', canSignIn: false },
+    { id: 'claude-code', name: 'Claude Code', detail: 'Works with your own Claude Code sign-in on this computer.', needs: 'sign-in', teams: true, canSignIn: false },
     // Nobody has tried these two with a live account here.
     { id: 'codex', name: 'Codex', detail: 'Works with your own Codex sign-in on this computer.', needs: 'sign-in', canSignIn: false },
     { id: 'antigravity', name: 'Antigravity', detail: 'Works with your own Antigravity sign-in on this computer.', needs: 'sign-in', canSignIn: false },
@@ -28,6 +30,7 @@ const OPTIONS: readonly Option[] = [
         needs: 'key',
         keyUrl: 'https://console.x.ai/team/default/api-keys',
         keyHint: 'xai-',
+        teams: true,
     },
     {
         id: 'openai',
@@ -36,6 +39,7 @@ const OPTIONS: readonly Option[] = [
         needs: 'key',
         keyUrl: 'https://platform.openai.com/settings/organization/api-keys',
         keyHint: 'sk-',
+        teams: true,
     },
     {
         id: 'anthropic',
@@ -44,11 +48,28 @@ const OPTIONS: readonly Option[] = [
         needs: 'key',
         keyUrl: 'https://console.anthropic.com/settings/keys',
         keyHint: 'sk-ant-',
+        teams: true,
     },
-    { id: 'google', name: 'Google Gemini', detail: 'Gemini models with your own API key.', needs: 'key', keyUrl: 'https://aistudio.google.com/apikey', keyHint: 'AIza' },
-    { id: 'openrouter', name: 'OpenRouter', detail: 'Models of many companies with one API key.', needs: 'key', keyUrl: 'https://openrouter.ai/keys', keyHint: 'sk-or-' },
-    { id: 'custom', name: 'Local or other server', detail: 'Ollama, LM Studio or any server with an OpenAI-compatible API.', needs: 'address' },
-    { id: 'demo', name: 'Scripted demo', detail: 'Plays a prepared design without an AI model, to look around.', needs: 'nothing' },
+    {
+        id: 'google',
+        name: 'Google Gemini',
+        detail: 'Gemini models with your own API key.',
+        needs: 'key',
+        keyUrl: 'https://aistudio.google.com/apikey',
+        keyHint: 'AIza',
+        teams: true,
+    },
+    {
+        id: 'openrouter',
+        name: 'OpenRouter',
+        detail: 'Models of many companies with one API key.',
+        needs: 'key',
+        keyUrl: 'https://openrouter.ai/keys',
+        keyHint: 'sk-or-',
+        teams: true,
+    },
+    { id: 'custom', name: 'Local or other server', detail: 'Ollama, LM Studio or any server with an OpenAI-compatible API.', needs: 'address', teams: true },
+    { id: 'demo', name: 'Scripted demo', detail: 'Plays a prepared design without an AI model, to look around.', needs: 'nothing', teams: true },
 ];
 
 /** What is said of these where every user signs in to them in the app, as to Grok Build. */
@@ -151,7 +172,7 @@ export function optionsFor({ place, demo, tools, userTools = [] }: OptionsInput)
     });
 }
 
-export function optionOf(id: ProviderId): Pick<Option, 'id' | 'name' | 'keyUrl'> {
+export function optionOf(id: ProviderId): Pick<Option, 'id' | 'name' | 'keyUrl' | 'teams'> {
 
     return OPTIONS.find((option) => option.id === id) ?? { id, name: 'This provider' };
 }

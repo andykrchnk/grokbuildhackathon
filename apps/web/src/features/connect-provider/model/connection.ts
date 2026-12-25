@@ -1,14 +1,24 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
-import type { CliId, ConnectionStatus, ProviderId, SignIn } from '@repo/types';
+import type { CliId, ConnectionInput, ConnectionStatus, ProviderId, SignIn } from '@repo/types';
 import { AGENT_MODELS_KEY } from '@/shared/api/queries';
 import { openedKey } from '@/shared/lib/personal-settings';
 
-import { cancelSignIn, checkConnection, ConnectionError, fetchConnection, finishSignIn, removeConnection, saveConnection, startSignIn } from '../api/connection';
+import {
+    cancelSignIn,
+    checkConnection,
+    chooseServerProvider,
+    ConnectionError,
+    fetchConnection,
+    finishSignIn,
+    removeConnection,
+    saveConnection,
+    startSignIn,
+} from '../api/connection';
 
-import { connectionIdentity, gateFor, pollEvery } from './gate';
-import { codeProblem, problemOf } from './problems';
+import { gateFor, modelsAfter, pollEvery } from './gate';
+import { codeProblem, connectionOf, problemOf } from './problems';
 
 const CONNECTION_KEY = ['connection'] as const;
 
@@ -80,16 +90,18 @@ export function useConnection() {
     };
 }
 
-/** Shows a new status, or reads it again and waits for it. */
-export function useStatusUpdate() {
+/**
+ * Reads the status again after something was connected, and waits for it. For a team also what its agents can run on,
+ * because the window of the team is open below and shows it next.
+ */
+export function useStatusRefresh() {
 
     const client = useQueryClient();
 
     return useCallback(
-        async (status?: ConnectionStatus) => {
+        async ({ team }: Pick<ConnectionInput, 'team'>) => {
 
-            if (status) client.setQueryData(CONNECTION_KEY, status);
-            else await client.invalidateQueries({ queryKey: CONNECTION_KEY });
+            await Promise.all([CONNECTION_KEY, ...(team ? [AGENT_MODELS_KEY] : [])].map((queryKey) => client.invalidateQueries({ queryKey })));
         },
         [client],
     );
@@ -144,18 +156,20 @@ export function useConnectionGate(person: string | undefined) {
         if (opened !== undefined) saveOpened(key, opened);
     }, [key, opened]);
 
-    const identity = status && connectionIdentity(status);
+    const last = useRef(status);
 
-    const last = useRef(identity);
-
-    // Reset, not just read again: the old models must not stay on offer until the new ones are here.
+    // Reset, not just read again, when the provider in use changed: its old models must not stay on offer until the new ones are here.
     // Here instead of after saving, because the provider can also change in another tab or on the server.
     useEffect(() => {
 
-        if (identity && last.current && identity !== last.current) void client.resetQueries({ queryKey: AGENT_MODELS_KEY });
+        const change = status && modelsAfter(last.current, status);
 
-        if (identity) last.current = identity;
-    }, [client, identity]);
+        if (change === 'reset') void client.resetQueries({ queryKey: AGENT_MODELS_KEY });
+        // Whoever just connected one for a team asks and waits already, and must not wait for an answer that is thrown away.
+        else if (change === 'refresh') void client.invalidateQueries({ queryKey: AGENT_MODELS_KEY }, { cancelRefetch: false });
+
+        if (status) last.current = status;
+    }, [client, status]);
 
     return {
         gate,
@@ -269,18 +283,19 @@ export function useToolSignIn(provider: CliId | undefined, onStarted?: (signIn: 
     };
 }
 
-/** Uses a provider that needs no entry here: a command line tool or the demo. */
+/** Uses a provider that needs no entry here: a command line tool, the demo, or one that is connected already. */
 export function useConnect(onConnected?: () => void) {
 
-    const update = useStatusUpdate();
+    const refresh = useStatusRefresh();
 
     const save = useMutation({
-        mutationFn: async (provider: ProviderId) => {
+        // Never with a key, which would stay in the cache of the mutation.
+        mutationFn: async (input: Omit<ConnectionInput, 'apiKey'>) => {
 
-            const check = await saveConnection({ provider });
+            const check = await saveConnection(input);
 
             // Before the button is free again, so the page never shows the old provider as the current one.
-            if (check.ok) await update();
+            if (check.ok) await refresh(input);
 
             return check;
         },
@@ -299,19 +314,54 @@ export function useConnect(onConnected?: () => void) {
     };
 }
 
-/** Forgets the user's own provider and its key. */
-export function useRemoveConnection() {
+/** Goes back to the provider that the server brings. */
+export function useServerProvider(onChosen?: () => void) {
 
-    const update = useStatusUpdate();
+    const client = useQueryClient();
+
+    const choose = useMutation({
+        mutationFn: chooseServerProvider,
+        onSuccess: (status) => {
+
+            client.setQueryData(CONNECTION_KEY, status);
+            onChosen?.();
+        },
+    });
+
+    return { choose: () => choose.mutate(), choosing: choose.isPending, failure: choose.error ? describeFailure(choose.error) : undefined };
+}
+
+export interface RemoveOptions {
+    /** Absent for the one in use, whichever that is by then. */
+    provider?: ProviderId;
+    /** Called also when what showed the connection went away with it. */
+    onRemoved?: (status: ConnectionStatus) => void;
+}
+
+/** Forgets one of the user's own providers and its key. */
+export function useRemoveConnection({ provider, onRemoved }: RemoveOptions = {}) {
+
+    const client = useQueryClient();
 
     return useMutation({
         mutationFn: async () => {
 
-            const status = await removeConnection();
+            const status = await removeConnection(provider).catch(async (error: unknown) => {
 
-            await update(status);
+                // It can be gone all the same, so what is connected now has to be known before the button is free again.
+                await client.invalidateQueries({ queryKey: CONNECTION_KEY });
+
+                const now = client.getQueryData<ConnectionStatus>(CONNECTION_KEY);
+
+                if (!provider || !now || connectionOf(now, provider)) throw error;
+
+                return now;
+            });
+
+            client.setQueryData(CONNECTION_KEY, status);
 
             return status;
         },
+        onSuccess: onRemoved,
     });
 }

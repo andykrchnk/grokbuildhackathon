@@ -5,16 +5,16 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 
 import type { AgentProvider } from '@repo/agent';
-import type { AgentEvent, AgentRequest, ChatMessage, ExperimentEvent } from '@repo/types';
+import type { AgentEvent, AgentRequest, ChatMessage, ExperimentEvent, ProviderId, SendMessageInput } from '@repo/types';
 
 import { CHAT_WRITE_INTERVAL_MS } from './chat.ts';
 import { $$designs } from './designs.ts';
 import { appRouter, createContext } from './index.ts';
 import { $$messages } from './messages.ts';
+import { createSessions, type GenerationOptions } from './sessions.ts';
 import { testBackends, type TestDatabase } from './test-db.ts';
 
 import type { ServerContext } from './router.ts';
-import type { GenerationOptions } from './sessions.ts';
 
 type Mode = 'complete' | 'fail' | 'hang';
 
@@ -203,6 +203,92 @@ for (const backend of testBackends()) {
             await settled(caller, designId);
             expect(started).toHaveLength(2);
             expect(started.at(-1)?.agents).toBeUndefined();
+        });
+
+        test('agents run on the AI the user chose for them, and only on one that is connected and can build in a team', async () => {
+
+            const models = (id: string) => [{ id, label: id, detail: '' }];
+
+            const lead: AgentProvider = { ...createProvider().provider, hostTools: true, models: models('big') };
+
+            const other: AgentProvider = { ...createProvider().provider, hostTools: true, ownProcess: true, models: models('opus') };
+
+            // Like a connected provider whose user is signed out: it only knows its models.
+            const signedOut: AgentProvider = { ...createProvider().provider, models: models('gpt') };
+
+            const filesOnly: AgentProvider = { ...createProvider().provider, ownProcess: true, models: models('codex') };
+
+            const connected: Partial<Record<ProviderId, AgentProvider>> = { 'grok-build': lead, 'claude-code': other, openai: signedOut, codex: filesOnly, google: filesOnly };
+
+            const asked: (string | undefined)[] = [];
+
+            const ctx = createContext(root, lead);
+
+            const sessions = createSessions(ctx.store, async (user, id) => {
+
+                asked.push(user);
+
+                return id ? connected[id] : lead;
+            });
+
+            const started: GenerationOptions[] = [];
+
+            const caller = appRouter.createCaller({
+                ...ctx,
+                user: 'ana',
+                db: database.db,
+                sessions: {
+                    ...sessions,
+                    sendMessage(id, message, options = {}) {
+
+                        started.push(options);
+
+                        return sessions.sendMessage(id, message, options);
+                    },
+                },
+            });
+
+            const { id: designId } = await caller.design.create({ name: 'Lever' });
+
+            const send = (id: string, agents: SendMessageInput['agents']) =>
+                caller.agent.sendMessage({ designId, clientMessageId: id, message: 'Design a lever', team: true, agents });
+
+            const reviewer = { name: 'Reviewer', role: 'reviewer' as const };
+
+            for (const [agent, message] of [
+                [{ provider: 'xai' }, 'The AI of Reviewer is not connected any more. Choose another one in Your team.'],
+                // One that never can, and one that cannot in the way it is connected.
+                [{ provider: 'codex' }, 'The AI of Reviewer cannot build in a team. Choose another one in Your team.'],
+                [{ provider: 'google' }, 'The AI of Reviewer cannot build in a team. Choose another one in Your team.'],
+                [{ provider: 'claude-code', model: 'big' }, 'The AI model of Reviewer is not available. Choose another one in Your team.'],
+                [{ provider: 'openai', model: 'gone' }, 'The AI model of Reviewer is not available. Choose another one in Your team.'],
+                [{ provider: 'grok-build', model: 'opus' }, 'The AI model of Reviewer is not available. Choose another one in Your team.'],
+                [{ model: 'opus' }, 'The AI model of Reviewer is not available. Choose another one in Your team.'],
+            ] as const)
+                await expect(
+                    send('client-1', [
+                        { name: 'Frame', role: 'modeler' },
+                        { ...reviewer, ...agent },
+                    ]),
+                ).rejects.toMatchObject({ code: 'BAD_REQUEST', message });
+
+            expect(await caller.chat.history({ designId })).toHaveLength(0);
+            expect(started).toHaveLength(0);
+
+            const agents = [
+                { name: 'Frame', role: 'modeler' as const, provider: 'claude-code' as const, model: 'opus' },
+                { name: 'Wheel', role: 'modeler' as const, provider: 'claude-code' as const },
+                { name: 'Axle', role: 'modeler' as const, provider: 'grok-build' as const, model: 'big' },
+                { name: 'Motor', role: 'mechanism' as const },
+                // The run starts, and the AI of the lead does the work of this one.
+                { ...reviewer, provider: 'openai' as const, model: 'gpt' },
+            ];
+
+            await send('client-1', agents);
+            await settled(caller, designId);
+            expect(started.at(-1)?.agents).toEqual([{ ...agents[0], ai: other }, { ...agents[1], ai: other }, agents[2], agents[3], { ...agents[4], ai: signedOut }]);
+            expect(started.at(-1)?.provider).toBe(lead);
+            expect(new Set(asked)).toEqual(new Set(['ana']));
         });
 
         test('a second message reuses the experiment and sends recent history', async () => {

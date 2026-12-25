@@ -27,6 +27,7 @@ const NEED_NO_DESIGN = [
     'connection.remove',
     'connection.save',
     'connection.signIn',
+    'connection.useServer',
     'design.create',
     'design.list',
 ];

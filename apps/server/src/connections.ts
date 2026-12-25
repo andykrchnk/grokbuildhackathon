@@ -3,32 +3,36 @@ import { TRPCError } from '@trpc/server';
 import { AgentError, type AgentProvider, type CliSetup, type CliSignIn } from '@repo/agent';
 import {
     ModelIdZod,
+    type AgentModel,
     type AgentProblem,
     type AgentProblemCode,
     type CliId,
     type ConnectionCheck,
     type ConnectionInput,
     type ConnectionStatus,
+    type OtherConnection,
     type ProviderId,
     type ProviderOption,
     type SignIn,
+    type TeamProvider,
 } from '@repo/types';
 
 import { HOME_TOOLS, isCli, TOOLS, type HomeToolId } from './cli-tools.ts';
 import { createChecker, Refusal, type CheckOptions } from './connection-check.ts';
 import { NOT_CONNECTED, notOfferedAnyMore, problem, sentence } from './connection-problems.ts';
+import { packConnections, unpackConnections, type Connected, type ConnectionRecord, type ConnectionStore } from './connection-store.ts';
 import { brokenProvider, watchProvider } from './connection-watch.ts';
 import { reasonOf, traceFiles, traceSignIn, type GrokSetup } from './grok-host.ts';
 import { CHECKS_PER_MINUTE, MAX_CLAUDE_SIGN_INS, MAX_SIGN_INS } from './limits.ts';
 import { optionOf, optionsFor } from './provider-options.ts';
 import { timeLimit } from './time-limit.ts';
 
-import type { ConnectionRecord, ConnectionStore } from './connection-store.ts';
 import type { ToolState } from './own-tools.ts';
 
 // The one owner of what the design agent of a user runs on: their own provider, the one the
-// server brings for those who may use it, or none yet. Keys come in here and leave only towards their
-// provider; the browser gets the last four characters.
+// server brings for those who may use it, or none yet. A user can connect one of each provider. One of them
+// is in use, and the others wait for agents of a team or to be changed to. Keys come in here and leave only
+// towards their provider; the browser gets the last four characters.
 
 /** The provider the server's operator set up. It costs the operator money, so not everybody may use it. */
 export interface ServerProvider {
@@ -70,6 +74,8 @@ const LIMITS = {
     /** How long the status waits for a provider that could not be reached, and how often it asks. */
     lookMs: 5000,
     lookAgainMs: 5000,
+    /** The same for a connection beside the one in use. What it answers later counts the next time. */
+    lookAtOthersMs: 1000,
     /** How long the status waits for a tool that has not said yet how it stands. */
     toolMs: 4000,
 };
@@ -105,7 +111,6 @@ const CHECKED: ReadonlySet<AgentProblemCode> = new Set(['cli_missing', 'cli_brok
 
 /** What the last request met. */
 interface Failure {
-    id: ProviderId;
     problem: AgentProblem;
     at: number;
     from: 'run' | 'ask';
@@ -134,12 +139,23 @@ interface Waiting extends Pick<CliSignIn, 'cancel' | 'submit'> {
     ended: Promise<void>;
 }
 
-interface UserState {
-    /** The provider handed out last, until the connection behind it changes. */
+/** What is known about one connection until it is replaced or removed. */
+interface Link {
+    /** The provider handed out last, until what is behind it changes. */
     current?: { identity: string; provider: AgentProvider };
+    /** The one handed out while there is no real one. */
+    broken?: { identity: string; provider: AgentProvider };
     failure?: Failure;
     /** When the status last asked a provider that could not be reached. */
     looked?: number;
+}
+
+/** The provider of the server is no connection of the user, who can have one to the same provider too. */
+type LinkKey = ProviderId | 'server';
+
+interface UserState {
+    /** Apart from each other, so that what the AI of one agent meets says nothing about the one in use. */
+    links: Map<LinkKey, Link>;
     homes: Record<HomeToolId, HomeState>;
     /** There is one sign-in at a time, whatever the tool. */
     starting?: { tool: HomeToolId; work: Promise<SignIn> };
@@ -150,12 +166,47 @@ interface UserState {
     cancelled: number;
     /** Each sign-in program that still runs and its tool, also when it was cancelled a moment ago. */
     programs: Map<Promise<void>, HomeToolId>;
-    /** The last record on its way to the store. */
-    writing?: Promise<void>;
+    /** The last change of what is stored. The next one waits for it. */
+    changing: Promise<unknown>;
     checking: number;
     checked: number[];
     /** Counts the changes, so a slow save cannot undo what the user did after it. */
     changes: number;
+}
+
+function findConnection({ inUse, others }: Connected, id: ProviderId) {
+
+    return inUse?.provider === id ? inUse : others.find((other) => other.provider === id);
+}
+
+/** Adds a connection or replaces the one to the same provider. `leads`: it becomes the one in use, and the one before it stays connected. */
+function connect({ inUse, others }: Connected, record: ConnectionRecord, leads: boolean): Connected {
+
+    if (inUse?.provider === record.provider) return { inUse: record, others };
+
+    if (!leads) {
+
+        const isKnown = others.some((other) => other.provider === record.provider);
+
+        return { inUse, others: isKnown ? others.map((other) => (other.provider === record.provider ? record : other)) : [...others, record] };
+    }
+
+    // First, because removing the new one goes back to it. The demo is only there to look around.
+    const before = inUse && inUse.provider !== 'demo' ? [inUse] : [];
+
+    return { inUse: record, others: [...before, ...others.filter((other) => other.provider !== record.provider)] };
+}
+
+/** Why a provider cannot be connected for agents of a team only. */
+function refuseTeam(id: ProviderId) {
+
+    const { name, teams } = optionOf(id);
+
+    if (teams && id !== 'demo') return;
+
+    const detail = id === 'demo' ? 'It only plays a prepared design.' : 'Its agents cannot build together with others.';
+
+    throw new Refusal(problem('not_allowed', detail + ' Choose another AI for your team.', { title: name + ' cannot join a team' }));
 }
 
 /** Settles like `work`, but never later than the signal. */
@@ -184,7 +235,21 @@ export function createConnections({ store, server: shared, mayUseServer = (owner
 
     const { place, grok, tools, demo } = options;
 
-    const { checkMs, probeMs, checksAtOnce, checksPerMinute, accountChecksPerMinute, signInsAtOnce, claudeSignInsAtOnce, finishMs, passingMs, lookMs, lookAgainMs, toolMs } = {
+    const {
+        checkMs,
+        probeMs,
+        checksAtOnce,
+        checksPerMinute,
+        accountChecksPerMinute,
+        signInsAtOnce,
+        claudeSignInsAtOnce,
+        finishMs,
+        passingMs,
+        lookMs,
+        lookAgainMs,
+        lookAtOthersMs,
+        toolMs,
+    } = {
         ...LIMITS,
         ...limits,
     };
@@ -212,9 +277,11 @@ export function createConnections({ store, server: shared, mayUseServer = (owner
         if (!state) {
 
             state = {
+                links: new Map(),
                 homes: { 'grok-build': { uses: 0, runs: 0 }, 'claude-code': { uses: 0, runs: 0 }, codex: { uses: 0, runs: 0 } },
                 cancelled: 0,
                 programs: new Map(),
+                changing: Promise.resolve(),
                 checking: 0,
                 checked: [],
                 changes: 0,
@@ -225,22 +292,67 @@ export function createConnections({ store, server: shared, mayUseServer = (owner
         return state;
     }
 
-    /** The user's own connection. One that is not offered here any more counts as none. */
-    async function load(owner: string) {
+    function linkOf(state: UserState, key: LinkKey) {
 
-        if (locked || erased.has(owner)) return undefined;
+        const link = state.links.get(key) ?? {};
 
-        const record = await store.load(owner);
+        state.links.set(key, link);
 
-        return record && offeredTo(owner).some((option) => option.id === record.provider) ? record : undefined;
+        return link;
     }
 
-    /** Why the choice of a user counts as none, when it was a tool that is switched off now or belongs to somebody else. */
-    async function lostTool(owner: string) {
+    /** What of it counts. A connection that is not offered here any more counts as none. */
+    function countedOf(owner: string, { inUse, others }: Connected): Connected {
 
-        const id = locked ? undefined : (await store.load(owner))?.provider;
+        const ids = new Set(offeredTo(owner).map(({ id }) => id));
 
-        return id && isCli(id) && !offeredTo(owner).some((option) => option.id === id) ? notOfferedAnyMore(optionOf(id), serverFor(owner) !== undefined) : undefined;
+        return { inUse: inUse && ids.has(inUse.provider) ? inUse : undefined, others: others.filter(({ provider }) => ids.has(provider)) };
+    }
+
+    /**
+     * Who has only connected something for a team, beside the provider of the server, uses the first of these once the
+     * server brings nothing any more. One that is switched off is replaced by nobody but the user.
+     */
+    function withLead(owner: string, stored: Connected): Connected {
+
+        if (stored.inUse || serverFor(owner)) return stored;
+
+        const [inUse] = countedOf(owner, stored).others;
+
+        return { inUse, others: stored.others.filter((other) => other !== inUse) };
+    }
+
+    /** What is stored for a user, as it counts now. */
+    const readStored = async (owner: string) => withLead(owner, unpackConnections(await store.load(owner)));
+
+    /** The user's own connections. `lost`: the one they had chosen, when it counts as none. */
+    async function load(owner: string): Promise<Connected & { lost?: ProviderId }> {
+
+        if (locked || erased.has(owner)) return { others: [] };
+
+        const stored = await readStored(owner);
+
+        const counted = countedOf(owner, stored);
+
+        return { ...counted, lost: counted.inUse ? undefined : stored.inUse?.provider };
+    }
+
+    /** Does the changes of what is stored for a user one after the other. Each one reads what the last one wrote. */
+    function inTurn<T>(state: UserState, work: () => Promise<T>) {
+
+        const turn = state.changing.then(work);
+
+        state.changing = turn.catch(() => {});
+
+        return turn;
+    }
+
+    /** Whatever comes for an erased account, nothing is written again. */
+    async function write(owner: string, connected: Connected) {
+
+        const stored = erased.has(owner) ? undefined : packConnections(connected);
+
+        await (stored ? store.save(owner, stored) : store.remove(owner));
     }
 
     function allow(owner: string) {
@@ -267,12 +379,12 @@ export function createConnections({ store, server: shared, mayUseServer = (owner
         if (!home.uses) home.leftover = false;
     }
 
-    /** Deletes the sign-ins of a user to all tools, also to one that is not offered any more. One that fails keeps none of the others. Returns what failed. */
-    async function forgetHomes(owner: string, state: UserState) {
+    /** Deletes the sign-ins of a user to these tools. One that fails keeps none of the others. Returns what failed. */
+    async function forgetHomes(owner: string, state: UserState, forgotten: readonly HomeToolId[]) {
 
-        const results = await Promise.allSettled(HOME_TOOLS.map((tool) => forgetHome(owner, state, tool)));
+        const results = await Promise.allSettled(forgotten.map((tool) => forgetHome(owner, state, tool)));
 
-        return HOME_TOOLS.flatMap((tool, index) => {
+        return forgotten.flatMap((tool, index) => {
 
             const result = results[index]!;
 
@@ -381,14 +493,15 @@ export function createConnections({ store, server: shared, mayUseServer = (owner
         return new AgentError(isNew ? sentence(reason) : reason.detail, error.code);
     }
 
-    /** The provider in use, made anew only when what is behind it changed. */
-    function use(state: UserState, source: Source) {
+    /** The provider behind a connection, made anew only when what is behind it changed. */
+    function use(link: Link, source: Source) {
 
         const { identity, owner, id, key, setup, hold, make } = source;
 
-        if (state.current?.identity === identity) return state.current.provider;
+        if (link.current?.identity === identity) return link.current.provider;
 
-        const isCurrent = () => state.current?.provider === watched;
+        // Of a connection that was replaced or removed, nobody looks at the link any more.
+        const isCurrent = () => link.current?.provider === watched;
 
         const own = ownTool(id);
 
@@ -399,6 +512,7 @@ export function createConnections({ store, server: shared, mayUseServer = (owner
         };
 
         const watched = watchProvider(make(), {
+            name: optionOf(id).name,
             key,
             hold,
             reword: userTool(id) && ((error) => reword(error, id)),
@@ -410,66 +524,118 @@ export function createConnections({ store, server: shared, mayUseServer = (owner
 
                 if (!isCurrent()) return;
 
-                const failure: Failure = { id, problem: remember(error, source), at: Date.now(), from };
+                const failure: Failure = { problem: remember(error, source), at: Date.now(), from };
 
-                state.failure = failure;
+                link.failure = failure;
 
                 if (setup) void trace(failure, setup);
             },
             worked(from) {
 
                 // Short texts can use another model, so they say nothing about the limits of a run.
-                if (isCurrent() && (from === 'run' || state.failure?.from === 'ask')) state.failure = undefined;
+                if (isCurrent() && (from === 'run' || link.failure?.from === 'ask')) link.failure = undefined;
             },
         });
 
         // What the last one met says nothing about this one.
-        state.failure = undefined;
-        state.current = { identity, provider: watched };
+        link.failure = undefined;
+        link.current = { identity, provider: watched };
 
         return watched;
     }
 
-    /**
-     * The provider of the user who asks; undefined while they have none. The same object until
-     * the connection changes, so a run and what helps it share one, and a run that already
-     * works keeps the old one.
-     */
-    async function provider(user?: string): Promise<AgentProvider | undefined> {
+    /** The provider behind a connection of the user, or one that fails with the reason why there is none. */
+    async function open(owner: string, state: UserState, record: ConnectionRecord): Promise<AgentProvider> {
 
-        const owner = ownerOf(user);
-
-        const state = stateOf(owner);
-
-        const record = await load(owner);
-
-        if (!record) {
-
-            const server = serverFor(owner);
-
-            return server && use(state, { identity: 'server', owner, id: server.id, setup: server.setup, make: () => server.provider });
-        }
+        const { provider: id, apiKey: key, models } = record;
 
         try {
 
-            const setup = isCli(record.provider) ? await checker.findTool(owner, record.provider) : undefined;
+            const setup = isCli(id) ? await checker.findTool(owner, id) : undefined;
 
-            const tool = homeTool(record.provider);
+            const tool = homeTool(id);
 
-            return use(state, {
+            return use(linkOf(state, id), {
                 // The environment stays the same as long as the server runs, and is nothing to keep in a text.
                 identity: JSON.stringify([record, { ...setup, env: undefined }]),
                 owner,
-                id: record.provider,
-                key: record.apiKey,
+                id,
+                key,
                 setup,
                 hold: tool && (() => holdHome(owner, state, tool)),
                 make: () => checker.create(record, setup),
             });
         } catch (error) {
 
-            return brokenProvider(checker.describe(error, { id: record.provider, key: record.apiKey }), record.models);
+            const reason = checker.describe(error, { id, key });
+
+            const link = linkOf(state, id);
+
+            const identity = JSON.stringify([record, reason]);
+
+            if (link.broken?.identity !== identity) link.broken = { identity, provider: brokenProvider(reason, models, optionOf(id).name) };
+
+            return link.broken.provider;
         }
+    }
+
+    /**
+     * The provider in use of the user who asks; undefined while they have none. With `id` it is that one of all they
+     * have connected, whether it is in use or not, and their own goes before the one of the server. The same object
+     * until the connection changes, so a run and what helps it share one, and a run that already works keeps the old one.
+     */
+    async function provider(user?: string, id?: ProviderId): Promise<AgentProvider | undefined> {
+
+        const owner = ownerOf(user);
+
+        const state = stateOf(owner);
+
+        const connected = await load(owner);
+
+        const server = serverFor(owner);
+
+        // While the provider of the server leads, its ID means that one, also when the user has a connection to the same provider.
+        const isShared = !connected.inUse && server !== undefined && (!id || id === server.id);
+
+        const record = isShared ? undefined : id ? findConnection(connected, id) : connected.inUse;
+
+        if (record) return open(owner, state, record);
+
+        if (!server || (id && id !== server.id)) return undefined;
+
+        return use(linkOf(state, 'server'), { identity: 'server', owner, id: server.id, setup: server.setup, make: () => server.provider });
+    }
+
+    /**
+     * What agents of a team of this user can run on, the provider in use first. `provider` names that one, also when it
+     * cannot build in a team. The page asks often, so no program starts.
+     */
+    async function crew(user?: string): Promise<{ provider?: ProviderId; crew: TeamProvider[] }> {
+
+        const owner = ownerOf(user);
+
+        const state = stateOf(owner);
+
+        const { inUse, others } = await load(owner);
+
+        const server = serverFor(owner);
+
+        const lead = inUse?.provider ?? server?.id;
+
+        const entryOf = (provider: ProviderId, models: readonly AgentModel[] = []): TeamProvider => ({ provider, name: optionOf(provider).name, models: [...models] });
+
+        // A tool would have to be started to be asked, so what it said when it was connected has to do. An API key has its list at hand.
+        const own = [...(inUse ? [inUse] : []), ...others]
+            // An ID stands for one of them, and the one in use goes first.
+            .filter(({ provider }) => optionOf(provider).teams && (inUse || provider !== server?.id))
+            .map(async (record) => entryOf(record.provider, isCli(record.provider) ? record.models : (await open(owner, state, record)).models));
+
+        const entries = await Promise.all(own);
+
+        if (server?.provider.hostTools && !(inUse && server.id === 'demo') && !entries.some(({ provider }) => provider === server.id))
+            entries.push(entryOf(server.id, server.provider.models));
+
+        return { provider: lead, crew: [...entries.filter(({ provider }) => provider === lead), ...entries.filter(({ provider }) => provider !== lead)] };
     }
 
     // Each check asks a provider something, and each sign-in starts a program.
@@ -486,7 +652,7 @@ export function createConnections({ store, server: shared, mayUseServer = (owner
         state.checked.push(now);
     }
 
-    /** Runs a check within the limits of one user and puts what went wrong into words. */
+    /** Runs a check within the limits of one user and puts what went wrong into words. `stored` is the connection to the same provider, in use or not. */
     async function checked(owner: string, input: ConnectionInput, work: (stored: ConnectionRecord | undefined) => Promise<ConnectionCheck>): Promise<ConnectionCheck> {
 
         const state = stateOf(owner);
@@ -510,7 +676,7 @@ export function createConnections({ store, server: shared, mayUseServer = (owner
 
         try {
 
-            const stored = await load(owner);
+            const stored = findConnection(await load(owner), input.provider);
 
             return await held(stored).catch((error: unknown): ConnectionCheck => ({
                 ok: false,
@@ -522,18 +688,18 @@ export function createConnections({ store, server: shared, mayUseServer = (owner
         }
     }
 
-    /** Finds out what an entry can use. When it is the connection in use, what a request met before is over. */
+    /** Finds out what an entry can use. When it is connected like this already, what a request met before is over. */
     async function examine(owner: string, input: ConnectionInput, stored: ConnectionRecord | undefined, signal: AbortSignal) {
 
-        const state = stateOf(owner);
+        const link = stateOf(owner).links.get(input.provider);
 
-        const { failure } = state;
+        const failure = link?.failure;
 
         const examined = await within(signal, checker.examine(owner, input, stored, signal));
 
-        const isInUse = stored && (['provider', 'apiKey', 'baseUrl', 'model'] as const).every((field) => examined.record[field] === stored[field]);
+        const isStored = stored && (['provider', 'apiKey', 'baseUrl', 'model'] as const).every((field) => examined.record[field] === stored[field]);
 
-        if (isInUse && failure && CHECKED.has(failure.problem.code) && state.failure === failure) state.failure = undefined;
+        if (isStored && failure && CHECKED.has(failure.problem.code) && link?.failure === failure) link.failure = undefined;
 
         return examined;
     }
@@ -551,7 +717,10 @@ export function createConnections({ store, server: shared, mayUseServer = (owner
         });
     }
 
-    /** Checks an entry, proves it with one tiny request and then uses it from the next run on. */
+    /**
+     * Checks an entry, proves it with one tiny request and then uses it from the next run on. The provider that was in
+     * use stays connected. With `team` it stays in use too, and the new one is there for agents of a team.
+     */
     async function save(user: string | undefined, input: ConnectionInput, signal?: AbortSignal): Promise<ConnectionCheck> {
 
         const owner = ownerOf(user);
@@ -559,6 +728,8 @@ export function createConnections({ store, server: shared, mayUseServer = (owner
         const state = stateOf(owner);
 
         return checked(owner, input, async (stored) => {
+
+            if (input.team) refuseTeam(input.provider);
 
             const change = ++state.changes;
 
@@ -574,57 +745,93 @@ export function createConnections({ store, server: shared, mayUseServer = (owner
             // The check has just asked such a tool the same, and each time starts a program of the server.
             if (!userTool(record.provider)) await within(proof, Promise.resolve(checker.create(record, setup).probe?.(proof)));
 
-            if (state.changes !== change)
-                throw new Refusal(
-                    problem('not_allowed', 'Your connection was changed in the meantime. Try again if you still want this one.', { title: 'Something else was faster' }),
-                );
+            await inTurn(state, async () => {
 
-            const writing = store.save(owner, record);
+                const connected = await readStored(owner);
 
-            state.writing = writing.catch(() => {});
-            await writing.catch((error: unknown) => {
+                // Right before the record is written, because another change can have come while this one waited.
+                if (state.changes !== change)
+                    throw new Refusal(
+                        problem('not_allowed', 'Your connection was changed in the meantime. Try again if you still want this one.', { title: 'Something else was faster' }),
+                    );
+
+                // A team needs a lead first.
+                const leads = !input.team || !(countedOf(owner, connected).inUse || serverFor(owner));
+
+                await write(owner, connect(connected, record, leads));
+                // A run may still work with the old key or model. What it meets says nothing about the new one.
+                state.links.delete(record.provider);
+                state.signInFailure = undefined;
+
+                const tool = homeTool(record.provider);
+
+                if (tool) state.homes[tool].leftover = false;
+            }).catch((error: unknown) => {
+
+                if (error instanceof Refusal) throw error;
 
                 console.error('Could not store a provider connection', error instanceof Error ? error.name : 'unknown error');
                 throw new Refusal(
                     problem('provider_failed', 'The provider works, but the server could not store the connection. Try again.', { title: 'The connection was not saved' }),
                 );
             });
-            // A run may still work with the old provider. What it meets says nothing about the new one.
-            state.current = undefined;
-            state.failure = undefined;
-            state.signInFailure = undefined;
-
-            const tool = homeTool(record.provider);
-
-            if (tool) state.homes[tool].leftover = false;
 
             return { ok: true, models, model: record.model };
         });
     }
 
-    /** Takes the provider and the key away. Everything that can fail on the disk comes after it. */
-    async function disconnect(owner: string, state: UserState) {
+    /** What stays connected without one provider, or without the one in use. One that is not offered here any more goes too, because nobody could remove it. */
+    function without(owner: string, connected: Connected, id: ProviderId | undefined): Connected {
 
-        state.changes++;
-        endSignIn(state);
-        // The store could otherwise carry out the removal first and keep the record.
-        await state.writing;
-        await store.remove(owner);
-        state.current = undefined;
-        state.failure = undefined;
+        const { inUse, others } = countedOf(owner, connected);
+
+        const gone = id ?? inUse?.provider;
+
+        const left = others.filter((other) => other.provider !== gone);
+
+        if (inUse && inUse.provider !== gone) return { inUse, others: left };
+
+        // While the provider of the server leads, the others are there for a team only.
+        if (!inUse && serverFor(owner)) return { others: left };
+
+        return { inUse: left[0], others: left.slice(1) };
     }
 
-    /** Forgets the user's own provider, key and sign-ins. What the server brings works again, for those who may use it. */
-    async function remove(user: string | undefined) {
+    /**
+     * Forgets one provider with its key, the one in use when none is named. After that one the next of the user's own
+     * takes its place, and what the server brings only when there is none. Everything that can fail on the disk comes
+     * last. The sign-ins to all tools that are not connected go too, also to one that is not offered any more.
+     */
+    async function remove(user: string | undefined, id?: ProviderId) {
 
         const owner = ownerOf(user);
 
         const state = stateOf(owner);
 
         allow(owner);
-        await disconnect(owner, state);
+        state.changes++;
 
-        const failed = await forgetHomes(owner, state);
+        const left = await inTurn(state, async () => {
+
+            const next = without(owner, await readStored(owner), id);
+
+            await write(owner, next);
+
+            for (const key of state.links.keys()) if (key !== 'server' && !findConnection(next, key)) state.links.delete(key);
+
+            return next;
+        });
+
+        const signingIn = state.starting?.tool ?? state.signIn?.shown.provider;
+
+        // Somebody may be signing in anew to a tool that stays, or to one more while another provider goes.
+        const goesOn = signingIn !== undefined && (findConnection(left, signingIn) || (id !== undefined && id !== signingIn && (left.inUse ?? left.others[0])));
+
+        if (!goesOn) endSignIn(state);
+
+        const unused = HOME_TOOLS.filter((tool) => !(goesOn && tool === signingIn) && (!homeTool(tool) || !findConnection(left, tool)));
+
+        const failed = await forgetHomes(owner, state, unused);
 
         for (const { error } of failed) console.error('Could not forget a sign-in', reasonOf(error));
 
@@ -640,8 +847,31 @@ export function createConnections({ store, server: shared, mayUseServer = (owner
         return status(user);
     }
 
+    /** Goes back to the provider of the server, for those who may use it. Their own one stays connected. */
+    async function useServer(user: string | undefined) {
+
+        const owner = ownerOf(user);
+
+        const state = stateOf(owner);
+
+        allow(owner);
+
+        if (!serverFor(owner)) throw new TRPCError({ code: 'PRECONDITION_FAILED', message: 'There is nothing to switch to. Connect a provider of your own.' });
+
+        state.changes++;
+
+        await inTurn(state, async () => {
+
+            const { inUse, others } = unpackConnections(await store.load(owner));
+
+            await write(owner, { others: inUse && inUse.provider !== 'demo' ? [inUse, ...others] : others });
+        });
+
+        return status(user);
+    }
+
     /**
-     * Forgets a user whose account is deleted: their sign-in ends, and their provider, key and home folders are
+     * Forgets a user whose account is deleted: their sign-in ends, and their providers, keys and home folders are
      * gone for good. Can be repeated when something failed. Their runs should have ended before.
      */
     async function forgetUser(user: string) {
@@ -649,11 +879,15 @@ export function createConnections({ store, server: shared, mayUseServer = (owner
         const state = stateOf(user);
 
         erased.add(user);
-        await disconnect(user, state);
+        state.changes++;
+        endSignIn(state);
+        // Not before a save that is on its way, which would bring the record back.
+        await inTurn(state, () => store.remove(user));
+        state.links.clear();
         // A program that is still ending could store something.
         await Promise.all(state.programs.keys());
 
-        const [failed] = await forgetHomes(user, state);
+        const [failed] = await forgetHomes(user, state, HOME_TOOLS);
 
         if (failed) throw failed.error;
         states.delete(user);
@@ -768,7 +1002,9 @@ export function createConnections({ store, server: shared, mayUseServer = (owner
                 .then(
                     () => {
 
-                        if (state.failure?.id === tool && state.failure.problem.code === 'not_signed_in') state.failure = undefined;
+                        const link = state.links.get(tool);
+
+                        if (link?.failure?.problem.code === 'not_signed_in') link.failure = undefined;
                     },
                     (error: unknown) => {
 
@@ -921,23 +1157,37 @@ export function createConnections({ store, server: shared, mayUseServer = (owner
         });
     }
 
-    /** What the last request met, unless it is over by now. `tool`: the one of the connection as it is now, and what it says about itself. */
-    async function lastFailure(owner: string, state: UserState, record: ConnectionRecord | undefined, tool: { id: ProviderId; setup: CliSetup; answer?: ToolState } | undefined) {
+    interface Look {
+        /** The connection, unless it is the one of the server. */
+        record?: ConnectionRecord;
+        /** Its tool as it is now, and what that says about itself. */
+        tool?: { id: ProviderId; setup: CliSetup; answer?: ToolState };
+        /** How long to wait for a provider that is asked again; as long as it may take when left out. */
+        waitMs?: number;
+    }
+
+    /** What the last request of a connection met, unless it is over by now. */
+    async function lastFailure(owner: string, link: Link | undefined, { record, tool, waitMs }: Look) {
+
+        if (!link) return undefined;
 
         // The user may have started their own server or be online again, and the list of models is free.
         // The tools other than Grok Build answer without a connection, so asking them would prove nothing.
         if (
             record &&
             (!isCli(record.provider) || record.provider === 'grok-build') &&
-            state.failure?.problem.code === 'unreachable' &&
-            Date.now() - (state.looked ?? 0) > lookAgainMs
+            link.failure?.problem.code === 'unreachable' &&
+            Date.now() - (link.looked ?? 0) > lookAgainMs
         ) {
 
-            state.looked = Date.now();
-            await examine(owner, { provider: record.provider, model: record.model }, record, timeLimit(lookMs)).catch(() => {});
+            link.looked = Date.now();
+
+            const look = examine(owner, { provider: record.provider, model: record.model }, record, timeLimit(lookMs)).catch(() => {});
+
+            await (waitMs === undefined ? look : Promise.race([look, Bun.sleep(waitMs)]));
         }
 
-        const { failure } = state;
+        const { failure } = link;
 
         if (!failure) return undefined;
 
@@ -946,19 +1196,19 @@ export function createConnections({ store, server: shared, mayUseServer = (owner
             // A tool that has not answered says nothing about it.
             (failure.trace !== undefined && tool && !tool.answer?.pending && failure.trace !== (await traceTool(tool.id, tool.setup, tool.answer)));
 
-        if (isOver && state.failure === failure) state.failure = undefined;
+        if (isOver && link.failure === failure) link.failure = undefined;
 
         return isOver ? undefined : failure.problem;
     }
 
-    /** What the design agent of a user runs on, whether it can work, and what else they can choose. */
+    /** What the design agent of a user runs on, whether it can work, and what else they have connected or can choose. */
     async function status(user: string | undefined): Promise<ConnectionStatus> {
 
         const owner = ownerOf(user);
 
         const state = stateOf(owner);
 
-        const record = await load(owner);
+        const { inUse, others, lost } = await load(owner);
 
         const server = serverFor(owner);
 
@@ -984,6 +1234,43 @@ export function createConnections({ store, server: shared, mayUseServer = (owner
             return { available: !tool?.problem?.code.startsWith('cli_'), problem: tool?.problem, pending: tool?.pending };
         }
 
+        /** One of the user's own connections and how it stands. */
+        async function describe(record: ConnectionRecord, waitMs?: number): Promise<OtherConnection> {
+
+            const { provider: id, model, apiKey, baseUrl } = record;
+
+            const answer = own.get(id);
+
+            // True right now, unlike a failure, which is what the last request met. A tool that takes its time is no problem yet.
+            const now = answer?.pending ? undefined : howIs(id).problem;
+
+            const setup = homes.get(id)?.setup ?? answer?.setup;
+
+            const last = await lastFailure(owner, state.links.get(id), { record, tool: setup && { id, setup, answer }, waitMs });
+
+            // After a refusal only a new key helps.
+            return { provider: id, source: 'own', model, keyEnding: apiKey?.slice(-4), baseUrl, ready: !now && last?.code !== 'key_refused', problem: now ?? last };
+        }
+
+        /** The same for the provider of the server, whose key is not the user's to change. */
+        async function describeShared(from: ServerProvider): Promise<OtherConnection> {
+
+            const { id, model, setup } = from;
+
+            const [now, last] = await Promise.all([serverProblem(from), lastFailure(owner, state.links.get('server'), { tool: setup && { id, setup } })]);
+
+            return { provider: id, source: 'server', model: ModelIdZod.safeParse(model).data, ready: !now, problem: now ?? last };
+        }
+
+        // It is there for a team too, unless the user has a connection to the same provider. The demo stands beside no other one.
+        const spare = inUse && server && server.id !== 'demo' && !findConnection({ inUse, others }, server.id) ? server : undefined;
+
+        const [current, ...rest] = await Promise.all([
+            inUse ? describe(inUse) : server && describeShared(server),
+            ...others.map((record) => describe(record, lookAtOthersMs)),
+            ...(spare ? [describeShared(spare)] : []),
+        ]);
+
         const { signInFailure } = state;
 
         // With several tools to sign in to, the page has to know which one it was.
@@ -993,34 +1280,16 @@ export function createConnections({ store, server: shared, mayUseServer = (owner
             place,
             fallback: server?.id,
             signIn: state.signIn?.shown,
+            others: rest.filter((other) => other !== undefined),
             options: offered.map((option) => ({ ...option, ...howIs(option.id), ...(refused?.tool === option.id && { problem: refused.problem }) })),
         };
 
-        const lost = record ? undefined : await lostTool(owner);
+        // Why the choice of a user counts as none, when it was a tool that is switched off now or belongs to somebody else.
+        const switchedOff = lost && isCli(lost) ? notOfferedAnyMore(optionOf(lost), server !== undefined) : undefined;
 
-        if (!record && !server) return { ...common, chosen: false, ready: false, problem: signInFailure?.problem ?? lost ?? NOT_CONNECTED };
+        if (!current) return { ...common, chosen: false, ready: false, problem: signInFailure?.problem ?? switchedOff ?? NOT_CONNECTED };
 
-        const inUse = record && own.get(record.provider);
-
-        // True right now, unlike a failure, which is what the last request met. A tool that takes its time is no problem yet.
-        const now = record ? (inUse?.pending ? undefined : howIs(record.provider).problem) : await serverProblem(server);
-
-        const id = record?.provider ?? server!.id;
-
-        const setup = record ? (homes.get(id)?.setup ?? inUse?.setup) : server?.setup;
-
-        const last = await lastFailure(owner, state, record, setup && { id, setup, answer: inUse });
-
-        const how = {
-            chosen: true,
-            // After a refusal only a new key helps. The key of the server is not the user's to change.
-            ready: !now && !(record && last?.code === 'key_refused'),
-            problem: signInFailure?.problem ?? now ?? last ?? lost,
-        };
-
-        if (!record) return { ...common, ...how, provider: server?.id, source: 'server', model: ModelIdZod.safeParse(server?.model).data };
-
-        return { ...common, ...how, provider: record.provider, source: 'own', model: record.model, keyEnding: record.apiKey?.slice(-4), baseUrl: record.baseUrl };
+        return { ...common, ...current, chosen: true, problem: signInFailure?.problem ?? current.problem ?? switchedOff };
     }
 
     /** Ends what would outlive the server. */
@@ -1029,5 +1298,5 @@ export function createConnections({ store, server: shared, mayUseServer = (owner
         for (const { signIn } of states.values()) signIn?.cancel();
     }
 
-    return { provider, status, check, save, remove, signIn, finishSignIn, cancelSignIn, forgetUser, tidy, close };
+    return { provider, crew, status, check, save, remove, useServer, signIn, finishSignIn, cancelSignIn, forgetUser, tidy, close };
 }

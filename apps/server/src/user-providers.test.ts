@@ -92,7 +92,7 @@ function fakeProvider(name: string, { error, fast = false }: { error?: Error; fa
 
 async function setup(providers: Record<string, AgentProvider | undefined>, sandbox?: DesignSandbox) {
 
-    const connections = { provider: async (user?: string) => providers[user ?? ''] } as Connections;
+    const connections = { provider: async (user?: string) => providers[user ?? ''], crew: async () => ({ crew: [] }) } as unknown as Connections;
 
     const context = { ...createContext(root, undefined, sandbox, connections), db: createFakeDb().db };
 
@@ -197,7 +197,7 @@ describe('two users with different providers', () => {
 
         expect((await as('ana').agent.models()).models.map(({ id }) => id)).toEqual(['grok-model']);
         expect((await as('ben').agent.models()).models.map(({ id }) => id)).toEqual(['claude-model']);
-        expect(await as('eve').agent.models()).toEqual({ models: [], teams: false, additions: false });
+        expect(await as('eve').agent.models()).toEqual({ models: [], teams: false, additions: false, crew: [] });
 
         await expect(send('ben', await newDesign(), 'grok-model')).rejects.toMatchObject({ code: 'BAD_REQUEST' });
         expect(claude.runs).toEqual([]);
@@ -343,6 +343,7 @@ test('the key goes in over HTTP and never comes out', async () => {
         const text = await response.text();
 
         expect(text).not.toContain('good-api.grok.com');
+        expect(text).not.toContain('good-api.openai.com');
         expect(text).not.toContain('not-a-good-key');
 
         return { status: response.status, data: (JSON.parse(text) as { result?: { data: Record<string, unknown> } }).result?.data };
@@ -366,6 +367,18 @@ test('the key goes in over HTTP and never comes out', async () => {
         { ...input, provider: 'not-a-good-key' },
     ])
         expect((await ask('ana', 'connection.save', wrong)).status).toBe(400);
+
+    // One more for the team, which leaves the one in use alone.
+    expect((await ask('ana', 'connection.save', { provider: 'openai', apiKey: 'good-api.openai.com', team: true })).data).toMatchObject({ ok: true });
+    expect((await ask('ana', 'connection.get')).data).toMatchObject({ provider: 'xai', others: [{ provider: 'openai', source: 'own', ready: true }] });
+    expect((await ask('ana', 'agent.models')).data).toMatchObject({
+        provider: 'xai',
+        models: [{ id: 'grok-4.7' }],
+        crew: [{ provider: 'xai', name: 'Grok API' }, { provider: 'openai' }],
+    });
+    expect((await ask('ben', 'agent.models')).data).toMatchObject({ crew: [] });
+    expect((await ask('ana', 'connection.remove', { provider: 'openai' })).data).toMatchObject({ provider: 'xai', others: [] });
+    expect((await ask('ana', 'connection.remove', { provider: 'not-a-good-key' })).status).toBe(400);
 
     expect((await ask('ana', 'connection.cancelSignIn', {})).data).toMatchObject({ provider: 'xai' });
     expect((await ask('ana', 'connection.signIn', { provider: 'grok-build' })).status).toBe(412);

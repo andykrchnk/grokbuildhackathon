@@ -69,3 +69,9 @@ export const memberInk = 'light-dark(' + ink.light + ', ' + ink.dark + ')';
 export const memberInkShade = ink;
 
 export const roleLabels: Record<TeamRole, string> = { lead: 'Lead', modeler: 'Modeler', mechanism: 'Mechanism', tester: 'Tester', reviewer: 'Reviewer' };
+
+/** The AI that does a member's work, in one line. Undefined in a team that runs on one AI alone. */
+export function runsOnLine({ runsOn }: Pick<TeamMember, 'runsOn'>) {
+
+    return runsOn && 'Runs on ' + runsOn.name + (runsOn.model ? ', ' + runsOn.model : '');
+}

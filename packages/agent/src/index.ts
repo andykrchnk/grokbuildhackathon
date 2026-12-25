@@ -60,6 +60,8 @@ export interface RunOptions {
 }
 
 export interface AgentProvider {
+    /** What people call it, such as Grok Build. Set where a user can connect more than one. */
+    readonly name?: string;
     /** True when run() offers host tools to the model; other providers ignore them. */
     readonly hostTools?: boolean;
     /** True when every run is a program of its own on this computer. It takes memory, and run() itself ends one that stopped answering, because it hears more of it than its events show. */

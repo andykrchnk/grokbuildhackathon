@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-import { ConnectionCheckZod, ConnectionStatusZod, SignInZod, type CliId, type ConnectionInput } from '@repo/types';
+import { ConnectionCheckZod, ConnectionStatusZod, SignInZod, type CliId, type ConnectionInput, type ProviderId } from '@repo/types';
 
 // Relative so node:test can load this module without the @/ alias.
 import { apiFetch } from '../../../shared/api/http.ts';
@@ -76,15 +76,22 @@ export function checkConnection(input: ConnectionInput) {
     return call('check', ConnectionCheckZod, { input, timeout: 45_000, post: true });
 }
 
-/** Tries the provider with one tiny request, then uses it from the next run on. Nothing changes when that fails. */
+/** Tries the provider with one tiny request, then uses it from the next run on, or only for agents of a team. Nothing changes when that fails. */
 export function saveConnection(input: ConnectionInput) {
 
     return call('save', ConnectionCheckZod, { input, timeout: 120_000, post: true });
 }
 
-export function removeConnection() {
+/** Forgets one of the user's own providers with its key and sign-in, the one in use when none is named. */
+export function removeConnection(provider?: ProviderId) {
 
-    return call('remove', ConnectionStatusZod, { timeout: 15_000, post: true });
+    return call('remove', ConnectionStatusZod, { input: { provider }, timeout: 15_000, post: true });
+}
+
+/** Goes back to the provider that the server brings. The one in use before stays connected. */
+export function chooseServerProvider() {
+
+    return call('useServer', ConnectionStatusZod, { timeout: 15_000, post: true });
 }
 
 /** Starts the sign-in to a command line tool. The status carries its page until it ends. */

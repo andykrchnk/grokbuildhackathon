@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
-import { IdentifierZod, ModelIdZod } from './common.ts';
+import { AgentModelZod, IdentifierZod, ModelIdZod } from './common.ts';
+import { ProviderIdZod } from './connection.ts';
 
 import type { ExperimentEvent } from './events.ts';
 
@@ -39,7 +40,9 @@ export const TeamAgentZod = z.strictObject({
         .trim()
         .max(AGENT_NOTE_MAX, 'Use at most ' + AGENT_NOTE_MAX + ' characters.')
         .optional(),
-    /** One of the provider's models; absent means the one of the lead. */
+    /** The connected AI it runs on; absent means the one of the lead. */
+    provider: ProviderIdZod.optional(),
+    /** One of the models of that AI; absent means its default, and the model of the lead for an agent on the AI of the lead. */
     model: ModelIdZod.optional(),
 });
 export type TeamAgent = z.infer<typeof TeamAgentZod>;
@@ -61,6 +64,15 @@ export const TeamSetupZod = z
         }
     });
 
+/** An AI that agents of a team can run on. */
+export const TeamProviderZod = z.object({
+    provider: ProviderIdZod,
+    name: z.string().min(1).max(40),
+    /** What its agents can use, the default first; empty when it offers no choice. */
+    models: z.array(AgentModelZod),
+});
+export type TeamProvider = z.infer<typeof TeamProviderZod>;
+
 export const TeamMemberZod = z.object({
     /** Unique in the team; events and notes refer to it. */
     name: z.string().min(1).max(40),
@@ -77,6 +89,8 @@ export const TeamMemberZod = z.object({
     doing: z.string().max(200).optional(),
     /** The member whose answer it waits for. */
     waitingFor: z.string().max(40).optional(),
+    /** The AI that does its work, in words for people. Absent in a team that runs on one AI alone. */
+    runsOn: z.object({ name: z.string().min(1).max(40), model: z.string().max(80).optional() }).optional(),
 });
 export type TeamMember = z.infer<typeof TeamMemberZod>;
 

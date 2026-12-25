@@ -54,7 +54,10 @@ export function chooseTeam(team: boolean) {
     write(teamKey, team ? 'on' : undefined);
 }
 
-/** The models the design agent offers, default first, whether it can lead a team and whether a run reads messages while it works. A saved pick the server no longer offers is dropped. */
+/**
+ * The models the design agent offers, default first, whether it can lead a team and whether a run reads messages while it works.
+ * `provider` is what it runs on and `crew` what agents of a team can run on. A saved pick the server no longer offers is dropped.
+ */
 export function useAgentModels() {
 
     const query = useQuery({ queryKey: AGENT_MODELS_KEY, queryFn: loadModels, staleTime: Infinity, retry: false, refetchOnWindowFocus: false });
@@ -70,8 +73,19 @@ export function useAgentModels() {
 
     useEffect(() => {
 
-        if (query.data) useTeamSetup.setState({ models: query.data.models });
+        if (!query.data) return;
+
+        const { models, provider, crew } = query.data;
+
+        useTeamSetup.setState({ offers: { models, provider, crew } });
     }, [query.data]);
 
-    return { models, selected: models.find((option) => option.id === model) ?? models[0], teams: query.data?.teams ?? false, additions: query.data?.additions ?? false };
+    return {
+        models,
+        selected: models.find((option) => option.id === model) ?? models[0],
+        provider: query.data?.provider,
+        crew: query.data?.crew ?? [],
+        teams: query.data?.teams ?? false,
+        additions: query.data?.additions ?? false,
+    };
 }

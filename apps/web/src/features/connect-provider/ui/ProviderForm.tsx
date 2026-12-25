@@ -10,6 +10,7 @@ import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '@/s
 import { Input } from '@/shared/ui/input';
 
 import { LOCAL_SERVERS, typesModel } from '../model/form';
+import { connectionOf } from '../model/problems';
 import { useProviderForm } from '../model/provider-form';
 import { beforeConnecting, formTitle, keyPlace } from '../model/words';
 
@@ -22,16 +23,18 @@ export const notAPassword = { 'data-1p-ignore': true, 'data-bwignore': true, 'da
 interface ProviderFormProps {
     status: ConnectionStatus;
     option: ProviderOption;
+    /** Connects it for agents of a team, so the provider in use stays. */
+    team?: boolean;
     onConnected: () => void;
     onBack: () => void;
 }
 
 /** Connects a provider with a key or an address: enter, check for free, pick a model, connect. */
-export function ProviderForm({ status, option, onConnected, onBack }: ProviderFormProps) {
+export function ProviderForm({ status, option, team, onConnected, onBack }: ProviderFormProps) {
 
     const id = useId();
 
-    const { state, busy, stored, doubt, edit, pick, submit } = useProviderForm({ option, status, onConnected });
+    const { state, busy, stored, doubt, edit, pick, submit } = useProviderForm({ option, status, team, onConnected });
 
     const { stage, invalid, problem, failure, models } = state;
 
@@ -73,7 +76,7 @@ export function ProviderForm({ status, option, onConnected, onBack }: ProviderFo
 
     const messageFor = (field: 'apiKey' | 'baseUrl' | 'model') => (invalid?.field === field ? invalid.message : undefined);
 
-    const words = beforeConnecting(option);
+    const words = beforeConnecting(option, { team });
 
     const picked = models.find((model) => model.id === state.model);
 
@@ -184,7 +187,7 @@ export function ProviderForm({ status, option, onConnected, onBack }: ProviderFo
                         {...notAPassword}
                         spellCheck={false}
                         readOnly={stage === 'saving' || stage === 'done'}
-                        placeholder={stored ? 'Leave empty to keep the key ending in ' + status.keyEnding : option.keyHint && option.keyHint + '…'}
+                        placeholder={stored ? 'Leave empty to keep the key ending in ' + connectionOf(status, option.id)?.keyEnding : option.keyHint && option.keyHint + '…'}
                         aria-invalid={wrong === 'apiKey' ? true : undefined}
                         value={state.apiKey}
                         onChange={(event) => edit('apiKey', event.target.value)}

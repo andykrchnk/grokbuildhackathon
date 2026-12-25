@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import type { ConnectionStatus } from '@repo/types';
+import type { ConnectionStatus, OtherConnection } from '@repo/types';
 
-import { connectionIdentity, gateFor, pollEvery } from './gate.ts';
+import { connectionIdentity, gateFor, modelsAfter, pollEvery } from './gate.ts';
 
-const status = (change: Partial<ConnectionStatus> = {}): ConnectionStatus => ({ place: 'computer', chosen: true, ready: true, options: [], ...change });
+const status = (change: Partial<ConnectionStatus> = {}): ConnectionStatus => ({ place: 'computer', chosen: true, ready: true, others: [], options: [], ...change });
 
 const first = { failed: false, before: false };
 
@@ -74,4 +74,23 @@ test('another provider, model or key is another connection; a passing problem is
     assert.equal(connectionIdentity(status({ provider: 'openai', source: 'own', model: 'gpt-6.2-sol', keyEnding: 'abcd', problem })), before);
     assert.notEqual(connectionIdentity(status({ provider: 'openai', source: 'own', model: 'gpt-6.2-sol', keyEnding: 'wxyz' })), before);
     assert.notEqual(connectionIdentity(status({ provider: 'grok-build', source: 'server' })), before);
+});
+
+test('another AI for a team is read without dropping the models on show, another one in use drops them', () => {
+
+    const claude: OtherConnection = { provider: 'claude-code', source: 'own', model: 'opus-5.6', ready: true };
+
+    const alone = status({ provider: 'openai', source: 'own', model: 'gpt-6.2-sol' });
+
+    const both = { ...alone, others: [claude] };
+
+    assert.equal(modelsAfter(undefined, alone), undefined);
+    assert.equal(modelsAfter(alone, { ...alone, problem }), undefined);
+    assert.equal(modelsAfter(alone, both), 'refresh');
+    assert.equal(modelsAfter(both, alone), 'refresh');
+    assert.equal(modelsAfter(both, { ...both, others: [{ ...claude, model: 'sonnet-5.1' }] }), 'refresh');
+    // Its models are the same while it has a problem.
+    assert.equal(modelsAfter(both, { ...both, others: [{ ...claude, ready: false, problem }] }), undefined);
+    assert.equal(modelsAfter(both, { ...both, provider: 'claude-code', model: 'opus-5.6', others: [{ provider: 'openai', source: 'own', ready: true }] }), 'reset');
+    assert.equal(connectionIdentity(alone), connectionIdentity(both));
 });

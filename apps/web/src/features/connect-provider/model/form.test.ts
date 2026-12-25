@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import type { AgentModel, ConnectionStatus, ProviderOption } from '@repo/types';
+import type { AgentModel, ConnectionStatus, OtherConnection, ProviderOption } from '@repo/types';
 
-import { doubtKey, formReducer, hasStoredKey, pickModel, readForm, startForm, typesModel, type FormEvent, type FormState } from './form.ts';
+import { canResume, doubtKey, formReducer, hasStoredKey, pickModel, readForm, reconnect, startForm, typesModel, type FormEvent, type FormState } from './form.ts';
 
 const key = 'sk-secret-1234567890';
 
-const status: ConnectionStatus = { place: 'computer', chosen: true, ready: true, options: [] };
+const status: ConnectionStatus = { place: 'computer', chosen: true, ready: true, others: [], options: [] };
 
 const openai: ProviderOption = { id: 'openai', name: 'OpenAI', detail: '', needs: 'key', keyHint: 'sk-', available: true };
 
@@ -213,4 +213,47 @@ test('a key of another company is noticed before it is sent there', () => {
     assert.match(doubtKey('abc-123456', openai, options) ?? '', /usually start with sk-/);
     assert.equal(doubtKey('', openai, options), undefined);
     assert.equal(doubtKey('anything', custom, options), undefined);
+});
+
+test('what is connected beside the one in use keeps its key, model and address in the form', () => {
+
+    const others: OtherConnection[] = [
+        { provider: 'openai', source: 'own', model: 'gpt-6.2-mini', keyEnding: '7890', ready: true },
+        { provider: 'custom', source: 'own', model: 'qwen3:8b', baseUrl: 'http://localhost:1234/v1', ready: true },
+        { provider: 'xai', source: 'server', model: 'grok-4.7', ready: true },
+    ];
+
+    const now: ConnectionStatus = { ...status, provider: 'grok-build', source: 'own', others };
+
+    assert.deepEqual([hasStoredKey(now, 'openai'), startForm('openai', now).model], [true, 'gpt-6.2-mini']);
+    assert.deepEqual([startForm('custom', now).baseUrl, startForm('custom', now).model], ['http://localhost:1234/v1', 'qwen3:8b']);
+    // The one of the server is not theirs, so they start with an empty form.
+    assert.deepEqual([hasStoredKey(now, 'xai'), startForm('xai', now).model], [false, '']);
+    assert.deepEqual(
+        [openai, custom, xai, anthropic].map((option) => canResume(now, option)),
+        [true, true, false, false],
+    );
+    assert.equal(canResume(status, custom), false);
+});
+
+test('only connecting says that it is for a team, not the check before it', () => {
+
+    const context = { option: openai, stored: false, team: true };
+
+    const entered = run(startForm('openai', status), { type: 'edit', field: 'apiKey', value: key });
+
+    assert.deepEqual(readForm(entered, context), { input: { provider: 'openai', apiKey: key } });
+    assert.deepEqual(readForm(checked(), context), { input: { provider: 'openai', apiKey: key, model: 'gpt-6.2-sol', team: true } });
+});
+
+test('a connected provider is used as it is, and a tool may have lost its model', () => {
+
+    const claude: ProviderOption = { id: 'claude-code', name: 'Claude Code', detail: '', needs: 'sign-in', available: true };
+
+    assert.deepEqual(reconnect({ provider: 'custom', source: 'own', model: 'qwen3:8b', baseUrl: 'http://localhost:1234/v1', ready: true }, custom), {
+        provider: 'custom',
+        model: 'qwen3:8b',
+        baseUrl: 'http://localhost:1234/v1',
+    });
+    assert.deepEqual(reconnect({ provider: 'claude-code', source: 'own', model: 'opus-5.6', ready: true }, claude), { provider: 'claude-code' });
 });

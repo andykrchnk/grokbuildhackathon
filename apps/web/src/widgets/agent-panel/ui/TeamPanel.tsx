@@ -12,6 +12,7 @@ import {
     MemberMark,
     notesOf,
     roleLabels,
+    runsOnLine,
     spotlight,
     summarizeTeam,
     useSpotlight,
@@ -111,6 +112,8 @@ function MemberRow({ member, identity, line, picked, index, register, onPick }: 
                     >
                         {picked ? roleLabels[member.role] : line.content}
                     </motion.span>
+                    {/* In a narrower list the line of what it does needs all the room, and the opened member still says it. */}
+                    {member.runsOn && <span className="ml-auto hidden max-w-24 shrink-0 truncate text-muted-foreground @[400px]:block">{member.runsOn.name}</span>}
                 </span>
                 <StatusSign status={member.status} />
                 <span className="sr-only">{states[member.status]}</span>
@@ -120,7 +123,7 @@ function MemberRow({ member, identity, line, picked, index, register, onPick }: 
     );
 }
 
-/** The whole task and the parts of the picked member, which the model outlines at the same time. */
+/** The whole task, the AI in a mixed team and the parts of the picked member, which the model outlines at the same time. */
 function MemberDetails({ member, line }: Pick<MemberRowProps, 'member' | 'line'>) {
 
     const model = useAssembly((state) => state.model);
@@ -130,6 +133,8 @@ function MemberDetails({ member, line }: Pick<MemberRowProps, 'member' | 'line'>
     const [all, setAll] = useState(false);
 
     const { task, status, parts } = member;
+
+    const runsOn = runsOnLine(member);
 
     const shown = all ? parts : parts.slice(0, PARTS);
 
@@ -141,6 +146,7 @@ function MemberDetails({ member, line }: Pick<MemberRowProps, 'member' | 'line'>
             ) : (
                 line.key !== task && <div className="text-pretty wrap-anywhere text-muted-foreground">{line.content}</div>
             )}
+            {runsOn && <p className="text-pretty wrap-anywhere text-muted-foreground">{runsOn}</p>}
             {parts.length > 0 ? (
                 <ul aria-label="Parts" className="flex flex-wrap gap-x-3 gap-y-1">
                     {shown.map((part) => (
@@ -199,7 +205,7 @@ function Members({ team, notes, who, running, panel }: MembersProps) {
     );
 
     return (
-        <ul ref={ref} aria-label="Members" {...hover.handlers} className="relative -mx-1.5 flex flex-col">
+        <ul ref={ref} aria-label="Members" {...hover.handlers} className="@container relative -mx-1.5 flex flex-col">
             <FluidHoverHighlight hover={hover} className="rounded-lg" />
             {team.map((item, index) => (
                 <MemberRow

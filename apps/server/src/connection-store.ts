@@ -2,11 +2,11 @@ import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from 'node:cr
 
 import { z } from 'zod';
 
-import { AgentModelZod, ModelIdZod, ProviderIdZod } from '@repo/types';
+import { AgentModelZod, ModelIdZod, ProviderIdZod, type ProviderId } from '@repo/types';
 
 import type { Db } from 'mongodb';
 
-// Where the provider a user chose is kept, with its key. The file of the local modes is in
+// Where the providers a user connected are kept, with their keys. The file of the local modes is in
 // local-connections.ts, which the production server never loads.
 
 export const ConnectionRecordZod = z.object({
@@ -20,27 +20,75 @@ export const ConnectionRecordZod = z.object({
 });
 export type ConnectionRecord = z.infer<typeof ConnectionRecordZod>;
 
-/** Keeps one record per user. A record that cannot be read counts as absent. */
+/**
+ * What a store keeps for one user. The connection in use lies at the top, as it did when there was only one, so an
+ * older server still finds it. Without it, the user runs on the provider of the server and has others for a team.
+ */
+export type StoredConnections = (ConnectionRecord & { others?: ConnectionRecord[] }) | { provider?: undefined; others: ConnectionRecord[] };
+
+/** The same to work with. There is one connection per provider at most. */
+export interface Connected {
+    inUse?: ConnectionRecord;
+    others: ConnectionRecord[];
+}
+
+export function unpackConnections(stored: StoredConnections | undefined): Connected {
+
+    if (!stored?.provider) return { others: stored?.others ?? [] };
+
+    const { others = [], ...inUse } = stored;
+
+    return { inUse, others };
+}
+
+/** Undefined when nothing is connected. */
+export function packConnections({ inUse, others }: Connected): StoredConnections | undefined {
+
+    if (inUse) return { ...inUse, ...(others.length && { others }) };
+
+    return others.length ? { others } : undefined;
+}
+
+const OthersZod = z.object({ others: z.array(z.unknown()) });
+
+/** Reads what a store kept. A connection that cannot be read counts as absent and takes none of the others with it. */
+export function readConnections(kept: unknown): StoredConnections | undefined {
+
+    const inUse = ConnectionRecordZod.safeParse(kept).data;
+
+    const others = new Map<ProviderId, ConnectionRecord>();
+
+    for (const entry of OthersZod.safeParse(kept).data?.others ?? []) {
+
+        const record = ConnectionRecordZod.safeParse(entry).data;
+
+        if (record && record.provider !== inUse?.provider && !others.has(record.provider)) others.set(record.provider, record);
+    }
+
+    return packConnections({ inUse, others: [...others.values()] });
+}
+
+/** Keeps the connections of each user together. What cannot be read counts as absent. */
 export interface ConnectionStore {
-    load(owner: string): Promise<ConnectionRecord | undefined>;
-    save(owner: string, record: ConnectionRecord): Promise<void>;
+    load(owner: string): Promise<StoredConnections | undefined>;
+    save(owner: string, stored: StoredConnections): Promise<void>;
     remove(owner: string): Promise<void>;
 }
 
 /** Forgets everything with the process. */
 export function createMemoryStore(): ConnectionStore {
 
-    const records = new Map<string, ConnectionRecord>();
+    const kept = new Map<string, StoredConnections>();
 
     return {
-        load: async (owner) => records.get(owner),
-        async save(owner, record) {
+        load: async (owner) => kept.get(owner),
+        async save(owner, stored) {
 
-            records.set(owner, record);
+            kept.set(owner, stored);
         },
         async remove(owner) {
 
-            records.delete(owner);
+            kept.delete(owner);
         },
     };
 }
@@ -89,6 +137,17 @@ export function createSealedStore(db: Db, secret: string): ConnectionStore {
 
     let warned = false;
 
+    function open(owner: string, sealed: string) {
+
+        try {
+
+            return readConnections(JSON.parse(seal.open(owner, sealed)));
+        } catch {
+
+            return undefined;
+        }
+    }
+
     return {
         async load(owner) {
 
@@ -96,21 +155,17 @@ export function createSealedStore(db: Db, secret: string): ConnectionStore {
 
             if (!document) return undefined;
 
-            try {
+            const stored = open(owner, document.sealed);
 
-                return ConnectionRecordZod.parse(JSON.parse(seal.open(owner, document.sealed)));
-            } catch {
+            // Expected after SESSION_SECRET changed. The page asks for the status often, so say it once.
+            if (!stored && !warned) console.warn('A stored provider connection could not be opened. Its user has to connect again.');
+            warned ||= !stored;
 
-                // Expected after SESSION_SECRET changed. The page asks for the status often, so say it once.
-                if (!warned) console.warn('A stored provider connection could not be opened. Its user has to connect again.');
-                warned = true;
-
-                return undefined;
-            }
+            return stored;
         },
-        async save(owner, record) {
+        async save(owner, stored) {
 
-            await collection.updateOne({ _id: owner }, { $set: { sealed: seal.close(owner, JSON.stringify(record)), updatedAt: new Date() } }, { upsert: true });
+            await collection.updateOne({ _id: owner }, { $set: { sealed: seal.close(owner, JSON.stringify(stored)), updatedAt: new Date() } }, { upsert: true });
         },
         async remove(owner) {
 

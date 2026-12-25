@@ -261,6 +261,32 @@ echo '{"type":"result","subtype":"success","is_error":true,"result":"Failed to a
         expect((await calls()).split('\n').filter((line) => /status$/.test(line))).toHaveLength(3);
     });
 
+    test('two connected ones share the look at each tool, and listing them for a team asks none', async () => {
+
+        const store = createMemoryStore();
+
+        const first = setup({ tools: mine(), store });
+
+        await first.save(undefined, { provider: 'claude-code', model: 'sonnet' });
+        await first.save(undefined, { provider: 'codex' });
+
+        const before = await calls();
+
+        // After a restart nothing is known about the tools but what is stored.
+        const { status, connections } = setup({ tools: mine(), store });
+
+        expect(await connections.crew()).toMatchObject({ provider: 'codex', crew: [{ provider: 'claude-code', name: 'Claude Code', models: [{ id: 'sonnet' }, {}, {}] }] });
+        expect(await calls()).toBe(before);
+
+        expect(await status()).toMatchObject({ provider: 'codex', ready: true, others: [{ provider: 'claude-code', model: 'sonnet', ready: true }] });
+        expect(
+            (await calls())
+                .slice(before.length)
+                .split('\n')
+                .filter((line) => /status$/.test(line)),
+        ).toHaveLength(3);
+    });
+
     test('a tool that takes its time does not hold up the page', async () => {
 
         await writeFile(join(home, '.local/bin/agy'), '#!/bin/sh\nsleep 5\necho 1.5.30\n', { mode: 0o755 });

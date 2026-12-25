@@ -6,7 +6,7 @@ import { env } from '@/shared/config/env';
 import { CodeBlock } from '@/shared/ui/code-block';
 import { Banner, BannerAction, BannerActions, BannerDescription, BannerTitle } from '@/shared/ui/banner';
 
-import { openProviderDialog } from '../model/dialog';
+import { goesOnWith, openProviderDialog } from '../model/dialog';
 import { describeFailure, useConnection, useRemoveConnection, useToolSignIn } from '../model/connection';
 import { actionsFor, docsLabel, optionOf, signInTool, type ProblemAction, type ProblemActionKind } from '../model/problems';
 import { terminalTitle, waitingFor } from '../model/words';
@@ -95,7 +95,7 @@ export function ProviderProblem({ problem, place = 'computer', run, notice = fal
 const needsPanel = ({ code, asksForCode }: SignIn) => code !== undefined || asksForCode === true;
 
 /** A sign-in that waits for the user in another tab. The link stays, for browsers that block the tab. */
-function SignInWaiting({ name, signIn, onCancel, cancelling }: { name: string; signIn: SignIn; onCancel: () => void; cancelling: boolean }) {
+function SignInWaiting({ name, signIn, onOpen, onCancel, cancelling }: { name: string; signIn: SignIn; onOpen: () => void; onCancel: () => void; cancelling: boolean }) {
 
     return (
         <Banner status="info" size="compact" role="status">
@@ -103,7 +103,7 @@ function SignInWaiting({ name, signIn, onCancel, cancelling }: { name: string; s
             <BannerDescription>{waitingFor(signIn)}</BannerDescription>
             <BannerActions>
                 {needsPanel(signIn) ? (
-                    <BannerAction variant="secondary" onClick={() => openProviderDialog(signIn.provider)}>
+                    <BannerAction variant="secondary" onClick={onOpen}>
                         {signIn.code ? 'Show the code' : 'Enter the code'}
                     </BannerAction>
                 ) : (
@@ -151,7 +151,10 @@ export function ConnectionNotice({ run, onEdit, onChoose }: ConnectionNoticeProp
 
     const signIn = useToolSignIn(status && signInTool(status), (started) => {
 
-        if (needsPanel(started)) openProviderDialog(started.provider);
+        const purpose = status ? goesOnWith(started.provider, status) : {};
+
+        // For a team it is not done with the sign-in: the window also connects it.
+        if (needsPanel(started) || purpose.team) openProviderDialog(started.provider, purpose);
     });
 
     const remove = useRemoveConnection();
@@ -171,11 +174,14 @@ export function ConnectionNotice({ run, onEdit, onChoose }: ConnectionNoticeProp
 
     if (!status) return null;
 
-    if (status.signIn && !status.ready)
+    const waiting = status.signIn;
+
+    if (waiting && !status.ready)
         return (
             <SignInWaiting
-                name={optionOf(status.options, status.signIn.provider)?.name ?? 'the tool'}
-                signIn={status.signIn}
+                name={optionOf(status.options, waiting.provider)?.name ?? 'the tool'}
+                signIn={waiting}
+                onOpen={() => openProviderDialog(waiting.provider, goesOnWith(waiting.provider, status))}
                 cancelling={signIn.cancelling}
                 onCancel={signIn.cancel}
             />

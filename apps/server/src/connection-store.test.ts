@@ -3,8 +3,20 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { afterAll, describe, expect, spyOn, test } from 'bun:test';
+import { z } from 'zod';
 
-import { createSeal, createSealedStore, createServerStore, type ConnectionRecord } from './connection-store.ts';
+import { AgentModelZod, ModelIdZod, ProviderIdZod } from '@repo/types';
+
+import {
+    createSeal,
+    createSealedStore,
+    createServerStore,
+    packConnections,
+    readConnections,
+    unpackConnections,
+    type ConnectionRecord,
+    type StoredConnections,
+} from './connection-store.ts';
 import { openConnectionFile } from './local-connections.ts';
 import { testBackends } from './test-db.ts';
 
@@ -38,6 +50,61 @@ test('a sealed text opens only unchanged, for its owner and with the same secret
     }
 
     for (const text of ['', 'short', sealed.slice(0, 30)]) expect(() => seal.open('ana', text)).toThrow();
+});
+
+describe('what is kept for a user', () => {
+
+    const xai: ConnectionRecord = { provider: 'xai', apiKey: 'xai-fixture-key-5678', model: 'grok-4.7' };
+
+    /** What a server read before there could be more than one connection. */
+    const OldRecordZod = z.object({
+        provider: ProviderIdZod,
+        apiKey: z.string().min(1).optional(),
+        baseUrl: z.string().optional(),
+        model: ModelIdZod.optional(),
+        models: z.array(AgentModelZod).optional(),
+        quickModel: ModelIdZod.optional(),
+    });
+
+    test('from before there could be more than one provider is read as it is', () => {
+
+        const old = { ...record, models: [{ id: 'gpt-6.2-sol', label: 'GPT-6.2 Sol', detail: '' }], quickModel: 'gpt-6-luna' };
+
+        expect(readConnections(old)).toEqual(old);
+        expect(readConnections(old)).not.toHaveProperty('others');
+        expect(unpackConnections(readConnections(old))).toEqual({ inUse: old, others: [] });
+    });
+
+    test('has the one in use where an older server looks for it', () => {
+
+        const stored = packConnections({ inUse: record, others: [xai] });
+
+        expect(OldRecordZod.parse(JSON.parse(JSON.stringify(stored)))).toEqual(record);
+        expect(unpackConnections(readConnections(stored))).toEqual({ inUse: record, others: [xai] });
+
+        // Without one the older server finds none, as before.
+        const forTeam = packConnections({ others: [xai] });
+
+        expect(OldRecordZod.safeParse(forTeam).success).toBe(false);
+        expect(readConnections(forTeam)).toEqual({ others: [xai] });
+        expect(readConnections(forTeam)?.provider).toBeUndefined();
+    });
+
+    test('is nothing when nothing is connected', () => {
+
+        expect(packConnections({ others: [] })).toBeUndefined();
+
+        for (const nothing of [undefined, null, {}, [], 'text', { others: [] }, { others: 'text' }, { apiKey: 'key' }]) expect(readConnections(nothing)).toBeUndefined();
+    });
+
+    test('loses only the connection that cannot be read, and never has two to one provider', () => {
+
+        const future = { provider: 'from the future' };
+
+        expect(readConnections({ ...record, others: [future, xai, null, { ...xai, model: 'grok-4.6' }, record] })).toEqual({ ...record, others: [xai] });
+        expect(readConnections({ ...record, others: 'text' })).toEqual(record);
+        expect(readConnections({ ...future, others: [xai] })).toEqual({ others: [xai] });
+    });
 });
 
 for (const backend of testBackends()) {
@@ -79,6 +146,15 @@ for (const backend of testBackends()) {
                 expect((await store.load('ben'))?.provider).toBe('xai');
                 await store.remove('ben');
                 expect(await store.load('ben')).toBeUndefined();
+
+                // All of one user lies in one document, behind one seal.
+                const several: StoredConnections = { provider: 'xai', apiKey: 'xai-fixture-key-5678', others: [record] };
+
+                await store.save('ben', several);
+                expect(await store.load('ben')).toEqual(several);
+                expect(JSON.stringify(await collection.findOne({ _id: 'ben' }))).not.toMatch(/fixture-key|openai|others/);
+                await store.save('ben', { others: [record] });
+                expect(await store.load('ben')).toEqual({ others: [record] });
                 expect(await store.load('ana')).toEqual(record);
             } finally {
 
@@ -116,7 +192,7 @@ describe('the file on the own computer', () => {
         const store = openConnectionFile(file);
 
         await store.save('*', record);
-        await store.save('ana', { provider: 'demo' });
+        await store.save('ana', { provider: 'demo', others: [{ provider: 'openai', apiKey: 'sk-second-key' }] });
 
         expect((await stat(file)).mode & 0o777).toBe(0o600);
         expect(await openConnectionFile(file).load('*')).toEqual(record);
@@ -126,7 +202,7 @@ describe('the file on the own computer', () => {
 
         expect(await readFile(file, 'utf8')).not.toContain('fixture-key');
         expect(await openConnectionFile(file).load('*')).toBeUndefined();
-        expect(await openConnectionFile(file).load('ana')).toEqual({ provider: 'demo' });
+        expect(await openConnectionFile(file).load('ana')).toEqual({ provider: 'demo', others: [{ provider: 'openai', apiKey: 'sk-second-key' }] });
     });
 
     test('closes itself to others and can be replaced when it is damaged', async () => {

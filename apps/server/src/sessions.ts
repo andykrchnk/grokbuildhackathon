@@ -48,10 +48,11 @@ import { createDesignTools, type DesignToolHost } from './design-tools.ts';
 import { jsonIn, reviewIn } from './json-answer.ts';
 import { MAX_RUNS, MAX_TOOLS } from './limits.ts';
 import { locate } from './locate.ts';
+import { optionOf } from './provider-options.ts';
 import { providerFailure, requireProvider, toSource, type ProviderSource } from './provider-source.ts';
 import { takeTargets, UnreadableTargetsError } from './targets.ts';
 import { createUnread } from './unread.ts';
-import { createSeats, createTeam, type TeamLimits } from './team.ts';
+import { createSeats, createTeam, type ChosenAgent, type TeamLimits } from './team.ts';
 import { needsTerrain, terrainInstructions, terrainPlan } from './terrain.ts';
 import { timeLimit } from './time-limit.ts';
 
@@ -92,8 +93,8 @@ export interface GenerationOptions {
     model?: string;
     /** The user wants specialists in this run, whatever the size of the request. */
     withTeam?: boolean;
-    /** Who is in that team; without them the lead chooses. */
-    agents?: readonly TeamAgent[];
+    /** Who is in that team, from `staff`; without them the lead chooses. */
+    agents?: readonly ChosenAgent[];
     /** The user's own words, when the message also carries earlier turns. */
     request?: string;
     /** Called once when the run has ended and everything it leaves is stored. A run that could not start never calls it. */
@@ -242,7 +243,7 @@ export function createSessions(
 
         if (active.has(experimentId)) throw new TRPCError({ code: 'CONFLICT', message: 'Experiment already has an active session' });
 
-        /** The places of command line tools, where this run and its specialists need them. */
+        /** The places of command line tools, where this run needs them itself. A specialist takes one by what it runs on. */
         const toolSeats = provider.ownProcess ? seats : undefined;
 
         if (isFull(provider)) throw new TRPCError({ code: 'TOO_MANY_REQUESTS', message: BUSY });
@@ -479,7 +480,12 @@ export function createSessions(
             if (!provider.hostTools || provider.ownProcess) return;
 
             clearTimeout(timer);
-            timer = setTimeout(() => expire('Generation timed out: the AI model stopped answering.'), limits.idleMs);
+            timer = setTimeout(() => {
+
+                // The same goes for a specialist that is such a tool. The lead may only be waiting for it.
+                if (crew?.hasProgram()) touch();
+                else expire('Generation timed out: the AI model stopped answering.');
+            }, limits.idleMs);
         }
 
         let toldToFinish = false;
@@ -898,7 +904,7 @@ export function createSessions(
                 changes,
                 earlier: roster,
                 limits: limits.team,
-                seats: toolSeats,
+                seats,
                 called: additions.waiting,
                 tools: (member, changed) =>
                     member === LEAD
@@ -1757,5 +1763,37 @@ export function createSessions(
         return { models: provider?.models ?? [], teams: canSteer(provider), additions: canSteer(provider) };
     }
 
-    return { sendMessage, add, cancel, stopOf, preview, isActive, isFull, enhance, offers, provider: (user?: string) => requireProvider(providerOf, user) };
+    /** The agents a user set up, each with the provider it runs on where that is not the one of the lead. Refuses what they cannot run on. */
+    async function staff(agents: readonly TeamAgent[], lead: AgentProvider, user?: string): Promise<ChosenAgent[]> {
+
+        const ids = [...new Set(agents.flatMap(({ provider }) => provider ?? []))];
+
+        const connected = new Map(await Promise.all(ids.map(async (id) => [id, await providerOf(user, id)] as const)));
+
+        const refusal = (message: string) => new TRPCError({ code: 'BAD_REQUEST', message: message + ' Choose another one in Your team.' });
+
+        return agents.map((agent) => {
+
+            const { name, provider: id, model } = agent;
+
+            const ai = id ? connected.get(id) : lead;
+
+            if (!ai) throw refusal('The AI of ' + name + ' is not connected any more.');
+
+            const isOther = id !== undefined && ai !== lead;
+
+            // One that does not work right now cannot say what it can do. The run starts anyway, and the AI of the lead takes its work over.
+            const isBroken = isOther && !ai.hostTools && !ai.ownProcess;
+
+            if (isOther && !(optionOf(id).teams && (ai.hostTools || isBroken))) throw refusal('The AI of ' + name + ' cannot build in a team.');
+
+            const isOffered = ai.models ? ai.models.some((item) => item.id === model) : isBroken;
+
+            if (model && !isOffered) throw refusal('The AI model of ' + name + ' is not available.');
+
+            return isOther ? { ...agent, ai } : agent;
+        });
+    }
+
+    return { sendMessage, add, cancel, stopOf, preview, isActive, isFull, enhance, offers, staff, provider: (user?: string) => requireProvider(providerOf, user) };
 }

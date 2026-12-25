@@ -11,6 +11,7 @@ import {
     DesignIdInputZod,
     DesignRenameInputZod,
     CliIdZod,
+    ProviderIdZod,
     ConnectionInputZod,
     type ConnectionCheck,
     type ConnectionStatus,
@@ -300,7 +301,12 @@ export const appRouter = t.router({
         check: connected.input(ConnectionInputZod).mutation(({ ctx, input, signal }): Promise<ConnectionCheck> => ctx.connections.check(ctx.user, input, signal)),
         /** Proves an entry with one tiny request and uses it from the next run on. Changes nothing when that fails. */
         save: connected.input(ConnectionInputZod).mutation(({ ctx, input, signal }): Promise<ConnectionCheck> => ctx.connections.save(ctx.user, input, signal)),
-        remove: connected.mutation(({ ctx }): Promise<ConnectionStatus> => ctx.connections.remove(ctx.user)),
+        /** Forgets one provider with its key and sign-in, the one in use when none is named. */
+        remove: connected
+            .input(z.object({ provider: ProviderIdZod.optional() }).optional())
+            .mutation(({ ctx, input }): Promise<ConnectionStatus> => ctx.connections.remove(ctx.user, input?.provider)),
+        /** Goes back to the provider the server is set up with, for those who may use it. The one in use before stays connected. */
+        useServer: connected.mutation(({ ctx }): Promise<ConnectionStatus> => ctx.connections.useServer(ctx.user)),
         /** Starts the sign-in of a command line tool. The status carries its page until it ends. */
         signIn: connected.input(z.object({ provider: CliIdZod })).mutation(({ ctx, input }): Promise<SignIn> => ctx.connections.signIn(ctx.user, input.provider)),
         /** Brings the code that the page of a sign-in ends with, where the tool asks for one. */
@@ -314,7 +320,11 @@ export const appRouter = t.router({
             .input(session.extend({ revision: z.int().positive() }))
             .query(({ ctx, input }) => ctx.sessions?.preview(input.experimentId, input.sessionId, input.revision) ?? null),
         /** Models the provider of this user can run, default first; empty when it offers no choice. `teams` tells whether it can bring in specialists, `additions` whether a run reads messages while it works. */
-        models: unbound.query(async ({ ctx }) => (await ctx.sessions?.offers(ctx.user)) ?? { models: [], teams: false, additions: false }),
+        models: unbound.query(async ({ ctx }) => ({
+            ...((await ctx.sessions?.offers(ctx.user)) ?? { models: [], teams: false, additions: false }),
+            // What agents of a team can run on, the provider in use first, which `provider` names.
+            ...((await ctx.connections?.crew(ctx.user)) ?? { crew: [] }),
+        })),
         /** Rewrites a draft into a clearer design prompt, one that fits the whole prototype when a design is given. Nothing is stored and no run starts. */
         enhancePrompt: unbound.input(z.object({ text: z.string().trim().min(1).max(4000), designId: IdentifierZod.optional() })).mutation(async ({ ctx, input }) => {
 

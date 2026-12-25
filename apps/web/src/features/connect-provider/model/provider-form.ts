@@ -4,21 +4,29 @@ import type { ConnectionStatus, ProviderOption } from '@repo/types';
 
 import { checkConnection, saveConnection } from '../api/connection';
 
-import { describeFailure, useStatusUpdate } from './connection';
-import { doubtKey, formReducer, hasStoredKey, readForm, startForm } from './form';
+import { describeFailure, useStatusRefresh } from './connection';
+import { canResume, doubtKey, formReducer, hasStoredKey, readForm, startForm } from './form';
+
+interface ProviderFormOptions {
+    option: ProviderOption;
+    status: ConnectionStatus;
+    /** Connects it for agents of a team, so the provider in use stays. */
+    team?: boolean;
+    onConnected: () => void;
+}
 
 /**
  * Runs the form of one provider. Plain requests instead of mutations: a mutation would keep
  * the key in its cache.
  */
-export function useProviderForm({ option, status, onConnected }: { option: ProviderOption; status: ConnectionStatus; onConnected: () => void }) {
+export function useProviderForm({ option, status, team, onConnected }: ProviderFormOptions) {
 
     const [state, dispatch] = useReducer(formReducer, undefined, () => startForm(option.id, status));
 
     /** The key the user was asked about because it looks like one of another provider. */
     const [asked, setAsked] = useState('');
 
-    const update = useStatusUpdate();
+    const refresh = useStatusRefresh();
 
     const stored = hasStoredKey(status, option.id);
 
@@ -42,7 +50,7 @@ export function useProviderForm({ option, status, onConnected }: { option: Provi
 
         if (busy) return;
 
-        const entry = readForm(state, { option, stored });
+        const entry = readForm(state, { option, stored, team });
 
         if ('field' in entry) return dispatch({ type: 'invalid', field: entry.field, message: entry.message });
 
@@ -62,7 +70,7 @@ export function useProviderForm({ option, status, onConnected }: { option: Provi
 
             if (!saving || !check.ok) return;
 
-            await update();
+            await refresh(entry.input);
 
             // Whoever went somewhere else in the meantime stays there.
             if (mounted.current) onConnected();
@@ -73,7 +81,7 @@ export function useProviderForm({ option, status, onConnected }: { option: Provi
     }
 
     // With a stored key or address there is nothing to enter first, and the check is free.
-    const resume = useRef(status.source === 'own' && status.provider === option.id && (stored || option.needs === 'address'));
+    const resume = useRef(canResume(status, option));
 
     useEffect(() => {
 
