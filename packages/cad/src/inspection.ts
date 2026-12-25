@@ -1,5 +1,7 @@
 import type { CompiledDesign, MeshData, Vector3, Transform } from '@repo/types';
 
+import { $$measure } from './measure.ts';
+
 const add = (a: Vector3, b: Vector3) => ({ x: a.x + b.x, y: a.y + b.y, z: a.z + b.z });
 
 const sub = (a: Vector3, b: Vector3) => ({ x: a.x - b.x, y: a.y - b.y, z: a.z - b.z });
@@ -84,9 +86,29 @@ function bearing(mesh: MeshData, origin: Vector3, axis: Vector3) {
 
     const first = samples[0];
 
-    if (samples.some((s) => !Number.isFinite(s.distance) || s.exit !== first.exit || Math.abs(s.distance - first.distance) > first.distance * 0.04)) return;
+    const distances = samples.map((s) => s.distance);
 
-    return { exit: first.exit, distances: samples.map((s) => s.distance) };
+    const isRound = samples.every((s) => Number.isFinite(s.distance) && s.exit === first.exit && Math.abs(s.distance - first.distance) <= first.distance * 0.04);
+
+    return { isRound, exit: first.exit, isOpen: samples.every((s) => !s.exit), distances };
+}
+
+/** What a part has around the axis of a hinge, so that a model sees which of the two is wrong. */
+function found({ isRound, exit, isOpen, distances }: ReturnType<typeof bearing>) {
+
+    const mm = (value: number) => Number((value * 1000).toFixed(1));
+
+    const hits = distances.filter(Number.isFinite);
+
+    if (!hits.length) return 'nothing';
+
+    if (isRound) return (exit ? 'solid material of radius ' : 'a bore of radius ') + mm(Math.min(...hits)) + ' mm';
+
+    if (hits.length < distances.length) return 'material on one side only';
+
+    const range = mm(Math.min(...hits)) + ' to ' + mm(Math.max(...hits)) + ' mm to its surface';
+
+    return isOpen ? 'a hole that is off the axis or not round, ' + range : 'solid material that is not round, ' + range;
 }
 
 function supported(mesh: MeshData, origin: Vector3) {
@@ -101,11 +123,11 @@ function supported(mesh: MeshData, origin: Vector3) {
     );
 }
 
-type Solid = { volume: number; min: Vector3; max: Vector3 };
+type Solid = { volume: number; min: Vector3; max: Vector3; triangles: MeshData['triangles'] };
 
 // CAD faces duplicate rim vertices. Weld coincident points before finding
 // separate shells. An enclosed cavity has inward-facing triangles.
-// Answers with the solids beside the largest one, the biggest first.
+// Answers with the solids beside the largest one, the biggest first, and with the cavities inside them.
 function looseSolids({ vertices, triangles }: MeshData) {
 
     const points = new Map<string, number>();
@@ -142,42 +164,102 @@ function looseSolids({ vertices, triangles }: MeshData) {
 
     const solids = new Map<number, Solid>();
 
-    for (const [a, b, c] of triangles) {
+    for (const corners of triangles) {
+
+        const [a, b, c] = corners;
 
         const shell = root(a);
 
-        const solid = solids.get(shell) ?? { volume: 0, min: vertices[a], max: vertices[a] };
+        const solid = solids.get(shell) ?? { volume: 0, min: vertices[a], max: vertices[a], triangles: [] };
 
-        const corners = [solid.min, solid.max, vertices[a], vertices[b], vertices[c]];
+        const reached = [solid.min, solid.max, vertices[a], vertices[b], vertices[c]];
 
         const reach = (pick: (...values: number[]) => number) => ({
-            x: pick(...corners.map((p) => p.x)),
-            y: pick(...corners.map((p) => p.y)),
-            z: pick(...corners.map((p) => p.z)),
+            x: pick(...reached.map((p) => p.x)),
+            y: pick(...reached.map((p) => p.y)),
+            z: pick(...reached.map((p) => p.z)),
         });
 
-        solids.set(shell, { volume: solid.volume + dot(vertices[a], cross(vertices[b], vertices[c])), min: reach(Math.min), max: reach(Math.max) });
+        solid.triangles.push(corners);
+        solids.set(shell, { ...solid, volume: solid.volume + dot(vertices[a], cross(vertices[b], vertices[c])), min: reach(Math.min), max: reach(Math.max) });
     }
 
-    return [...solids.values()]
+    const shells = [...solids.values()];
+
+    const loose = shells
         .filter(({ volume }) => volume > 1e-15)
         .sort((a, b) => b.volume - a.volume)
         .slice(1);
+
+    const isIn = (inner: Solid, outer: Solid) => (['x', 'y', 'z'] as const).every((k) => inner.min[k] >= outer.min[k] && inner.max[k] <= outer.max[k]);
+
+    return { loose, cavities: shells.filter((shell) => shell.volume < 0 && loose.some((solid) => isIn(shell, solid))) };
+}
+
+const facesOf = (mesh: MeshData, loose: Solid[]) => {
+
+    const theirs = new Set(loose.flatMap(({ triangles }) => triangles));
+
+    return mesh.triangles.filter((corners) => !theirs.has(corners));
+};
+
+// How far a loose solid is from the body it should belong to, and where. Without it a model
+// guesses a new place, builds, and is often still a tenth of a millimetre off.
+function gapToBody({ vertices }: MeshData, body: MeshData, solid: Solid, maxMs: number) {
+
+    const place = { position: { x: 0, y: 0, z: 0 }, rotation: { x: 0, y: 0, z: 0, w: 1 } };
+
+    const parts = [
+        { id: 'loose', mesh: { vertices, triangles: solid.triangles }, transform: place },
+        { id: 'body', mesh: body, transform: place },
+    ];
+
+    try {
+
+        const { distanceMm, overlap, pointA, pointB } = $$measure.between({ parts } as unknown as CompiledDesign, 'loose', 'body', undefined, maxMs);
+
+        const at = (point: number[]) => '(' + point.map((value) => Number(value.toFixed(1))).join(', ') + ')';
+
+        if (overlap) return ' (it reaches into the main body, but is not fused with it)';
+
+        if (distanceMm <= 0.01) return ' (it only touches the main body at ' + at(pointB) + ')';
+
+        return ' (' + Number(distanceMm.toFixed(2)) + ' mm of air between its ' + at(pointA) + ' and the main body at ' + at(pointB) + ')';
+    } catch {
+
+        // Too detailed to measure in time. The place alone still helps.
+        return '';
+    }
 }
 
 // Says where the loose solids are, in the millimetres of design.ts, because the name of
 // the part alone does not tell a model which of its many shapes hangs in the air.
-function whereabouts(loose: Solid[]) {
+function whereabouts(mesh: MeshData, loose: Solid[], cavities: Solid[], end: number) {
 
     const mm = (value: number) => String(Number((value * 1000).toFixed(1)));
 
-    const places = loose.slice(0, 3).map(({ min, max }) => (['x', 'y', 'z'] as const).map((axis) => `${axis} ${mm(min[axis])} to ${mm(max[axis])}`).join(', '));
+    // One mesh for all of them, because the search tree belongs to the mesh. The cavity of a loose solid is no part of the main body.
+    const body = { vertices: mesh.vertices, triangles: facesOf(mesh, [...loose, ...cavities]) };
 
-    return `${loose.length} loose at ${places.join('; ')} mm${loose.length > places.length ? '; and more' : ''}`;
+    const places = loose.slice(0, 3).map((solid) => {
+
+        const left = Math.min(GAP_MS, end - performance.now());
+
+        return (
+            (['x', 'y', 'z'] as const).map((axis) => `${axis} ${mm(solid.min[axis])} to ${mm(solid.max[axis])}`).join(', ') +
+            ' mm' +
+            (left > 0 ? gapToBody(mesh, body, solid, left) : '')
+        );
+    });
+
+    return `${loose.length} loose at ${places.join('; ')}${loose.length > places.length ? '; and more' : ''}`;
 }
 
 // Every hinge is compared with every triangle of its two parts, on the thread that answers everybody.
 const MAX_MS = 2000;
+
+/** For one loose solid. An ordinary part takes a few milliseconds. */
+const GAP_MS = 200;
 
 export function inspectDesign(design: CompiledDesign, maxMs = MAX_MS) {
 
@@ -191,9 +273,10 @@ export function inspectDesign(design: CompiledDesign, maxMs = MAX_MS) {
 
     for (const part of design.parts) {
 
-        const loose = endpoints.has(part.id) ? looseSolids(part.mesh) : [];
+        const { loose, cavities } = endpoints.has(part.id) ? looseSolids(part.mesh) : { loose: [], cavities: [] };
 
-        if (loose.length) warnings.push(`${part.id}: disconnected solids, ${whereabouts(loose)}. Fuse each of them to the rest of the part with positive overlap.`);
+        if (loose.length)
+            warnings.push(`${part.id}: disconnected solids, ${whereabouts(part.mesh, loose, cavities, end)}. Fuse each of them to the rest of the part with positive overlap.`);
     }
 
     for (const [index, joint] of design.joints.entries()) {
@@ -230,8 +313,19 @@ export function inspectDesign(design: CompiledDesign, maxMs = MAX_MS) {
             const p = bearing(a.mesh, left, joint.axis),
                 q = bearing(b.mesh, right, joint.axis);
 
-            if (!p || !q || p.exit === q.exit)
-                warnings.push(label + 'model a solid pin on one part and a concentric through-bore on the other. Place both anchors midway through the bore.');
+            if (!p.isRound || !q.isRound || p.exit === q.exit)
+                warnings.push(
+                    label +
+                        'around the axis at the anchor, ' +
+                        partA +
+                        ' has ' +
+                        found(p) +
+                        ' and ' +
+                        partB +
+                        ' has ' +
+                        found(q) +
+                        '. It takes a solid pin on one part and a concentric through-bore on the other, with both anchors midway through the bore.',
+                );
             else {
 
                 const gaps = p.distances.map((d, i) => (p.exit ? q.distances[i] - d : d - q.distances[i]));

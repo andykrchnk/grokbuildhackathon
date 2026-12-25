@@ -36,6 +36,8 @@ export interface ClearanceOptions {
     limitMm?: number;
     /** Only pairs that include one of these parts. */
     parts?: string[];
+    /** Leaves out pairs that a joint connects. */
+    unjointed?: boolean;
     /** World transforms by part ID. The worst value over all poses is reported. */
     poses?: Pose[];
     /** Gives up after this many milliseconds. Default 2000. */
@@ -834,7 +836,7 @@ function between(design: Model, partA: string, partB: string, pose?: Pose, maxMs
 }
 
 /** Pairs of parts that overlap or are closer than limitMm, worst first. */
-function clearances(design: Model, { limitMm = 1, parts: only, poses, maxMs = MAX_MS }: ClearanceOptions = {}): Clearance[] {
+function clearances(design: Model, { limitMm = 1, parts: only, unjointed, poses, maxMs = MAX_MS }: ClearanceOptions = {}): Clearance[] {
 
     only?.forEach((id) => findPart(design, id));
 
@@ -878,6 +880,10 @@ function clearances(design: Model, { limitMm = 1, parts: only, poses, maxMs = MA
 
                 if (only?.length && !only.includes(parts[i].id) && !only.includes(parts[j].id)) continue;
 
+                const joint = joints.get([parts[i].id, parts[j].id].sort().join(' '));
+
+                if (unjointed && joint) continue;
+
                 if (squaredBetweenBoxes(placed[i].box, 0, placed[j].box) > limit * limit) continue;
 
                 const name = i + ' ' + j,
@@ -895,7 +901,7 @@ function clearances(design: Model, { limitMm = 1, parts: only, poses, maxMs = MA
 
                 const entry: Clearance = {
                     parts: [parts[i].id, parts[j].id],
-                    joint: joints.get([parts[i].id, parts[j].id].sort().join(' ')),
+                    joint,
                     distanceMm: round(result.distance),
                     overlap: result.depth !== undefined,
                     depthMm: result.depth === undefined ? undefined : round(result.depth),

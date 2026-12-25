@@ -420,16 +420,98 @@ function readBox(raw: unknown, mesh: MeshData, rotation: Quaternion): Box | unde
     return axes.every((axis) => fits(rough.min[axis] - box.min[axis]) && fits(box.max[axis] - rough.max[axis])) ? box : undefined;
 }
 
-export async function compileDesign(runtime: CadRuntime, input: DesignSource, signal?: AbortSignal): Promise<CompiledDesign> {
+/** The rotations of every solid that a design asks for, first the one it is drawn in. */
+type Turns = Map<string, Quaternion[]>;
+
+interface Solid {
+    mesh: MeshData;
+    /** One for each rotation it was measured in, without a box where the runner had none that fits. */
+    boxes: { rotation: Quaternion; box?: Box }[];
+}
+
+/**
+ * The solids of the last design.ts texts of one run. The same text makes the same solids, so a change of the
+ * assembly alone finds them here. Every run needs a map of its own, or geometry would get from one design into another.
+ */
+export type KeptSolids = Map<string, { turns: Turns; solids: Promise<Map<string, Solid>> }>;
+
+/** Enough to undo a change of design.ts. The solids of a detailed design take several MB. */
+const KEPT_TEXTS = 3;
+
+const sameTurn = (a: Quaternion) => (b: Quaternion) => a.x === b.x && a.y === b.y && a.z === b.z && a.w === b.w;
+
+const covers = (known: Turns, needed: Turns) => [...needed].every(([key, rotations]) => rotations.every((rotation) => known.get(key)?.some(sameTurn(rotation))));
+
+async function buildSolids(runtime: CadRuntime, design: string, turns: Turns, signal?: AbortSignal) {
+
+    const raw = await runtime.run(design, [...turns.keys()], signal, { rotations: [...turns.values()] });
+
+    if (!Array.isArray(raw) || raw.length !== turns.size) throw new DesignFormatError('Missing CAD geometry.');
+
+    return new Map(
+        [...turns].map(([key, rotations], i): [string, Solid] => {
+
+            const result: unknown = raw[i];
+
+            const mesh = generateMesh(result);
+
+            const boxes: unknown[] = result && typeof result === 'object' && 'boxes' in result && Array.isArray(result.boxes) ? result.boxes : [];
+
+            return [key, { mesh, boxes: rotations.map((rotation, n) => ({ rotation, box: readBox(boxes[n], mesh, rotation) })) }];
+        }),
+    );
+}
+
+async function findSolids(runtime: CadRuntime, design: string, turns: Turns, signal?: AbortSignal, kept?: KeptSolids) {
+
+    const known = kept?.get(design);
+
+    if (kept && known && covers(known.turns, turns)) {
+
+        // They may still be built for the assembly before. What stops that build, such as a missing part, need not stop this one.
+        const solids = await known.solids.catch(() => undefined);
+
+        signal?.throwIfAborted();
+
+        if (solids) {
+
+            if (kept.get(design) === known) {
+
+                // Back to the end, as the newest one.
+                kept.delete(design);
+                kept.set(design, known);
+            }
+
+            return solids;
+        }
+    }
+
+    const solids = buildSolids(runtime, design, turns, signal);
+
+    if (kept) {
+
+        kept.delete(design);
+        kept.set(design, { turns, solids });
+
+        for (const text of [...kept.keys()].slice(0, -KEPT_TEXTS)) kept.delete(text);
+
+        solids.catch(() => {
+
+            if (kept.get(design)?.solids === solids) kept.delete(design);
+        });
+    }
+
+    return solids;
+}
+
+/** Builds a design. With `kept` it builds no solids that this run already has, but checks the assembly each time. */
+export async function compileDesign(runtime: CadRuntime, input: DesignSource, signal?: AbortSignal, kept?: KeptSolids): Promise<CompiledDesign> {
 
     const { assembly, design } = validateSource(input);
 
     if (assembly.parts.length > 256) throw new DesignFormatError('CAD preview supports up to 256 parts.');
 
-    // The rotations of every solid, first the one it is drawn in.
-    const turns = new Map<string, Quaternion[]>();
-
-    const sameTurn = (a: Quaternion) => (b: Quaternion) => a.x === b.x && a.y === b.y && a.z === b.z && a.w === b.w;
+    const turns: Turns = new Map();
 
     for (const { geometry, transform } of assembly.parts) {
 
@@ -439,39 +521,19 @@ export async function compileDesign(runtime: CadRuntime, input: DesignSource, si
         turns.set(geometry, known);
     }
 
-    const keys = [...turns.keys()];
-
-    const raw = await runtime.run(design, keys, signal, { rotations: [...turns.values()] });
-
-    if (!Array.isArray(raw) || raw.length !== keys.length) throw new DesignFormatError('Missing CAD geometry.');
-
-    const solids = new Map<string, { mesh: MeshData; boxes: (Box | undefined)[] }>();
+    const solids = await findSolids(runtime, design, turns, signal, kept);
 
     let count = 0;
 
     const parts = assembly.parts.map(({ geometry, ...part }) => {
 
-        const rotations = turns.get(geometry)!;
+        const { mesh, boxes } = solids.get(geometry)!;
 
-        let solid = solids.get(geometry);
+        const boxIn = (rotation: Quaternion) => boxes.find((item) => sameTurn(rotation)(item.rotation))?.box;
 
-        if (!solid) {
+        const own = boxIn(UNTURNED);
 
-            const result: unknown = raw[keys.indexOf(geometry)];
-
-            const mesh = generateMesh(result);
-
-            const boxes = result && typeof result === 'object' && 'boxes' in result && Array.isArray(result.boxes) ? result.boxes : [];
-
-            solid = { mesh, boxes: rotations.map((rotation, i) => readBox(boxes[i], mesh, rotation)) };
-            solids.set(geometry, solid);
-        }
-
-        const { mesh, boxes } = solid;
-
-        const [own] = boxes;
-
-        const turned = boxes[rotations.findIndex(sameTurn(part.transform.rotation))];
+        const turned = boxIn(part.transform.rotation);
 
         count += mesh.vertices.length + mesh.triangles.length;
 

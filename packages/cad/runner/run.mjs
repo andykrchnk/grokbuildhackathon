@@ -5,11 +5,13 @@ import net from 'node:net';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import * as replicad from 'replicad';
+import { computeOnce } from './booleans.mjs';
 import { measureExtent } from './extent.mjs';
 
 const init = createRequire(import.meta.url)('replicad-opencascadejs');
 // OpenCascade prints STEP writer statistics to stdout, which carries only the JSON result.
 const oc = await (init.default ?? init)({ print: () => {} });
+computeOnce(oc);
 replicad.setOC(oc);
 const chunks = [];
 for await (const chunk of process.stdin) chunks.push(chunk);

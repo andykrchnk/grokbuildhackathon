@@ -125,6 +125,26 @@ test('clearances list close pairs with the worst first and name their joint', ()
     );
 });
 
+test('pairs without a joint are not lost behind many that have one', () => {
+
+    const bolts = Array.from({ length: 45 }, (_, i) => 'bolt' + i);
+
+    const plate = model(
+        {
+            plate: { mesh: box([0, 0, 0], [500, 10, 40]) },
+            cover: { mesh: cube, transform: at(480, 8) },
+            ...Object.fromEntries(bolts.map((id, i) => [id, { mesh: box([0, 0, 0], [5, 20, 5]), transform: at(i * 10, 5) }])),
+        },
+        bolts.map((id) => ({ id: 'weld-' + id, type: 'fixed', partA: 'plate', partB: id, frameA: at(), frameB: at() })),
+    );
+
+    assert.equal(
+        $$measure.clearances(plate, { limitMm: 0 }).some(({ joint }) => !joint),
+        false,
+    );
+    assert.deepEqual($$measure.clearances(plate, { limitMm: 0, unjointed: true }), [{ parts: ['plate', 'cover'], distanceMm: 0, overlap: true, depthMm: 2 }]);
+});
+
 test('clearances keep the worst value over all poses, counted from 1', () => {
 
     const poses = [5, 0.5, -2, 3].map((gap) => ({ far: at(20.4 + gap) }));
