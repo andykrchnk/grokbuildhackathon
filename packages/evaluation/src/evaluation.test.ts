@@ -272,3 +272,41 @@ test('a swing of exactly the requested range counts as a cycle', () => {
     assert.equal(cycles(69.99999), 3);
     assert.equal(cycles(69.99), 0);
 });
+
+test('a frozen plan refuses a driver that no motor turns about its axis', () => {
+
+    const frame = { position: origin, rotation: upright };
+
+    const hinge = { id: 'motor', type: 'revolute' as const, partA: 'rocker', partB: 'crank', frameA: frame, frameB: frame, axis: { x: 0, y: 0, z: 1 } };
+
+    const crank = block('crank', { x: 0.02, y: 0.01, z: 0.01 }, origin, upright);
+
+    const rocker = block('rocker', { x: 0.1, y: 0.01, z: 0.01 }, origin, upright);
+
+    const motor = { targetVelocity: 6, maxTorque: 1 };
+
+    const design = (parts: CompiledDesign['parts'], joints: CompiledDesign['joints']): CompiledDesign => ({ assembly: { name: 'Rocker', groups: [] }, parts, joints });
+
+    const driven = design([crank, rocker], [{ ...hinge, motor }]);
+
+    const plan: TestPlan = { seconds: 1, part: 'rocker', axis: 'z', driver: 'crank', checks: [{ metric: 'width', operator: 'atLeast', target: 1 }], unsupported: [] };
+
+    const run: SimulationResult = {
+        config: { timeStep: 0.1, steps: 1 },
+        frames: [0, 1].map((step) => ({ step, measurements: [], transforms: { crank: frame, rocker: frame } })),
+    };
+
+    assert.equal($$metrics.isDriven(driven, 'crank', 'z'), true);
+    assert.equal($$metrics.measure(driven, run, plan).find(({ metric }) => metric === 'turns')?.value, 0);
+
+    for (const [name, other, axis] of [
+        ['another axis', driven, 'x'],
+        ['no motor', design([crank, rocker], [hinge]), 'z'],
+        ['a fixed driver', design([{ ...crank, motion: 'fixed' }, rocker], [{ ...hinge, motor }]), 'z'],
+        ['no driver', design([rocker], []), 'z'],
+    ] as const) {
+
+        assert.equal($$metrics.isDriven(other, 'crank', axis), false, name);
+        assert.throws(() => $$metrics.measure(other, run, { ...plan, axis }), { message: 'Use a dynamic motor-driven crank about ' + axis }, name);
+    }
+});

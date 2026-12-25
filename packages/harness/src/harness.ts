@@ -24,7 +24,7 @@ import {
     type Quaternion,
     type Vector3,
 } from '@repo/types';
-import { $$cad, $$cadExport, $$cadReference, $$measure, $$render, type DesignInspection } from '@repo/cad';
+import { $$cad, $$cadExport, $$cadReference, $$measure, $$render, type DesignInspection, type KeptSolids } from '@repo/cad';
 import { $$evaluation, $$metrics } from '@repo/evaluation';
 
 import { createCalculation } from './calculation.ts';
@@ -35,10 +35,13 @@ import { $$experiment, type InitialDraft, type Workspace } from './experiment.ts
 
 import type { SimulationProblem } from './simulation-worker.ts';
 
+export type { KeptSolids } from '@repo/cad';
+
 // Only serializable inputs cross this boundary. Never import design files into the host.
 export interface DesignSandbox {
     prewarm?(signal: AbortSignal): void;
-    compile(source: DesignSource, signal?: AbortSignal): Promise<CompiledDesign>;
+    /** With `kept`, one map for each run, a change of the assembly alone does not build the same solids again. */
+    compile(source: DesignSource, signal?: AbortSignal, kept?: KeptSolids): Promise<CompiledDesign>;
     /** Builds the source and returns one STEP assembly in millimetres. */
     exportStep?(source: DesignSource, signal?: AbortSignal): Promise<Uint8Array<ArrayBuffer>>;
     /** For compilers that run as child processes: what does not keep a design away from the server. Empty when all is well. */
@@ -66,7 +69,7 @@ function createSandbox(): DesignSandbox {
 
     return {
         prewarm: runtime.prewarm,
-        compile: (source, signal) => $$cad.compileDesign(runtime, source, signal),
+        compile: (source, signal, kept) => $$cad.compileDesign(runtime, source, signal, kept),
         exportStep: (source, signal) => $$cadExport.toSTEP(runtime, source, signal),
         findIsolationProblems: runtime.findIsolationProblems,
     };
@@ -152,6 +155,45 @@ interface PhysicsOptions {
     signal?: AbortSignal;
 }
 
+interface KeptSimulation {
+    /** The surroundings and the settings as the calculation got them. */
+    question: unknown;
+    result: SimulationResult;
+}
+
+/** Enough for the frozen test, a look at the motion and one measured part. The motion of a detailed design takes up to 30 MB. */
+const KEPT_SIMULATIONS = 3;
+
+// The same design, surroundings and settings always give the same motion. Only calculations of this process get in
+// here, so the final test can use them too. The results go together with the design they belong to.
+const simulations = new WeakMap<CompiledDesign, KeptSimulation[]>();
+
+// Of each experiment only the version simulated last keeps its results, or a long run would fill the memory.
+const simulatedLast = new Map<string, WeakRef<CompiledDesign>>();
+
+function keep(experimentId: string, design: CompiledDesign, simulation: KeptSimulation) {
+
+    const before = simulatedLast.get(experimentId)?.deref();
+
+    if (before && before !== design) simulations.delete(before);
+
+    for (const [id, item] of simulatedLast) if (!item.deref()) simulatedLast.delete(id);
+
+    simulatedLast.set(experimentId, new WeakRef(design));
+
+    const others = simulations.get(design)?.filter(({ question }) => !isDeepStrictEqual(question, simulation.question)) ?? [];
+
+    simulations.set(design, [...others, simulation].slice(-KEPT_SIMULATIONS));
+}
+
+/** A result the caller may add measurements to, which go into the last frame. */
+function ownCopy(result: SimulationResult): SimulationResult {
+
+    const last = result.frames[result.frames.length - 1];
+
+    return { ...result, frames: [...result.frames.slice(0, -1), { ...last, measurements: [...last.measurements] }] };
+}
+
 async function runPhysics(context: HarnessContext, design: CompiledDesign, environment: Environment, requested: SimulationConfig, { onFrame, signal }: PhysicsOptions = {}) {
 
     const config = fitFrames(requested, design.parts.length);
@@ -181,15 +223,31 @@ async function runPhysics(context: HarnessContext, design: CompiledDesign, envir
         shown.catch((error: unknown) => watching.abort(error));
     }
 
+    // A copy, as the worker reads it, so that no later change of the settings can make it fit another question.
+    const question: unknown = JSON.parse(JSON.stringify({ environment, config }));
+
+    const known = simulations.get(design)?.find((item) => isDeepStrictEqual(item.question, question))?.result;
+
     try {
 
-        const answer = await calculate({ design, environment, config, isLive: Boolean(onFrame) }, { signal: ending, isTeam: context.isTeam, onPiece: show });
+        ending.throwIfAborted();
 
-        const result = SimulationResultZod.parse(answer);
+        const result =
+            known ??
+            SimulationResultZod.parse(await calculate({ design, environment, config, isLive: Boolean(onFrame) }, { signal: ending, isTeam: context.isTeam, onPiece: show }));
+
+        if (known && onFrame) {
+
+            // Whoever watches still sees the motion, in the same 30 frames a second that a calculation sends.
+            const stride = Math.max(1, Math.ceil(1 / (30 * config.timeStep)));
+
+            for (const frame of known.frames) if (frame.step % stride === 0 || frame.step === config.steps) show(frame);
+        }
 
         await shown;
+        keep(context.experimentId, design, { question, result });
 
-        return result;
+        return ownCopy(result);
     } catch (error) {
 
         watching.abort(error);
@@ -219,6 +277,8 @@ export interface ProbeResult {
     motion: PartMotion[];
     evaluation?: EvaluationResult;
     tests?: TestPlan;
+    /** Why the values the caller asked for are missing or say little, in plain English. */
+    note?: string;
 }
 
 const round = (value: number) => Math.round(value * 10) / 10;
@@ -297,6 +357,76 @@ function summarizeMotion(design: CompiledDesign, { frames }: SimulationResult): 
         });
 }
 
+/** The axes that joints turn a part about, for example "z", or the direction of a joint that stands at an angle. */
+function turningAxes({ joints }: CompiledDesign, id: string, isDriven: boolean) {
+
+    const names = joints.flatMap((joint) => {
+
+        if (joint.type !== 'revolute' || (joint.partA !== id && joint.partB !== id) || (isDriven && !joint.motor)) return [];
+
+        const { x, y, z } = joint.axis;
+
+        const main = (['x', 'y', 'z'] as const).find((axis) => Math.abs(joint.axis[axis]) > 0.999);
+
+        return main ?? '(' + [x, y, z].map((value) => Number(value.toFixed(2))).join(', ') + ')';
+    });
+
+    return names.filter((name, i) => names.indexOf(name) === i);
+}
+
+/** What to tell an agent whose driver has no motor about the axis to measure. Undefined when it has one. */
+function explainDriver(design: CompiledDesign, { part, driver, axis }: TestPlan) {
+
+    if (!driver || $$metrics.isDriven(design, driver, axis)) return undefined;
+
+    const body = design.parts.find(({ id }) => id === driver);
+
+    if (!body) throw new DesignFormatError('Missing driver part ' + driver);
+
+    const axes = body.motion === 'fixed' ? [] : turningAxes(design, driver, true);
+
+    const reason = body.motion === 'fixed' ? driver + ' is a fixed part' : axes.length ? driver + ' turns about ' + axes.join(' and ') : 'no motor turns ' + driver;
+
+    return (
+        'The measured axis is ' +
+        axis +
+        ', but ' +
+        reason +
+        '. Nothing was measured along ' +
+        axis +
+        ' and no turns were counted. The motion of every part is listed as usual. Leave out the driver to measure ' +
+        part +
+        ' along ' +
+        axis +
+        (axes.length === 1 && axes[0].length === 1 ? ', or measure along ' + axes[0] + ' to count turns.' : '.')
+    );
+}
+
+/** What to tell an agent whose part turned, but not about the measured axis. A sweep of zero looks as if it stood still. */
+function explainSweep(design: CompiledDesign, { metrics, motion }: ProbeResult, { part, driver, axis }: TestPlan) {
+
+    const turned = motion.find((item) => item.part === part)?.peakRotationDeg ?? 0;
+
+    const sweep = metrics.find(({ metric }) => metric === 'sweep')?.value ?? 0;
+
+    // With a driver the sweep belongs to whole turns of it. And a vehicle that leans on a slope turns a little too.
+    if (driver || turned < 30 || sweep > turned / 10) return undefined;
+
+    const axes = turningAxes(design, part, false);
+
+    return (
+        part +
+        ' turned by up to ' +
+        turned +
+        '°, but not about the measured axis ' +
+        axis +
+        (axes.length ? '. Its joints turn about ' + axes.join(' and ') : '') +
+        '. The sweep only counts turns about ' +
+        axis +
+        '.'
+    );
+}
+
 /**
  * Simulates a compiled draft without saving an iteration, so an agent can test
  * a change before it finishes. Frozen tests are measured and judged when the
@@ -322,15 +452,30 @@ async function probe(context: HarnessContext, design: CompiledDesign, input: Pro
     const config: SimulationConfig =
         official && task.simulation ? task.simulation : { timeStep: 1 / 120, steps: Math.round(seconds * 120), trackPartId: input.part ?? task.simulation?.trackPartId };
 
+    const explored = input.part ? measured : undefined;
+
+    // An agent that explores gets the motion anyway, because asking again costs more time than the simulation. Frozen tests still refuse in measure().
+    const refusal = explored && explainDriver(design, explored);
+
     const simulation = await runPhysics(context, design, environment, config, { signal });
 
-    if (measured) simulation.frames[simulation.frames.length - 1].measurements.push(...$$metrics.measure(design, simulation, measured));
+    if (measured && !refusal) simulation.frames[simulation.frames.length - 1].measurements.push(...$$metrics.measure(design, simulation, measured));
 
     if (official) measureCourse(simulation, design, { objectives, environment });
 
     const evaluation = official && objectives.length ? $$evaluation.evaluate(simulation, objectives, { tests }) : undefined;
 
-    return { simulation, metrics: $$metrics.calculate(simulation), motion: summarizeMotion(design, simulation), evaluation, tests: official ? tests : undefined };
+    const result: ProbeResult = {
+        simulation,
+        metrics: $$metrics.calculate(simulation),
+        motion: summarizeMotion(design, simulation),
+        evaluation,
+        tests: official ? tests : undefined,
+    };
+
+    const note = refusal ?? (explored && explainSweep(design, result, explored));
+
+    return note ? { ...result, note } : result;
 }
 
 async function savedDesign(context: Workspace, revision: string): Promise<CompiledDesign> {
@@ -650,6 +795,14 @@ async function optimize(context: HarnessContext, options: Optimization) {
         return { evidence, clearance };
     }
 
+    /** Whether other checks were frozen since they were read. A designer can start while the planner still reads the message. */
+    async function isOutdated() {
+
+        const { checkSet } = await $$experiment.get(context);
+
+        return checkSet?.number !== experiment.checkSet?.number;
+    }
+
     /** Takes over the targets the user changed during the attempt. False when they left nothing to measure. */
     async function reload() {
 
@@ -737,7 +890,9 @@ async function optimize(context: HarnessContext, options: Optimization) {
 
                     const found = await options.adopt?.();
 
-                    if (found === 'unread' || (found === 'changed' && !(await reload()))) {
+                    const isNew = await isOutdated();
+
+                    if (found === 'unread' || (isNew && !(await reload()))) {
 
                         isUnchecked = true;
 
@@ -751,7 +906,7 @@ async function optimize(context: HarnessContext, options: Optimization) {
                         live: options.live,
                         signal: options.signal,
                         // The draft was simulated for the checks before a change.
-                        simulation: early?.design === design && found !== 'changed' ? early.simulation : undefined,
+                        simulation: early?.design === design && !isNew ? early.simulation : undefined,
                     });
 
                     evaluated = true;
@@ -816,7 +971,12 @@ async function optimize(context: HarnessContext, options: Optimization) {
                 {
                     draft: attempt === 1 ? options.draft : undefined,
                     simulate: simulateDraft,
-                    unedited: () => (isRescored = Boolean(experiment.checkSet && saved && !best)),
+                    unedited: async () => {
+
+                        if ((await isOutdated()) && !(await reload())) return false;
+
+                        return (isRescored = Boolean(experiment.checkSet && saved && !best));
+                    },
                 },
             );
 
@@ -851,6 +1011,26 @@ async function optimize(context: HarnessContext, options: Optimization) {
     return evaluatedAny;
 }
 
+// Neither depends on the course, so a designer can start by them before the course is frozen.
+const vehicleRules =
+    'Ground Y=0 supplied. Forward +X, up +Y. Use dynamic chassis and motorized wheels, centers at axle anchors. Use identity rotations and cylinders centered about local Z. For axis +Z and chassis A, negative wheel B angular velocity drives forward. Place tire bottoms at Y=0.001 m. Connect all parts. No extra ground.';
+
+const courseRules =
+    'Drive up the ramp and finish on the platform with the chassis at least 0.3 m past its edge. Aim for 100 mm radius wheels with four powered joints and enough torque for the climb. Avoid excessive speed at the crest.';
+
+const atStart = ' Start the chassis at X=Z=0. ';
+
+/** What a vehicle needs whatever its course will look like. */
+const drivingRules = () => 'Tracked part id: chassis. ' + vehicleRules + atStart + courseRules;
+
+/** What the designer has to know about the checks as they are frozen now. Undefined when nothing can be measured. */
+function brief(experiment: Experiment) {
+
+    const { task, objectives } = experiment;
+
+    return task.simulation && objectives.length ? briefOf(experiment, task.simulation).instructions : undefined;
+}
+
 /** What the designer has to know about the checks. */
 function briefOf(experiment: Experiment, config: SimulationConfig) {
 
@@ -860,10 +1040,7 @@ function briefOf(experiment: Experiment, config: SimulationConfig) {
 
     if (hasCourse(experiment)) {
 
-        brief.instructions +=
-            ' Start the chassis at X=Z=0. Frozen course boxes in metres, quaternion rotations: ' +
-            JSON.stringify(experiment.environment.objects) +
-            '. Drive up the ramp and finish on the platform with the chassis at least 0.3 m past its edge. Aim for 100 mm radius wheels with four powered joints and enough torque for the climb. Avoid excessive speed at the crest.';
+        brief.instructions += atStart + 'Frozen course boxes in metres, quaternion rotations: ' + JSON.stringify(experiment.environment.objects) + '. ' + courseRules;
     }
 
     return brief;
@@ -890,7 +1067,7 @@ function testBrief(config: SimulationConfig, objectives: Experiment['objectives'
               (tests.driver ? 'Motorized input part ID ' + tests.driver + '. Each full input revolution must move the output back and forth. ' : '') +
               'Use the exact measured IDs. Include finished product geometry and physical connections. '
             : config.trackPartId === 'chassis'
-              ? 'Ground Y=0 supplied. Forward +X, up +Y. Use dynamic chassis and motorized wheels, centers at axle anchors. Use identity rotations and cylinders centered about local Z. For axis +Z and chassis A, negative wheel B angular velocity drives forward. Place tire bottoms at Y=0.001 m. Connect all parts. No extra ground.'
+              ? vehicleRules
               : '');
 
     return { summary, instructions };
@@ -943,6 +1120,8 @@ async function exportDesign(
 export const $$harness = {
     validateBinding,
     design,
+    brief,
+    drivingRules,
     plan,
     readTrip,
     optimize,

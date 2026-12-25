@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { lstat, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import type { StressAnswer, StressProblem } from '@repo/physics';
+import { $$stress, type StressAnswer, type StressProblem } from '@repo/physics';
 import {
     DesignFormatError,
     type DesignPreview,
@@ -19,7 +19,7 @@ import {
 
 import { createCalculation } from './calculation.ts';
 import { $$experiment, type Workspace } from './experiment.ts';
-import { readFaces, suggestStress } from './stress-setup.ts';
+import { holdFirmly, readFaces, settlePoints, suggestStress } from './stress-setup.ts';
 
 const FILE = 'stress.json';
 
@@ -84,12 +84,15 @@ function strengthOf({ material }: ModelPart, { grade, allowance = 1 }: Pick<Stre
     };
 }
 
-/** Changes whenever the result of a test could: with the shape, the weight and the strength, but not with the colour. */
+/** Raise this when the calculation gives other figures for the same part and test, so that saved tests count as outdated. */
+const CALCULATION = 2;
+
+/** Changes whenever the result of a test could: with the calculation, the shape, the weight and the strength, but not with the colour. */
 const fingerprintOf = (part: ModelPart, test: Pick<StressTest, 'grade' | 'allowance'>) => {
 
     const found = test.grade ?? gradeFor(part.material.name)?.id;
 
-    return hash([part.mesh.vertices.map(({ x, y, z }) => [x, y, z]), part.mesh.triangles, part.material.density, found]);
+    return hash([CALCULATION, part.mesh.vertices.map(({ x, y, z }) => [x, y, z]), part.mesh.triangles, part.material.density, found]);
 };
 
 function report(record: StressRecord, model: Model): StressReport {
@@ -292,7 +295,7 @@ async function open(workspace: Workspace, id: string, { model, signal, isTeam }:
     const saved = report(record, current);
 
     // The part that was tested is gone, so its colours cannot be drawn on the new one.
-    if (saved.stale) throw new DesignFormatError('The part has changed since this test. Run it again.');
+    if (saved.stale) throw new DesignFormatError('The part or the calculation has changed since this test. Run it again.');
 
     const { field } = await solve(findPart(current, record.partId), record, { signal, isTeam });
 
@@ -317,10 +320,29 @@ async function suggest(workspace: Workspace, partId: string, { model }: Options 
     return suggestStress(current, partId, gravity);
 }
 
+/** A test by somebody who cannot click on the part: points that miss it a little go to the nearest face. */
+function settle(test: StressTest, model: Model) {
+
+    return settlePoints(findPart(model, test.partId), test);
+}
+
+/** Another try at a test that was refused because its holds leave the part free to move. Absent for every other error, and when nothing is left to hold. */
+async function hold(workspace: Workspace, test: StressTest, error: unknown, { model }: Options = {}) {
+
+    if (!$$stress.isLoose(error)) return undefined;
+
+    const current = await modelOf(workspace, model);
+
+    const firm = holdFirmly(findPart(current, test.partId), test, (await suggest(workspace, test.partId, { model: current })).holds);
+
+    // The reason names the way the part was free to move.
+    return firm && { test: firm.test, note: error.message.split(' under this load')[0] + ' with these holds, so ' + firm.note };
+}
+
 /** Faces of a part, for somebody who cannot click on them. */
 async function faces(workspace: Workspace, partId: string, { model }: Options = {}) {
 
     return readFaces(findPart(await modelOf(workspace, model), partId).mesh);
 }
 
-export const $$stressTest = { list, run, open, remove, suggest, faces } as const;
+export const $$stressTest = { list, run, open, remove, suggest, faces, settle, hold } as const;

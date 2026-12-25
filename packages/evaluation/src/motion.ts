@@ -23,6 +23,15 @@ function angles({ frames }: SimulationResult, id: string, axis: TestPlan['axis']
     });
 }
 
+/** Whether a motor turns this part about the axis. Without one, its turns and what they do to the output cannot be counted. */
+export function isDriven({ joints, parts }: CompiledDesign, driver: string, axis: TestPlan['axis']) {
+
+    return (
+        joints.some((j) => j.type === 'revolute' && j.motor && (j.partA === driver || j.partB === driver) && Math.abs(j.axis[axis]) > 0.999) &&
+        parts.some((p) => p.id === driver && p.motion === 'dynamic')
+    );
+}
+
 export function measure(design: CompiledDesign, result: SimulationResult, plan: TestPlan): Metrics {
 
     const { driver, axis, part, checks } = plan;
@@ -72,11 +81,7 @@ export function measure(design: CompiledDesign, result: SimulationResult, plan: 
 
     if (driver) {
 
-        if (
-            !hinges.some((j) => j.motor && (j.partA === driver || j.partB === driver) && Math.abs(j.axis[axis]) > 0.999) ||
-            !design.parts.some((p) => p.id === driver && p.motion === 'dynamic')
-        )
-            throw new DesignFormatError('Use a dynamic motor-driven ' + driver + ' about ' + axis);
+        if (!isDriven(design, driver, axis)) throw new DesignFormatError('Use a dynamic motor-driven ' + driver + ' about ' + axis);
 
         const input = angles(result, driver, axis);
 

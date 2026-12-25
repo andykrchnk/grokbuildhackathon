@@ -1,6 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
+import { $$cad, $$measure } from '@repo/cad';
+import { DesignSourceZod } from '@repo/types';
+
 import {
     changedTargetsInstructions,
     changeInstructions,
@@ -15,6 +18,8 @@ import {
     toolInstructions,
 } from './instructions.ts';
 import { suggestInstructions } from './writing.ts';
+
+process.env.CAD_RUNTIME ??= 'process';
 
 test('conversation rules keep greetings and questions free of tool use', () => {
 
@@ -117,4 +122,76 @@ test('a specialist hears of changed targets only once there are any', () => {
     assert.match(changedTargetsInstructions({ ...experiment, checkSet }), /\["140 mm tall"\].* replace what task\.requirements says\. .*height ≥140 mm, measured on part plate\.$/);
     // The user can also drop the last target.
     assert.match(changedTargetsInstructions({ ...experiment, objectives: [], checkSet }), /task\.requirements says\.$/);
+});
+
+test('the CAD calls and the short assembly in the rules build a hinge exactly as they are written there', { timeout: 60_000 }, async () => {
+
+    const helper = /^function bar\(.+$/m.exec(toolInstructions)?.[0];
+
+    const assembly = /^\{"version":1.+"hinges".+$/m.exec(toolInstructions)?.[0];
+
+    assert.ok(helper && assembly);
+    // Everybody who builds gets the calls, the lead and the specialists.
+    assert.ok(specialistInstructions.includes(helper));
+
+    // The lines from the rules: outline, direction of the planes, a cylinder along an axis, a copy that is moved, an edge.
+    const design = `
+import { drawCircle, drawRectangle, drawRoundedRectangle, makeBox, makeCylinder } from 'replicad';
+
+${helper}
+
+export function design() {
+    const crank = bar([0, 0], [30, 40], 16, 6.4, 0, 6);
+    const plate = makeBox([-20, -30, -10], [20, 12, -0.5]);
+    const foot = makeBox([-20, -34, -10], [-10, -29, 4]);
+    const base = plate
+        .fuse(makeCylinder(3, 9, [0, 0, -2]))
+        .fuse(foot.clone().translate(30, 0, 0))
+        .fuse(foot)
+        .fuse(drawRectangle(6, 4).sketchOnPlane('XZ', 28).extrude(5))
+        .fuse(drawRoundedRectangle(8, 6, 1).sketchOnPlane('YZ', 18).extrude(6))
+        .fuse(makeCylinder(2, 10, [-18, 0, -5], [-1, 0, 0]));
+    return { base, crank };
+}`;
+
+    const built = await $$cad.compileDesign($$cad.initialize(), DesignSourceZod.parse({ design, assembly: JSON.parse(assembly) }));
+
+    const span = (id: string, axis: 'x' | 'y' | 'z') => {
+
+        const values = built.parts.find((part) => part.id === id)!.mesh.vertices.map((point) => Math.round(point[axis] * 1000));
+
+        return [Math.min(...values), Math.max(...values)];
+    };
+
+    assert.deepEqual(
+        [span('crank', 'x'), span('crank', 'y'), span('crank', 'z')],
+        [
+            [-8, 38],
+            [-8, 48],
+            [0, 6],
+        ],
+    );
+    // "XZ" with an offset starts at y = -offset and grows along -Y, "YZ" along +X, the last cylinder along -X.
+    assert.deepEqual(
+        [span('base', 'x'), span('base', 'y')],
+        [
+            [-28, 24],
+            [-34, 12],
+        ],
+    );
+    // The pin turns freely in the bore.
+    assert.deepEqual(
+        $$measure.clearances(built, { limitMm: 1 }).map(({ overlap, distanceMm }) => (overlap ? 'overlap' : distanceMm.toFixed(1))),
+        ['0.2'],
+    );
+});
+
+test('the agent builds first, checks once and stops', () => {
+
+    assert.match(toolInstructions, /Your first change is one apply_edits call that fills design\.ts and assembly\.json together/);
+    assert.match(toolInstructions, /Check the finished design once, with all checks in one answer/);
+    assert.match(toolInstructions, /Then stop and reply\./);
+    // Quick, but never at the price of the checks.
+    assert.match(toolInstructions, /the frozen tests pass/);
+    assert.match(toolInstructions, /report honestly what still fails/);
 });

@@ -1,7 +1,7 @@
 import { placePoint, type Objectives, type Metrics, type SimulationResult, type Iteration, type EvaluationResult, type FailureDiagnostic, type TestPlan } from '@repo/types';
 
 import { meets } from './compare.ts';
-import { measure } from './motion.ts';
+import { isDriven, measure } from './motion.ts';
 
 function calculate({ config, frames, trackedMiddle = { x: 0, y: 0, z: 0 } }: SimulationResult): Metrics {
 
@@ -187,4 +187,4 @@ function compareIterations(previous: Iteration, current: Iteration, objectives?:
 }
 
 export const $$evaluation = { evaluate, compareIterations } as const;
-export const $$metrics = { calculate, measure } as const;
+export const $$metrics = { calculate, measure, isDriven } as const;

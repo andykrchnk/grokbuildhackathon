@@ -508,6 +508,42 @@ test('a target written during an attempt counts when that attempt is scored', { 
     assert.equal(said.filter((message) => message.startsWith('Checks for this design')).length, 2);
 });
 
+test('checks frozen while the designer works count for its version, whoever tells', { timeout: 30_000 }, async (t) => {
+
+    const { target } = await planned(t, bookEnd);
+
+    // The planner reads the message beside the designer, so the checks are newer than the ones the run began with.
+    const freeze = (tall: number) => change(target, 'Make it ' + tall + ' mm tall', height(tall + ' mm tall', tall, tall));
+
+    const { iterations, said, told } = await build(target, [140], {
+        async adopt() {
+
+            if (!(await $$experiment.get(target)).checkSet) await freeze(140);
+
+            return 'same';
+        },
+    });
+
+    assert.match(told[0], /height ≥120 mm/);
+    assert.equal(said.filter((message) => message.startsWith('Checks for this design')).length, 2);
+    assert.deepEqual(
+        iterations.map(({ checkSet, evaluation }) => [checkSet, evaluation.passed]),
+        [[2, true]],
+    );
+
+    // Nobody edits it this time, and the saved version still gets its verdict.
+    const left = await build(target, [], { edit: () => freeze(160) });
+
+    assert.deepEqual(
+        left.iterations.map(({ checkSet, evaluation }) => [checkSet, evaluation.passed]),
+        [
+            [2, true],
+            [3, false],
+        ],
+    );
+    assert.equal(left.saved.tall, 140);
+});
+
 test('a design is saved without a verdict once the user dropped every target', { timeout: 30_000 }, async (t) => {
 
     const { target } = await planned(t, { ...bookEnd, checks: bookEnd.checks.filter(({ metric }) => metric === 'height') });
