@@ -149,8 +149,9 @@ function create({ executable, model, effort, models, loginHome, apiKey, runtime,
         runAs: confined(runAs, executable),
         explain: (text, chosen) => explain(text, { apiKey, model: chosen }),
         reader: ({ model: chosen }) => createReader((text) => explain(text, { apiKey, model: chosen })),
-        talker: hostTools ? (job, send) => createTalker(job, send, (text) => explain(text, { model: job.model })) : undefined,
+        talker: hostTools ? (job, send) => createTalker(job, send, (text) => explain(text, { model: job.model }), { effort }) : undefined,
         toolName: talkName,
+        describesTools: true,
         picturesInFiles: true,
         async launch({ request, rules, cwd, scratch, model: chosen, bridge }) {
 

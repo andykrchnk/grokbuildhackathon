@@ -236,8 +236,19 @@ test.each(['observer', 'planner', 'reviewer'] as const)('a run as %s can only re
 
     expect(args[args.indexOf('--tools') + 1]).toBe('Read,Glob,Grep');
     expect(args[args.indexOf('--model') + 1]).toBe('sonnet');
-    expect(args).not.toContain('--effort');
+    expect(args[args.indexOf('--effort') + 1]).toBe('low');
     expect((await kept(claude.workspace, 'rules')).includes('preview.png')).toBe(role === 'observer');
+});
+
+test.each([undefined, 'specialist'] as const)('whoever builds thinks longer than whoever answers a question (%s)', async (role) => {
+
+    await using claude = await studio({ run: KEEP + events(INIT, END), request: { role } });
+
+    await claude.work();
+
+    const args = (await kept(claude.workspace, 'args')).split('\n');
+
+    expect(args[args.indexOf('--effort') + 1]).toBe('medium');
 });
 
 test('a program gets nothing but the answer, and people get everything', async () => {

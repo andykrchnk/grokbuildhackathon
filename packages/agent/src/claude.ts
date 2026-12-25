@@ -5,7 +5,7 @@ import Anthropic from '@anthropic-ai/sdk';
 
 import type { AgentEvent, AgentModel, AgentRequest } from '@repo/types';
 
-import { CUT_OFF, STEP_LIMIT, equip, leadWith, notesAfter, openingMessage, runFileTool, systemPrompt, useTool, writingStatus, type ToolAnswer } from './files.ts';
+import { CUT_OFF, STEP_LIMIT, designNow, equip, leadWith, notesAfter, openingMessage, runFileTool, systemPrompt, useTool, writingStatus, type ToolAnswer } from './files.ts';
 import { AgentError, type AgentProvider, type AskInput, type HostTool, type RunOptions } from './index.ts';
 
 type ClaudeOptions = {
@@ -229,7 +229,7 @@ function create({
                 eager_input_streaming: true,
             }));
 
-            const messages: Anthropic.Beta.BetaMessageParam[] = [{ role: 'user', content: [{ type: 'text', text: openingMessage(request) }] }];
+            const messages: Anthropic.Beta.BetaMessageParam[] = [{ role: 'user', content: [{ type: 'text', text: openingMessage(request) + (await designNow(root, request)) }] }];
 
             let cutOff = 0;
 
@@ -256,7 +256,7 @@ function create({
                         thinking: { type: 'adaptive', display: 'titles' },
                         output_config: { effort },
                         cache_control: { type: 'ephemeral' },
-                        system: systemPrompt(request),
+                        system: systemPrompt(request, lent),
                         tools,
                         messages,
                     },

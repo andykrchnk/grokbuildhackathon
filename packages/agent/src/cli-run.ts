@@ -7,7 +7,7 @@ import { openChannel } from './channel.ts';
 import { makeFolder, removeFolder } from './cli-folder.ts';
 import { minutes, type CliProblems } from './cli-problems.ts';
 import { give, lend, start, takeBack, type Program } from './cli-process.ts';
-import { equip, LAST_ROUNDS, notesAfter, openingMessage, STEP_LIMIT, useTool } from './files.ts';
+import { changesWithHost, designNow, equip, LAST_ROUNDS, notesAfter, openingMessage, STEP_LIMIT, useTool } from './files.ts';
 import { openBridge, SERVER, type Bridge, type BridgeAnswer } from './host-bridge.ts';
 
 import type { AgentError } from './agent-error.ts';
@@ -46,6 +46,8 @@ export interface Talker extends Reader {
     say(message: string): void;
     /** How many rounds of tool calls the model has started. */
     rounds(): number;
+    /** Nothing came for a moment. Returns what the model said, when it is a complete sentence. Only for a tool that sends text in pieces. */
+    pause?(): Iterable<Shown>;
 }
 
 /** What a tool gets to work on. */
@@ -95,6 +97,8 @@ type RunnerOptions = {
     talker?(job: Job, send: (message: object) => void): Talker;
     /** How the model calls a tool of the host. */
     toolName?(name: string): string;
+    /** The tool shows its model only the names of the host's tools, so the model needs their inputs from the rules. */
+    describesTools?: boolean;
     /** The model only sees pictures that it reads from a file, not the ones in the result of a tool. */
     picturesInFiles?: boolean;
     model?: string;
@@ -127,6 +131,15 @@ const CONNECT_TIME = 60_000;
 /** A line that the tool wrote before it called the host has arrived by then. */
 const PIPE_TIME = 20;
 
+/**
+ * A model says what it will do and then writes a whole design into the arguments of a call, which takes half a minute
+ * without a sign. After so much silence, people see what it said. The other roles are read as a whole, like the report
+ * of a specialist.
+ */
+const PAUSE_TIME = 1200;
+
+const PAUSE = Symbol('pause');
+
 /** Roles whose answer a program reads, mostly as JSON. Whatever the model says before it would only be in the way. */
 const READ_BY_PROGRAM: ReadonlySet<AgentRequest['role']> = new Set(['planner', 'reviewer', 'observer', 'repair'] as const);
 
@@ -148,7 +161,7 @@ function parseEvent(line: string): CliEvent | undefined {
 }
 
 /** The rules of a session, for a tool that works with its own file tools and full paths. */
-export function sessionRules({ role, instructions, visualReview }: AgentRequest, cwd: string) {
+export function sessionRules({ role, instructions, visualReview }: AgentRequest, cwd: string, tools: readonly Pick<HostTool, 'name'>[] = []) {
 
     if (role === 'observer') return instructions + ' Read ' + join(cwd, 'preview.png') + ' first.';
 
@@ -158,7 +171,8 @@ export function sessionRules({ role, instructions, visualReview }: AgentRequest,
         instructions +
         (visualReview
             ? ' First use Read on ' + join(cwd, 'preview.png') + ' to see the rendered design. Only edit '
-            : ' Use the built-in write tool directly for edits. Use the requested sketch files if instructed. Final source files are ') +
+            : (changesWithHost(tools) ? ' Change the design with apply_edits.' : ' Use the built-in write tool directly for edits.') +
+              ' Use the requested sketch files if instructed. Final source files are ') +
         join(cwd, 'design.ts') +
         ' and ' +
         join(cwd, 'assembly.json') +
@@ -167,7 +181,7 @@ export function sessionRules({ role, instructions, visualReview }: AgentRequest,
 }
 
 /** What the model has to know about the tools of the host. `mark` starts every message that comes with their results. */
-function hostRules(tools: readonly HostTool[], toolName: (name: string) => string, cwd: string, mark: string) {
+function hostRules(tools: readonly HostTool[], toolName: (name: string) => string, cwd: string, mark: string, describes: boolean) {
 
     const [first] = tools;
 
@@ -183,6 +197,13 @@ function hostRules(tools: readonly HostTool[], toolName: (name: string) => strin
             ' as ' +
             toolName(first.name) +
             ', and the others the same way.',
+        // Looking them up takes a whole answer of the model, and it thinks through the design once more after it.
+        ...(describes
+            ? [
+                  '- Their descriptions and inputs, complete, as a search for tools would return them. You have them now, so never look one up: your first answer can already call a tool.',
+                  ...tools.map(({ name, description, inputSchema }) => JSON.stringify({ tool: name, description, inputSchema })),
+              ]
+            : []),
         '- Besides them use only your tools for files, inside ' +
             cwd +
             '. Nothing else on this computer or in this account belongs to the work: no other MCP server, no terminal, no web, no other agents, no change of your mode.',
@@ -201,6 +222,7 @@ export function createRunner({
     reader: createReader,
     talker: createTalker,
     toolName = (name) => name,
+    describesTools = false,
     picturesInFiles = false,
     model,
     runAs,
@@ -240,7 +262,7 @@ export function createRunner({
         const gone = new AbortController();
 
         /** What people see: lines of the tool, and events of the tools it called here. */
-        const items = openChannel<string | AgentEvent>();
+        const items = openChannel<string | AgentEvent | typeof PAUSE>();
 
         let scratch: string | undefined;
 
@@ -380,7 +402,17 @@ export function createRunner({
                     },
                 });
 
-            const job: Job = { request, rules: sessionRules(request, cwd) + (talks ? hostRules(lent, toolName, cwd, mark) : ''), cwd, scratch, model: chosen, bridge };
+            // Read while the folder still belongs to the server.
+            const files = talks ? await designNow(cwd, request) : '';
+
+            const job: Job = {
+                request,
+                rules: sessionRules(request, cwd, lent) + (talks ? hostRules(lent, toolName, cwd, mark, describesTools) : ''),
+                cwd,
+                scratch,
+                model: chosen,
+                bridge,
+            };
 
             const { args, env, input, folder = cwd } = await launch(job);
 
@@ -413,6 +445,8 @@ export function createRunner({
             let heard = false;
 
             let leaving = false;
+
+            let pause: ReturnType<typeof setTimeout> | undefined;
 
             const close = () => {
 
@@ -456,7 +490,7 @@ export function createRunner({
             }
 
             yield { ...base(), type: 'agent.started' };
-            talker?.open(openingMessage(request));
+            talker?.open(openingMessage(request) + files);
 
             for await (const item of items.read()) {
 
@@ -464,11 +498,25 @@ export function createRunner({
 
                 if (limit) break;
 
+                if (item === PAUSE) {
+
+                    for (const shown of talker?.pause?.() ?? []) yield { ...shown, ...base() };
+                    continue;
+                }
+
                 if (typeof item !== 'string') {
 
                     yield item;
                     continue;
                 }
+
+                if (pause) {
+
+                    clearTimeout(pause);
+                    timers.delete(pause);
+                }
+
+                if (talker?.pause && !request.role) pause = after(PAUSE_TIME, () => items.push(PAUSE));
 
                 output ||= item.trim() !== '';
 

@@ -14,7 +14,8 @@ import type { CliEvent, Ending, Job, Shown, Talker } from './cli-run.ts';
 
 const PREFIX = SERVER + '__';
 
-export const talkName = (name: string) => PREFIX + name + ' (look up its input with your search for MCP tools first)';
+/** On a Mac the CLI has a tool that wants the two names apart. */
+export const talkName = (name: string) => PREFIX + name + ', or ' + name + ' in the namespace ' + SERVER;
 
 /** A list of parts with their positions is longer than the 20 kB it reads otherwise. */
 export const TALK_ENVIRONMENT = { GROK_MAX_MCP_OUTPUT_BYTES: '200000' };
@@ -25,11 +26,12 @@ export function talkArguments({ model, effort, ...access }: Task): string[] {
 
     return [
         ...limitArguments({ ...access, server: SERVER }),
-        ...(effort ? ['--reasoning-effort', effort] : []),
         'agent',
         // A shared process would outlive the run.
         '--no-leader',
         ...(model ? ['--model', model] : []),
+        // On a Mac the CLI ignores this for a conversation, so `adjust` sets it there once more.
+        ...(effort ? ['--reasoning-effort', effort] : []),
         'stdio',
     ];
 }
@@ -74,6 +76,9 @@ const MAX_REFUSALS = 10;
 const REFUSED =
     'That is not available here and will not be. Use only your file tools inside the design folder and the tools of the MCP server ' + SERVER + ', and go on with the work.';
 
+/** The option of a conversation for how long the model thinks. */
+const EFFORT = 'reasoning_effort';
+
 /** JSON-RPC for a method that this side does not have. */
 const UNKNOWN_METHOD = -32601;
 
@@ -91,12 +96,17 @@ const reasonsIn = (error: unknown) => {
     return [field(error, 'message'), data, field(data, 'message')].map(textOf).filter(Boolean);
 };
 
-export function createTalker({ request, rules, cwd, bridge }: Job, send: (message: object) => void, explain: (text: string) => AgentError | undefined): Talker {
+export function createTalker(
+    { request, rules, cwd, bridge }: Job,
+    send: (message: object) => void,
+    explain: (text: string) => AgentError | undefined,
+    { effort }: { effort?: string } = {},
+): Talker {
 
     const calls = new Map<unknown, { callId: string; tool: string }>();
 
     /** What to do with the answers that are still open. */
-    const asked = new Map<unknown, (result: unknown) => void>();
+    const asked = new Map<unknown, { then: (result: unknown) => void; otherwise?: () => void }>();
 
     let questions = 0;
 
@@ -124,11 +134,12 @@ export function createTalker({ request, rules, cwd, bridge }: Job, send: (messag
 
     let answer = '';
 
-    function ask(method: string, params: object, then: (result: unknown) => void) {
+    /** An error ends the run, unless `otherwise` says how to go on without the answer. */
+    function ask(method: string, params: object, then: (result: unknown) => void, otherwise?: () => void) {
 
         const id = ++questions;
 
-        asked.set(id, then);
+        asked.set(id, { then, otherwise });
         send({ jsonrpc: '2.0', id, method, params });
     }
 
@@ -159,6 +170,15 @@ export function createTalker({ request, rules, cwd, bridge }: Job, send: (messag
         prompt(message);
     }
 
+    /** Sets how long the model thinks, which is most of the time a design takes. A model without that choice works as it is. */
+    function adjust(options: unknown, then: () => void) {
+
+        const offered = Array.isArray(options) ? options.find((option) => field(option, 'id') === EFFORT) : undefined;
+
+        if (!effort || !offered || field(offered, 'currentValue') === effort) return then();
+        ask('session/set_config_option', { sessionId, configId: EFFORT, value: effort }, then, then);
+    }
+
     function open(message: string) {
 
         ask('initialize', { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } }, () => {
@@ -168,7 +188,7 @@ export function createTalker({ request, rules, cwd, bridge }: Job, send: (messag
             ask('session/new', { cwd, mcpServers: servers, _meta: { rules, agentProfile: profile(Boolean(request.role)) } }, (result) => {
 
                 sessionId = field(result, 'sessionId');
-                say(message);
+                adjust(field(result, 'configOptions'), () => say(message));
             });
         });
     }
@@ -197,6 +217,12 @@ export function createTalker({ request, rules, cwd, bridge }: Job, send: (messag
         }
 
         text = '';
+    }
+
+    /** Half a sentence waits for the rest of it. */
+    function* pause() {
+
+        if (/[.!?:…。！？]["')\]*_]*\s*$/.test(text)) yield* flush();
     }
 
     // Never forward reasoning, raw tool arguments, outputs or provider diagnostics.
@@ -270,15 +296,16 @@ export function createTalker({ request, rules, cwd, bridge }: Job, send: (messag
             return;
         }
 
-        const then = asked.get(event.id);
+        const question = asked.get(event.id);
 
-        if (!then) return;
+        if (!question) return;
         asked.delete(event.id);
         yield* flush();
 
-        if (event.error) ended = explain(reasonsIn(event.error).join('\n')) ?? 'failed';
-        else then(event.result);
+        if (!event.error) question.then(event.result);
+        else if (question.otherwise) question.otherwise();
+        else ended = explain(reasonsIn(event.error).join('\n')) ?? 'failed';
     }
 
-    return { read, answer: () => answer, ending: () => ended, open, say, rounds: () => rounds };
+    return { read, answer: () => answer, ending: () => ended, open, say, pause, rounds: () => rounds };
 }

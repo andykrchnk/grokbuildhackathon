@@ -272,7 +272,9 @@ const hostTool = (name: string, run: HostTool['run'] = async () => ({ text: 'ok'
     ...more,
 });
 
-const OPENING = JSON.stringify({ task: { requirements: 'Make a car' } });
+const OPENING =
+    JSON.stringify({ task: { requirements: 'Make a car' } }) +
+    '\n\ndesign.ts and assembly.json are still empty, so there is nothing to read or to search for. A new design starts with the call that writes them.';
 
 for (const wire of WIRES) {
 

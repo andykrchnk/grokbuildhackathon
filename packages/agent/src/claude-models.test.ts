@@ -100,6 +100,11 @@ test('the opening message offers no command, because Claude has only tools to wo
 
     const [first] = body.messages as { content: { text: string }[] }[];
 
-    expect(Object.keys(JSON.parse(first?.content[0]?.text ?? '{}'))).toEqual(['task']);
-    expect(first?.content[0]?.text).not.toContain('engine');
+    const text = first?.content[0]?.text ?? '';
+
+    const [request, files] = text.split('\n\n');
+
+    expect(Object.keys(JSON.parse(request ?? '{}'))).toEqual(['task']);
+    expect(files).toBe('design.ts and assembly.json are still empty, so there is nothing to read or to search for. A new design starts with the call that writes them.');
+    expect(text).not.toContain('engine');
 });

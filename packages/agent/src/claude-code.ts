@@ -52,7 +52,10 @@ const PERSONAL = ['pro', 'max'];
 /** On a server for everybody it cannot start the program that searches files, so there it only reads them. */
 const toolsFor = (role: unknown, hosted: boolean | undefined) => ['Read', ...(role ? [] : ['Write', 'Edit']), ...(hosted ? [] : ['Glob', 'Grep'])].join(',');
 
-async function launch({ request, rules, scratch, model, effort, bridge, hosted }: Parameters<CliDefinition['launch']>[0]) {
+/** Its own default thinks longer. The roles beside the design answer one short question, and most of their answers are checked by a program. */
+const effortFor = (role: unknown) => (role && role !== 'specialist' ? 'low' : 'medium');
+
+async function launch({ request, rules, scratch, model, effort = effortFor(request.role), bridge, hosted }: Parameters<CliDefinition['launch']>[0]) {
 
     // Everybody on the computer can read the arguments of a program, and these rules can hold the whole design.
     const file = join(scratch, 'rules.txt');
@@ -87,7 +90,8 @@ async function launch({ request, rules, scratch, model, effort, bridge, hosted }
             // A conversation has as many turns as messages, and its rounds are counted here.
             ...(bridge ? await connect(bridge, scratch) : ['--max-turns', String(MAX_TURNS)]),
             ...(model ? ['--model', model] : []),
-            ...(effort ? ['--effort', effort] : []),
+            '--effort',
+            effort,
             '--append-system-prompt-file',
             file,
         ],
