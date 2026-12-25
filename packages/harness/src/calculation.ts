@@ -14,7 +14,7 @@ export class BusyError extends DesignFormatError {}
 /** What one worker does, how much of the server it may take and what a person reads when it does not work out. */
 export interface CalculationKind {
     worker: URL;
-    /** Milliseconds one calculation may take. */
+    /** Milliseconds one calculation may take. The time when the computer sleeps does not count. */
     timeLimit: number;
     /** Megabytes for its JavaScript objects. Buffers and the physics engine come on top. */
     heap: number;
@@ -40,6 +40,9 @@ const PATIENCE = 120_000;
 const MOST_OUTPUT = 96 * 1024 * 1024;
 
 const MOST_LOG = 10_000;
+
+/** In how many steps the time limit of a calculation is counted. */
+const STEPS = 60;
 
 /** Bytes of memory that everything on this server shares. */
 function memoryOfServer() {
@@ -168,7 +171,14 @@ async function run<Piece>(kind: CalculationKind, problem: unknown, { signal, onP
     child.on('error', ({ message }) => reject(new Error('The calculation could not start: ' + message)));
     child.on('close', (_, killedBy) => resolve(killedBy));
 
-    const timer = setTimeout(stop, kind.timeLimit, 'time');
+    // One timer for the whole limit goes by the clock. A laptop that slept would stop the calculation as soon as
+    // it wakes up, although it had no time to work. Of many short steps, sleep only delays the one it falls into.
+    let left = STEPS;
+
+    const timer = setInterval(() => {
+
+        if (--left === 0) stop('time');
+    }, kind.timeLimit / STEPS);
 
     signal?.addEventListener('abort', cancel, { once: true });
 
@@ -185,7 +195,7 @@ async function run<Piece>(kind: CalculationKind, problem: unknown, { signal, onP
         if (killedBy && !stopped) throw new DesignFormatError(kind.outOfMemory);
     } finally {
 
-        clearTimeout(timer);
+        clearInterval(timer);
         signal?.removeEventListener('abort', cancel);
     }
 

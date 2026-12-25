@@ -115,6 +115,23 @@ test('a calculation that takes too long is stopped and makes room', async (t) =>
     await assert.rejects(patient({}, { signal: controller.signal }), /changed my mind/);
 });
 
+test('the time when the computer sleeps does not count', { timeout: 30_000 }, async (t) => {
+
+    const { root, calculate } = await kind(t, `print({ piece: 'started' }); await seen(problem.file); print({ answer: 'done' });`, { timeLimit: 2000 });
+
+    const file = join(root, 'go');
+
+    const onPiece = () => {
+
+        // Like a laptop that was closed: nothing here runs, and the clock is past the limit when it goes on.
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2200);
+        // The rest of the work takes a moment after that.
+        setTimeout(() => void writeFile(file, ''), 50);
+    };
+
+    assert.equal(await calculate({ file }, { onPiece }), 'done');
+});
+
 test('a calculation gets none of the settings of the server', async (t) => {
 
     process.env.CALCULATION_SECRET = 'secret';
