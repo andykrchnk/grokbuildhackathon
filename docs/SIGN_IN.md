@@ -79,7 +79,7 @@ Then open `https://<your-domain>` in a private window and sign in with each serv
 
 Read `https://<your-domain>/privacy` too. It says that the server and its database run at Railway and sends questions to the issues of this repository. If that is not true for your server, change the text in `apps/web/src/pages/privacy/ui/Privacy.tsx`.
 
-The files for search engines and AI tools in `apps/web/public` name `https://tendon.oryks.org`: `robots.txt`, `sitemap.xml`, `llms.txt` and `llms-full.txt`. Put your own address there, or delete them, and build the web app with it in `VITE_SITE_URL`.
+The files for search engines and AI tools in `apps/web/public` name `https://tendon.oryks.org`: `robots.txt`, `sitemap.xml`, `llms.txt` and `llms-full.txt`. Put your own address there, or delete them, and build the web app with it in `VITE_SITE_URL`. The file `google3aceae8ae9bab5c8.html` beside them only proves to Google Search Console who owns that address. Delete it, or replace it with your own.
 
 ## When it does not work
 

@@ -72,6 +72,7 @@ describe('http', () => {
             ['llms.txt', /^text\/plain; ?charset=utf-8$/i],
             ['llms-full.txt', /^text\/plain; ?charset=utf-8$/i],
             ['sitemap.xml', /^(text|application)\/xml\b/i],
+            ['google3aceae8ae9bab5c8.html', /^text\/html\b/i],
         ] as const) {
 
             const response = await handle(new Request('http://app.example.com/' + name));

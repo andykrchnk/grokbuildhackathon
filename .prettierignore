@@ -6,3 +6,5 @@ skills-lock.json
 .agents/skills/emil-design-eng/
 .agents/skills/break-ui/
 .agents/skills/fix-layout-shift/
+# Google compares this file with the one it handed out.
+apps/web/public/google*.html
