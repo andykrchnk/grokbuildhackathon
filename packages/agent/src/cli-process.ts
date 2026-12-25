@@ -1,10 +1,11 @@
 import { spawn, spawnSync, type ChildProcessByStdio } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { lchown, lstat, mkdir, readdir } from 'node:fs/promises';
+import { constants, existsSync, readdirSync, readFileSync } from 'node:fs';
+import { lchown, lstat, mkdir, open, readdir } from 'node:fs/promises';
 import { userInfo } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 
+import { AgentError } from './agent-error.ts';
 import { openChannel } from './channel.ts';
 import { makeFolder, removeFolder, removeFolders } from './cli-folder.ts';
 import { $$memory } from './cli-memory.ts';
@@ -468,30 +469,96 @@ export async function give(folder: string, user: RunAs) {
     }
 }
 
-/** How many runs work in a folder right now. The agents of a team share one. */
-const guests = new Map<string, number>();
+/** Who works in a folder right now, one entry for each run. The agents of a team share one. */
+const guests = new Map<string, RunAs[]>();
+
+/** The last change of each folder. Two at the same time would leave a mixture of both. */
+const changes = new Map<string, Promise<void>>();
+
+/** The folders that two users can enter. */
+const shared = new Set<string>();
+
+const isSame = (one: RunAs, other: RunAs) => one.uid === other.uid && one.gid === other.gid;
+
+/** Sets who may enter a folder. Never through a link that a tool could have left in its place. */
+async function allow(folder: string, mode: number) {
+
+    const handle = await open(folder, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+
+    try {
+
+        await handle.chmod(mode);
+    } finally {
+
+        await handle.close();
+    }
+}
+
+/** Makes the folder belong to those who work in it now. */
+async function settle(folder: string) {
+
+    const host = { uid: process.getuid?.() ?? 0, gid: process.getgid?.() ?? 0 };
+
+    const [owner = host, ...others] = guests.get(folder) ?? [];
+
+    // `lend` lets no third one in.
+    const second = others.find((user) => !isSame(user, owner));
+
+    // Whoever stays keeps access at every moment: the group comes before the way in, and the owner before it closes.
+    await give(folder, { uid: owner.uid, gid: (second ?? owner).gid });
+
+    if (second && !shared.has(folder)) {
+
+        await allow(folder, 0o770);
+        shared.add(folder);
+    } else if (!second && shared.delete(folder)) await allow(folder, 0o700);
+}
+
+/** One after the other, each with the users of the moment it starts. */
+async function settleInTurn(folder: string) {
+
+    const change = (changes.get(folder) ?? Promise.resolve()).catch(() => {}).then(() => settle(folder));
+
+    changes.set(folder, change);
+
+    try {
+
+        await change;
+    } finally {
+
+        if (changes.get(folder) === change) changes.delete(folder);
+    }
+}
 
 /** Hands the folder of a run to the user of the tool, until `takeBack`. */
 export async function lend(folder: string, user: RunAs) {
 
-    guests.set(folder, (guests.get(folder) ?? 0) + 1);
-    await give(folder, user);
+    const users = guests.get(folder) ?? [];
+
+    const others = users.filter((guest) => !isSame(guest, user));
+
+    // Two tools of one team are two system users. A file has room for one more than its owner, which is its group.
+    // Whoever comes third never gets into the list, so the two in it are not disturbed and another AI can take its task.
+    if (others.length === users.length && others.some((guest) => !isSame(guest, others[0]!)))
+        throw new AgentError('Only two different sign-ins of command line tools can work on one design at a time.');
+
+    guests.set(folder, [...users, user]);
+    await settleInTurn(folder);
 }
 
-/** Once the last run is done, the host owns the folder again, out of reach of other runs of the same user. */
-export async function takeBack(folder: string) {
+/** Once the last run of this user is done, the folder is out of its reach again. After the last of all it belongs to the host. */
+export async function takeBack(folder: string, user: RunAs) {
 
-    const left = (guests.get(folder) ?? 1) - 1;
+    const users = guests.get(folder) ?? [];
 
-    if (left) {
+    const place = users.findIndex((guest) => isSame(guest, user));
 
-        guests.set(folder, left);
+    const left = users.filter((_, index) => index !== place);
 
-        return;
-    }
+    if (left.length) guests.set(folder, left);
+    else guests.delete(folder);
 
-    guests.delete(folder);
-    await give(folder, { uid: process.getuid?.() ?? 0, gid: process.getgid?.() ?? 0 });
+    await settleInTurn(folder);
 }
 
 /** Makes sure that a tool can keep its sign-in in the given folder of a home. */
