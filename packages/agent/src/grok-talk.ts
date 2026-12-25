@@ -130,6 +130,9 @@ export function createTalker(
     /** The last thing people saw was text, so more text starts a paragraph of its own. */
     let speaking = false;
 
+    /** People saw the start of a text before the rest came, so more of it goes on right there. */
+    let begun = false;
+
     let text = '';
 
     let answer = '';
@@ -211,18 +214,23 @@ export function createTalker(
 
         if (text.trim()) {
 
-            yield { type: 'agent.message', message: (speaking ? '\n\n' : '') + text };
+            yield { type: 'agent.message', message: (speaking && !begun ? '\n\n' : '') + text };
             answer = text;
             speaking = true;
         }
 
         text = '';
+        begun = false;
     }
 
-    /** Half a sentence waits for the rest of it. */
-    function* pause() {
+    /** Half a sentence waits for the rest of it, and so does what could be half an address. */
+    function* pause(): Generator<Shown> {
 
-        if (/[.!?:…。！？]["')\]*_]*\s*$/.test(text)) yield* flush();
+        if (!/(?:^|\s)[^\s@]*[.!?:…。！？]["')\]*_]*\s*$/.test(text)) return;
+        yield* flush();
+        begun = true;
+        // The CLI says nothing while the model writes a call, and the text alone would look like the start of the reply.
+        yield { type: 'agent.progress', kind: 'status', message: 'Working on the design…' };
     }
 
     // Never forward reasoning, raw tool arguments, outputs or provider diagnostics.
@@ -231,6 +239,9 @@ export function createTalker(
         switch (update.sessionUpdate) {
             case 'agent_thought_chunk':
                 isNew = true;
+
+                // What waits here was written before the thought.
+                if (!text) begun = false;
                 break;
             case 'agent_message_chunk':
                 isNew = true;

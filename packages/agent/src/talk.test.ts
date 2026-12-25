@@ -679,7 +679,37 @@ test('people read what Grok Build says while it writes a long call, but no half 
 
     await work;
 
-    expect(grok.shown()).toEqual(['I will build a crane.', '> Label of check_design', '< check_design true', 'All fits.']);
+    expect(grok.shown()).toEqual(['I will build a crane.', 'agent.progress', '> Label of check_design', '< check_design true', 'All fits.']);
+});
+
+test('a text that comes with a pause stays one text, and an address in it stays whole', async () => {
+
+    await using grok = await studio('grok', {
+        async act(model) {
+
+            await model.prompt();
+            model.say('The jib is 2.');
+            await model.sleep(1500);
+            model.say('5 m long. Ask jane@example.');
+            await model.sleep(1500);
+            model.say('com.');
+            await model.sleep(1500);
+            await model.call('check_design');
+            model.say('All fits.');
+            await model.sleep(1500);
+            model.end();
+        },
+    });
+
+    await grok.work();
+
+    expect(grok.shown().filter((line) => line !== 'agent.progress')).toEqual([
+        'The jib is 2.',
+        '5 m long. Ask jane@example.com.',
+        '> Label of check_design',
+        '< check_design true',
+        'All fits.',
+    ]);
 });
 
 test('the report of a specialist stays in one piece, however slowly it comes', async () => {
