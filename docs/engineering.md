@@ -173,7 +173,7 @@ Time is in seconds, mass in kilograms, density in kg/m³, angles in radians, ang
 
 Run `pnpm cad:setup` once with Docker running. From the repository root, run `bun apps/server/src/seed-pendulum.ts` with the server’s `EXPERIMENTS_ROOT`. Open the printed path in the web app and press Play. The example uses a fixed stand, an 800 mm rod released at 30°, a revolute pivot and a steel bob fixed to the rod. It needs no agent login.
 
-The viewport requests 10 seconds at 120 Hz for saved designs with joints and dynamic parts. The server checks the revision before simulating. Each simulation runs in a process of its own, without the server's environment, and ends after 60 seconds. The person then reads that the design takes too long to simulate. One runs at a time, or two with more than 6 GB of memory. Others wait for up to two minutes, those of the team first. Frames include the initial pose. Playback interpolates position and quaternion rotation in the original CAD coordinate system. Drafts and older previews without revision IDs stay static until rebuilt. The CLI `simulate` command rebuilds the workspace from source and accepts its own step count and timestep.
+The viewport requests 10 seconds at 120 Hz for saved designs with joints and dynamic parts. The server checks the revision before simulating. Each simulation runs in a process of its own, without the server's environment, and ends after 60 seconds. Time when the computer sleeps does not count, here and for stress tests, because the limit is counted in 60 short steps. The person then reads that the design takes too long to simulate. One runs at a time, or two with more than 6 GB of memory. Others wait for up to two minutes, those of the team first. Frames include the initial pose. Playback interpolates position and quaternion rotation in the original CAD coordinate system. Drafts and older previews without revision IDs stay static until rebuilt. The CLI `simulate` command rebuilds the workspace from source and accepts its own step count and timestep.
 
 Each run uses a separate Rapier world. The solver works in centimetres, because at metre scale the inertia of parts of a few millimetres falls below its rounding limits. Inputs and results stay in SI units. Parts connected by fixed joints move as one rigid body. A moving joint inside such a group is an error.
 
@@ -305,7 +305,7 @@ When a provider edits files without the host tools, the server publishes the val
 
 During editing, the harness samples both files every 200 ms and builds a changed pair after two matching reads. Builds run serially. Only a valid, still-current draft emits `agent.preview`. The client fetches the latest mesh by session and revision, keeping the previous model and camera while edits are incomplete. With `simulateDrafts`, live physics can start before the designer exits. Only an unchanged file pair reuses its simulation during final evaluation.
 
-Every version that builds is also written to `draft.json` in the experiment directory. When a run ends normally, or once one of its iterations was tested, the draft is deleted. When it fails, times out or is stopped, the harness makes the draft the saved design and the terminal event carries `preview: true`. A draft with fewer parts than the saved design is dropped, because it is most likely a rewrite that had only begun. A server that starts keeps the drafts a stopped one left behind (`$$experiment.recoverDrafts`).
+Every version that builds is also written to `draft.json` in the experiment directory. When a run ends normally, or once one of its iterations was tested, the draft is deleted. When it fails, times out or is stopped, the harness makes the draft the saved design and the terminal event carries `preview: true`. A draft with fewer parts than the saved design does not replace it, because it can be a rewrite that had only begun. It goes to `versions` instead, and the `reason` of the terminal event tells the user to open it in the design history. A server that starts keeps the drafts a stopped one left behind (`$$experiment.recoverDrafts`).
 
 The harness retains the latest successful `preview.json` outside the editable workspace. On `agent.completed` with `preview: true`, the client fetches the saved model through `experiment.preview`. The URL parameter `?experiment=<id>` reopens the saved model on this server.
 
@@ -367,7 +367,7 @@ experiments/<experiment-id>/
   workspace/
     design.ts
     assembly.json
-  versions/<time>-<revision>.json.gz  # designs saved without a check
+  versions/<time>-<revision>.json.gz  # designs saved without a check, and smaller drafts of unfinished runs
   iterations/<iteration-id>/
     iteration.json
     source/
@@ -381,7 +381,7 @@ experiments/<experiment-id>/
 
 Initialization creates an empty design.ts and the JSON value `null` for the unbuilt assembly. A conversation without edits can leave this draft untouched. Only the trusted host chooses the root and reads frozen criteria. The trusted harness calls `$$experiment.saveIteration` with the design text, parsed assembly and validated outputs. It stages the files outside history, then publishes them by directory rename. Never edit a published snapshot. History reads `iteration.json` (id, experimentId, createdAt) and `evaluation.json`. Store the compiled design in `assembly.json.gz`. It and `simulation.json.gz` are compressed to about a fifth of their size.
 
-A run without measurable checks saves no iteration. Whenever the saved design is replaced, the harness therefore keeps the one before it and the new one in `versions`, unless an iteration holds them. Each file has the source pair and the model. The newest 30 stay. `$$experiment.getVersions` lists them, and `preview`, `readSource`, the export and `experiment.simulate` accept a version's ID. A version was never tested, so it is not in `getIterations` and agents do not see it as a result.
+A run without measurable checks saves no iteration. Whenever the saved design is replaced, the harness therefore keeps the one before it and the new one in `versions`, unless an iteration holds them. The draft of an unfinished run that did not replace the saved design is kept there too. Each file has the source pair and the model. The newest 30 stay. `$$experiment.getVersions` lists them, and `preview`, `readSource`, the export and `experiment.simulate` accept a version's ID. A version was never tested, so it is not in `getIterations` and agents do not see it as a result.
 
 Servers can share the database, but each keeps its own experiment files. When a design's experiment directory is missing on the server that receives a message, chat recreates an empty experiment under the same ID from the first stored message and asks the agent to rebuild the model from the conversation. The link in the database never changes, and an existing directory is never replaced.
 

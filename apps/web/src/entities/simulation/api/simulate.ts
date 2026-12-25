@@ -38,6 +38,9 @@ export async function replay(experimentId: string, iterationId: string, signal: 
     return SimulationResultZod.parse(await read('replay', { experimentId, iterationId }, signal));
 }
 
+/** The start of the key under which every list of `history` is cached. */
+export const DESIGN_HISTORY_KEY = ['iterations'] as const;
+
 /** The designs a project went through: `items` were tested, `versions` were saved without a check. */
 export async function history(experimentId: string, signal: AbortSignal) {
 

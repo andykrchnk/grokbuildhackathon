@@ -121,6 +121,8 @@ describe('reduceRunEvent', () => {
 
             expect(state.status).toBe(status);
             expect(state.content).toBe('partial');
+            // A run that was stopped can say where its latest version went.
+            expect(state.reason).toBe(status === 'complete' ? undefined : 'boom');
         });
     }
 

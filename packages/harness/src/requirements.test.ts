@@ -3,7 +3,7 @@ import test from 'node:test';
 
 import type { CompiledDesign, EnvironmentObject, SimulationResult } from '@repo/types';
 
-import { fourBarProblems, platformTravel } from './requirements.ts';
+import { fourBarProblems, plan, platformTravel } from './requirements.ts';
 
 type Design = Pick<CompiledDesign, 'parts' | 'joints'>;
 
@@ -52,6 +52,31 @@ test('a load without a joint and a mechanism on a moving vehicle are fine', () =
     const car = build([], ['base', 'crank', 'coupler', 'rocker', 'wheel'], [...links, ['base', 'wheel']]);
 
     assert.deepEqual(fourBarProblems(car, 'A car with four bar suspension'), []);
+});
+
+/** The distance that a driving request is judged by. */
+function distanceIn(requirements: string) {
+
+    const { objectives } = plan({ task: { requirements }, environment: { gravity: { x: 0, y: -9.81, z: 0 }, objects: [] }, objectives: [] });
+
+    return objectives.find(({ metric }) => metric === 'forwardDistance')?.target;
+}
+
+test('the distance to travel is not mistaken for the size of something else', () => {
+
+    for (const requirements of [
+        'Build a 1 metre long walking vehicle that travels 5 metres within 20 seconds',
+        'Build a walking vehicle with a length of 1 m that travels 5 metres within 20 seconds',
+        'Build a 1.2 m rover that travels 5 metres within 20 seconds',
+        'Build a rover that drives over a 0.3 m gap and a step of 0.2 m and covers 5 m within 20 seconds',
+        'Build a rover that travels with drift under 0.5 m for 5 m within 20 seconds',
+        'Build a 1 m tall rover that drives along a 5 m long track within 20 seconds',
+        'Build a car. 5 m within 20 seconds is what it has to drive',
+    ])
+        assert.equal(distanceIn(requirements), 5, requirements);
+
+    // The size of the vehicle is no distance, so there is nothing to judge.
+    assert.equal(distanceIn('Build a 1 metre long vehicle that drives within 20 seconds'), undefined);
 });
 
 const flat = { x: 0, y: 0, z: 0, w: 1 };

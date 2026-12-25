@@ -116,25 +116,69 @@ export function platformTravel({ frames }: SimulationResult, objects: Environmen
     return Math.max(0, pose.position.x - platformStart);
 }
 
+const LENGTH = /\b(\d+(?:\.\d+)?|one|two|three|four|five|six|seven|eight|nine|ten)\s*(?:m|metres?|meters?)\b(?!\/)/g;
+
+const TRAVEL = /\b(drive|drives|travel|travels|move|moves|cover|covers|go|goes)\b/;
+
+const OBSTACLE = '(?:gap|step|stair|ramp|slope|incline|hill|bump|ditch|ridge|obstacle|platform)s?';
+
+/** What follows a length that says how large something is: "1 m long", "a 0.3 m gap". */
+const SIZE_AFTER = new RegExp('^[ -]*(?:long|wide|tall|high|deep|thick|' + OBSTACLE + ')\\b');
+
+/** What stands before one: "a length of 1 m", "a step of 0.2 m", "drift under 0.5 m". */
+const SIZE_BEFORE = new RegExp('\\b(?:length|width|height|wheelbase|' + OBSTACLE + ') of $|(?:drift|deviat)[^\\d]{0,20}$');
+
+/** The metres to travel: the first length after "travels" that is not the size of something, or else the first such length at all. */
+function readDistance(text: string) {
+
+    const lengths = [...text.matchAll(LENGTH)].map(({ 0: { length }, 1: value, index }) => ({
+        value: number(value),
+        index,
+        isSize: SIZE_AFTER.test(text.slice(index + length)) || SIZE_BEFORE.test(text.slice(0, index)),
+    }));
+
+    const travelled = lengths.filter(({ index }) => index > text.search(TRAVEL));
+
+    // "Drives along a 5 m long track" gives the distance as a size.
+    return (travelled.find(({ isSize }) => !isSize) ?? lengths.find(({ isSize }) => !isSize) ?? travelled.at(0))?.value;
+}
+
+/** How far a vehicle has to travel and in how many seconds, or why the request leaves that open. */
+export function readTrip(requirements: string): { metres: number; seconds: number } | { problem: string } {
+
+    const text = requirements.toLowerCase();
+
+    if (!/\b(vehicle|rover|car|buggy|cart)\b/.test(text) || !TRAVEL.test(text)) return { problem: 'the request does not say that a vehicle drives or travels.' };
+
+    const metres = readDistance(text);
+
+    if (metres === undefined) return { problem: 'the request gives no distance to travel, such as 5 m.' };
+
+    const deadline = text.match(/\b(?:within|in|over|by|under)\s+(\d+(?:\.\d+)?|[a-z]+)\s*(?:s|secs?|seconds?)\b/);
+
+    const seconds = deadline ? number(deadline[1]) : NaN;
+
+    if (Number.isNaN(seconds)) return { problem: 'the request gives no time limit, such as 20 seconds.' };
+
+    if (!(metres > 0 && metres <= 100)) return { problem: `the distance is ${metres} m, but it has to be above 0 and at most 100 m.` };
+
+    if (!(seconds >= 0.1 && seconds <= 30)) return { problem: `the time limit is ${seconds} s, but it has to be at least 0.1 and at most 30 s.` };
+
+    return { metres, seconds };
+}
+
 // Only opt into automatic runs when both a distance and a deadline are explicit.
 export function plan(input: ExperimentInput, spec?: CourseSpec): ExperimentInput {
 
     if (input.objectives.length || input.task.simulation || input.environment.objects.length) return input;
 
+    const trip = readTrip(input.task.requirements);
+
+    if ('problem' in trip) return input;
+
+    const { metres, seconds } = trip;
+
     const text = input.task.requirements.toLowerCase();
-
-    if (!/\b(vehicle|rover|car|buggy|cart)\b/.test(text) || !/\b(drive|drives|travel|travels|move|moves|cover|covers|go|goes)\b/.test(text)) return input;
-
-    const distance = text.match(/\b(\d+(?:\.\d+)?|one|two|three|four|five|six|seven|eight|nine|ten)\s*(?:m|metres?|meters?)\b(?!\/)/);
-
-    const deadline = text.match(/\b(?:within|in|over|by|under)\s+(\d+(?:\.\d+)?|[a-z]+)\s*(?:s|secs?|seconds?)\b/);
-
-    if (!distance || !deadline) return input;
-
-    const metres = number(distance[1]),
-        seconds = number(deadline[1]);
-
-    if (!(metres > 0 && metres <= 100 && seconds >= 0.1 && seconds <= 30)) return input;
 
     const ramp = Boolean(spec) || /\b(?:ramp|slope|incline)\b/.test(text);
 

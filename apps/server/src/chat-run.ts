@@ -23,7 +23,7 @@ export interface RunState {
     team: readonly TeamMember[];
     /** What the user wrote to it while it worked. */
     additions: readonly Addition[];
-    /** Why the run failed. */
+    /** Why the run failed, or where the latest version of a stopped run is. */
     reason?: string;
     status: ChatMessageStatus;
     /** Latest iteration the run produced, resolved to an index when the run ends. */
@@ -109,9 +109,9 @@ function reduceReply(state: RunState, event: ExperimentEvent): RunState {
             // What follows answers the user, so it starts a paragraph of its own.
             return { ...state, afterTool: true };
         case 'agent.failed':
-            return { ...state, status: 'failed', reason: event.reason };
-        case 'agent.completed':
         case 'agent.cancelled':
+            return { ...state, status: TERMINAL[event.type], reason: event.reason };
+        case 'agent.completed':
             return { ...state, status: TERMINAL[event.type] };
         default:
             return state;
