@@ -16,6 +16,7 @@ import { advanceProgress, type RunProgress } from './progress.ts';
 import { createRun, receive, replyText, replyTools, rebase, startSession, type RunState } from './reconcile.ts';
 import { applyViewport, resultForIteration, rewindTo, noteEngineering, type DesignResult } from './results.ts';
 import { sketchQueue } from './sketches.ts';
+import { currentAgents } from './team-setup.ts';
 
 import type { ChatTurn, TurnAddition } from './turns.ts';
 
@@ -717,7 +718,15 @@ async function send(text: string, clientMessageId: string) {
         // A linked experiment can be watched before sending, so no event is missed.
         if (state.experimentId) await listen(current, state.experimentId);
 
-        const result = await sendMessage({ designId, clientMessageId, message: text, model: useModelChoice.getState().model, team: useTeamChoice.getState().team || undefined });
+        const agents = currentAgents();
+
+        const result = await sendMessage({
+            designId,
+            clientMessageId,
+            message: text,
+            model: useModelChoice.getState().model,
+            ...(useTeamChoice.getState().team ? { team: true, ...(agents.length ? { agents: [...agents] } : {}) } : {}),
+        });
 
         sent = true;
 

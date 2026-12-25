@@ -1,4 +1,4 @@
-import { materialPresets, type Material } from '@repo/types';
+import { materialPresets, type Material, type TeamAgent } from '@repo/types';
 
 // What each surface finish is for, in the words the model reads.
 const finishes: Record<NonNullable<Material['finish']>, string> = {
@@ -95,10 +95,28 @@ For requests to simulate, test, measure, inspect or show the current design, and
 Finish with a short reply: what changed, the measured results that matter and any open problem.
 `.trim();
 
+// What a team the user asked for replaces, and when it is still not needed.
+const teamScope =
+    'This replaces every rule about building small designs and changes yourself. Greetings, questions and requests that only show, measure or test the design still need no team.';
+
 // Added when the user switched the team on. Left to itself the lead builds almost everything alone.
 export const teamInstructions = `
-The user switched the team on for this request and wants to watch several agents build. If the request changes the design, do not do all of it alone, however small it is: once your base builds, call delegate for at least one specialist who builds and one tester or reviewer. For a new design split the building between two specialists as well. This replaces every rule about building small designs and changes yourself. Greetings, questions and requests that only show, measure or test the design still need no team.
+The user switched the team on for this request and wants to watch several agents build. If the request changes the design, do not do all of it alone, however small it is: once your base builds, call delegate for at least one specialist who builds and one tester or reviewer. For a new design split the building between two specialists as well. ${teamScope}
 `.trim();
+
+const quote = (text: string) => '"' + text + '"';
+
+/** Added instead when the user also chose who is in the team. */
+export function ownTeamInstructions(agents: readonly TeamAgent[]) {
+
+    const list = agents.map(({ name, role, note }) => '- ' + quote(name) + ' (' + role + ')' + (note ? '. The user told it: ' + note.replace(/\s+/g, ' ') : ''));
+
+    return `
+The user put together the team for this request and wants to watch these agents work:
+${list.join('\n')}
+If the request changes the design, do not do all of it alone, however small it is: once your base builds, call delegate for these agents, by exactly these names. For a new design bring in every one of them. Those who build start first, and testers and reviewers once there is something to judge. Three can work at the same time, so start the next one when somebody is done. If the server has no room for one, do its work yourself. For a change bring in those whose role it needs, at least one. Give each a task that fits its role and what the user told it. Start nobody else. ${teamScope}
+`.trim();
+}
 
 // What each kind of specialist is there for.
 export const specialistRoles = {

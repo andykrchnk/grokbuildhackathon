@@ -7,6 +7,8 @@ import { AGENT_MODELS_KEY } from '../../../shared/api/queries.ts';
 import { personalSettings } from '../../../shared/lib/personal-settings.ts';
 import { loadModels } from '../api/agent.ts';
 
+import { useTeamSetup } from './team-setup.ts';
+
 const key = personalSettings.model;
 
 const teamKey = personalSettings.team;
@@ -65,6 +67,11 @@ export function useAgentModels() {
 
         if (query.data && model && !query.data.models.some((option) => option.id === model)) chooseModel(undefined);
     }, [query.data, model]);
+
+    useEffect(() => {
+
+        if (query.data) useTeamSetup.setState({ models: query.data.models });
+    }, [query.data]);
 
     return { models, selected: models.find((option) => option.id === model) ?? models[0], teams: query.data?.teams ?? false, additions: query.data?.additions ?? false };
 }

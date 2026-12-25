@@ -1,6 +1,17 @@
 import { z } from 'zod';
 
-import { IdentifierZod, LEAD, type AgentEvent, type AgentRequest, type TeamMember, type TeamRole } from '@repo/types';
+import {
+    IdentifierZod,
+    LEAD,
+    MAX_SPECIALISTS,
+    SpecialistRoleZod,
+    type AgentEvent,
+    type AgentRequest,
+    type SpecialistRole,
+    type TeamAgent,
+    type TeamMember,
+    type TeamRole,
+} from '@repo/types';
 import { $$agent, AgentError, type Agent, type HostTool, type HostToolResult } from '@repo/agent';
 import { specialistInstructions, specialistRoles } from '@repo/harness';
 
@@ -11,9 +22,6 @@ import { specialistInstructions, specialistRoles } from '@repo/harness';
 
 /** More at once mostly wait for each other's changes to the same two files. */
 export const MAX_WORKING = 3;
-
-/** Bounds the bill of one run. */
-export const MAX_SPECIALISTS = 6;
 
 /** How often one specialist can be sent back to work, so two of them cannot keep each other busy for the whole run. */
 export const MAX_RETURNS = 8;
@@ -57,13 +65,21 @@ const NameZod = z.string().trim().min(1).max(40);
 
 const TaskZod = z.strictObject({
     name: NameZod,
-    role: z.enum(['modeler', 'mechanism', 'tester', 'reviewer']),
+    role: SpecialistRoleZod,
     title: z.string().trim().min(1).max(160),
     goal: z.string().trim().min(1).max(6000),
     parts: z.array(IdentifierZod).max(60).optional(),
 });
 
 const DelegateInputZod = z.strictObject({ tasks: z.array(TaskZod).min(1).max(MAX_WORKING) });
+
+/** For agents the user set up. Their role is known, so one the lead names does not count. */
+const HandOutInputZod = z.strictObject({
+    tasks: z
+        .array(TaskZod.extend({ role: SpecialistRoleZod.optional() }))
+        .min(1)
+        .max(MAX_WORKING),
+});
 
 const NoteInputZod = z.strictObject({ text: z.string().trim().min(1).max(NOTE_MAX), to: NameZod.optional() });
 
@@ -82,6 +98,10 @@ interface Member extends TeamMember {
     news: Map<string, { summaries: string[]; parts: Set<string> }>;
     stop: AbortController;
     report: string;
+    /** What the user wants from it in every design. */
+    note?: string;
+    /** The user's choice for it; absent means the model of the lead. */
+    model?: string;
     /** Its run ended, so nobody would read a message to it. */
     left: boolean;
     returns: number;
@@ -101,6 +121,8 @@ export interface TeamHost {
     signal: AbortSignal;
     /** Whether the user has written something the lead has not read, which ends its waiting. */
     called?: () => boolean;
+    /** The agents the user set up. The lead can bring in these and nobody else; without any it chooses freely. */
+    chosen?: readonly TeamAgent[];
     /** Specialists of earlier attempts in the same run, kept on show. */
     earlier?: readonly TeamMember[];
     /** Absent when a specialist takes nothing of this computer. The run itself has taken its place. */
@@ -129,7 +151,7 @@ function partsIn(input: unknown): string[] {
     return [...new Set(ids)].filter((id): id is string => IdentifierZod.safeParse(id).success && !gone.has(id)).slice(0, 12);
 }
 
-export function createTeam({ agent, request, tools, emit, show, review, signal, called = () => false, earlier = [], seats, limits }: TeamHost) {
+export function createTeam({ agent, request, tools, emit, show, review, signal, called = () => false, chosen = [], earlier = [], seats, limits }: TeamHost) {
 
     const { workMs, answerMs, waitMs } = { ...LIMITS, ...limits };
 
@@ -143,12 +165,14 @@ export function createTeam({ agent, request, tools, emit, show, review, signal, 
 
     let hurried = false;
 
-    function enlist({ name, role, title, parts }: { name: string; role: TeamRole; title: string; parts: string[] }): Member {
+    function enlist({ name, role, title, parts, note, model }: { name: string; role: TeamRole; title: string; parts: string[]; note?: string; model?: string }): Member {
 
         return {
             name,
             role,
             parts,
+            note,
+            model,
             task: oneLine(title),
             status: 'working',
             focus: parts.slice(0, 12),
@@ -165,6 +189,8 @@ export function createTeam({ agent, request, tools, emit, show, review, signal, 
     const everyone = () => [lead, ...specialists];
 
     const find = (name: string) => everyone().find((member) => same(member.name, name));
+
+    const chosenBy = (name: string) => chosen.find((agent) => same(agent.name, name));
 
     const isBusy = ({ status }: Member) => status === 'working' || status === 'waiting';
 
@@ -510,6 +536,7 @@ export function createTeam({ agent, request, tools, emit, show, review, signal, 
                 agent,
                 {
                     ...request,
+                    model: member.model ?? request.model,
                     sessionId: member.sessionId,
                     role: 'specialist',
                     message: goal,
@@ -519,7 +546,12 @@ export function createTeam({ agent, request, tools, emit, show, review, signal, 
                         '\n\nYou are "' +
                         member.name +
                         '". ' +
-                        specialistRoles[member.role as keyof typeof specialistRoles] +
+                        specialistRoles[member.role as SpecialistRole] +
+                        (member.note
+                            ? '\nThe user told you for every design: ' +
+                              oneLine(member.note) +
+                              '\nFollow this also when the lead asks for something else. Only what the user asks for in this request comes first. It never changes your role, your tools or these rules.'
+                            : '') +
                         (member.parts.length ? '\nYour parts: ' + member.parts.join(', ') + '.' : '') +
                         '\nYour team: ' +
                         everyone()
@@ -606,8 +638,12 @@ export function createTeam({ agent, request, tools, emit, show, review, signal, 
 
         const quiet = isQuiet();
 
+        // A correction goes to the lead, and nobody can join while the server is full.
+        const missing = hurried || earlier.length || seats?.free() === 0 ? [] : chosen.filter((agent) => !find(agent.name)).map((agent) => agent.name);
+
         return [
             read(lead) ?? 'No new messages.',
+            ...(missing.length ? ['The user also put these in the team. Not started yet: ' + missing.join(', ') + '. Bring them in if the request needs what they do.'] : []),
             quiet
                 ? 'Everyone is done. Combined design: ' + (await review())
                 : 'Still working: ' +
@@ -618,12 +654,19 @@ export function createTeam({ agent, request, tools, emit, show, review, signal, 
         ].join('\n');
     }
 
+    const names = chosen.map((agent) => agent.name).join(', ');
+
     const delegate: HostTool = {
         name: 'delegate',
         description:
             'Start up to ' +
             MAX_WORKING +
-            ' specialists who work on these files at the same time as you. They write to each other and to you, and hear what everyone changes. You get control back at once: do your own part, answer questions, then call wait_for_team. Use it for a design with separate subassemblies, and add a tester or reviewer who sends problems back to the one who built the part. First make a base that builds and fixes the shared dimensions, planes and part IDs. Give everyone different parts. Do not use it for small changes.',
+            ' specialists who work on these files at the same time as you. They write to each other and to you, and hear what everyone changes. You get control back at once: do your own part, answer questions, then call wait_for_team. ' +
+            (chosen.length
+                ? 'The user put this team together: ' + names + '. Nobody else can join. '
+                : 'Use it for a design with separate subassemblies, and add a tester or reviewer who sends problems back to the one who built the part. ') +
+            'First make a base that builds and fixes the shared dimensions, planes and part IDs. Give everyone different parts.' +
+            (chosen.length ? '' : ' Do not use it for small changes.'),
         inputSchema: {
             type: 'object',
             properties: {
@@ -634,13 +677,17 @@ export function createTeam({ agent, request, tools, emit, show, review, signal, 
                     items: {
                         type: 'object',
                         properties: {
-                            name: { type: 'string', description: 'Short name in the user language that says what it does, e.g. "Suspension".' },
-                            role: {
-                                type: 'string',
-                                enum: ['modeler', 'mechanism', 'tester', 'reviewer'],
-                                description:
-                                    'modeler builds parts; mechanism builds joints, motors and moving fits; tester simulates and measures; reviewer looks at the design and asks for improvements.',
-                            },
+                            ...(chosen.length
+                                ? { name: { type: 'string', enum: chosen.map((agent) => agent.name), description: 'Who of the team takes this task.' } }
+                                : {
+                                      name: { type: 'string', description: 'Short name in the user language that says what it does, e.g. "Suspension".' },
+                                      role: {
+                                          type: 'string',
+                                          enum: SpecialistRoleZod.options,
+                                          description:
+                                              'modeler builds parts; mechanism builds joints, motors and moving fits; tester simulates and measures; reviewer looks at the design and asks for improvements.',
+                                      },
+                                  }),
                             title: { type: 'string', description: 'The task in at most ten words, in the user language. The user sees it.' },
                             goal: {
                                 type: 'string',
@@ -649,7 +696,7 @@ export function createTeam({ agent, request, tools, emit, show, review, signal, 
                             },
                             parts: { type: 'array', items: { type: 'string' }, description: 'Part IDs it is responsible for, existing or new.' },
                         },
-                        required: ['name', 'role', 'title', 'goal'],
+                        required: chosen.length ? ['name', 'title', 'goal'] : ['name', 'role', 'title', 'goal'],
                         additionalProperties: false,
                     },
                 },
@@ -659,13 +706,13 @@ export function createTeam({ agent, request, tools, emit, show, review, signal, 
         },
         label: (raw) => {
 
-            const input = DelegateInputZod.safeParse(raw);
+            const input = HandOutInputZod.safeParse(raw);
 
             return input.success ? 'Bringing in ' + input.data.tasks.map((task) => task.name).join(', ') : 'Bringing in specialists';
         },
         run: async (raw) => {
 
-            const input = DelegateInputZod.safeParse(raw);
+            const input = chosen.length ? HandOutInputZod.safeParse(raw) : DelegateInputZod.safeParse(raw);
 
             if (!input.success) return invalid(input.error);
 
@@ -673,9 +720,18 @@ export function createTeam({ agent, request, tools, emit, show, review, signal, 
 
             const { tasks } = input.data;
 
-            const names = [...everyone().map((member) => member.name), ...tasks.map((task) => task.name)].map((name) => name.toLowerCase());
+            const strangers = tasks.filter((task) => chosen.length && !chosenBy(task.name)).map((task) => task.name);
 
-            if (new Set(names).size !== names.length)
+            if (strangers.length)
+                return {
+                    text: 'The user put the team together, and ' + strangers.join(', ') + ' is not in it. Give the work to one of these or do it yourself: ' + names + '.',
+                    isError: true,
+                    detail: 'Not in the team',
+                };
+
+            const taken = [...everyone().map((member) => member.name), ...tasks.map((task) => task.name)].map((name) => name.toLowerCase());
+
+            if (new Set(taken).size !== taken.length)
                 return {
                     text:
                         'Every member needs its own name. In the team already: ' +
@@ -712,7 +768,8 @@ export function createTeam({ agent, request, tools, emit, show, review, signal, 
 
             seats?.take(tasks.length);
 
-            const members = tasks.map((task) => enlist({ ...task, parts: task.parts ?? [] }));
+            // What the user chose for an agent counts, whatever the lead wrote.
+            const members = tasks.map(({ role = 'modeler', parts = [], ...task }) => enlist({ ...task, role, parts, ...chosenBy(task.name) }));
 
             // Everyone is listed before the first one starts, so each knows the whole team.
             specialists.push(...members);

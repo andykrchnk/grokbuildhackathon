@@ -298,7 +298,15 @@ async function dispatch({ ctx, input, intervalMs = CHAT_WRITE_INTERVAL_MS, reser
     // The run gets this very provider, so the model below cannot meet another one.
     const provider = await sessions.provider(ctx.user);
 
-    if (input.model && !provider.models?.some((model) => model.id === input.model)) throw new TRPCError({ code: 'BAD_REQUEST', message: 'This AI model is not available.' });
+    const isOffered = (id: string) => Boolean(provider.models?.some((model) => model.id === id));
+
+    if (input.model && !isOffered(input.model)) throw new TRPCError({ code: 'BAD_REQUEST', message: 'This AI model is not available.' });
+
+    const agents = input.team ? input.agents : undefined;
+
+    const stranded = agents?.find((agent) => agent.model && !isOffered(agent.model));
+
+    if (stranded) throw new TRPCError({ code: 'BAD_REQUEST', message: 'The AI model of ' + stranded.name + ' is not available. Choose another one in Your team.' });
 
     // A run that ended with an earlier server would otherwise answer a retry as if it still went on.
     await settle({ ctx, db, design });
@@ -396,6 +404,7 @@ async function dispatch({ ctx, input, intervalMs = CHAT_WRITE_INTERVAL_MS, reser
                 quickSketch: user.seq === 1 && !modelName,
                 model: input.model,
                 withTeam: input.team,
+                agents,
                 request: user.content,
                 onEnd,
                 whyFull: () => ctx.room.whyFull({ db, workspace: ctx.workspace }),

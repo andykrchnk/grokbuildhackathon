@@ -18,6 +18,7 @@ import {
     type SimulationConfig,
     type SimulationFrame,
     type SketchPart,
+    type TeamAgent,
     type TeamMember,
 } from '@repo/types';
 import { $$agent, AgentError, type Agent, type AgentProvider } from '@repo/agent';
@@ -30,6 +31,7 @@ import {
     noToolInstructions,
     enhanceInstructions,
     teamInstructions,
+    ownTeamInstructions,
     toolInstructions,
     planningInstructions,
     reviewInstructions,
@@ -86,6 +88,8 @@ export interface GenerationOptions {
     model?: string;
     /** The user wants specialists in this run, whatever the size of the request. */
     withTeam?: boolean;
+    /** Who is in that team; without them the lead chooses. */
+    agents?: readonly TeamAgent[];
     /** The user's own words, when the message also carries earlier turns. */
     request?: string;
     /** Called once when the run has ended and everything it leaves is stored. A run that could not start never calls it. */
@@ -158,7 +162,7 @@ export function createSessions(
     async function sendMessage(
         experimentId: string,
         message: string,
-        { provider: chosen, user, isTeam, visualReview, autoEvaluate, live, quickSketch, model, withTeam, request = message, onEnd, whyFull }: GenerationOptions = {},
+        { provider: chosen, user, isTeam, visualReview, autoEvaluate, live, quickSketch, model, withTeam, agents = [], request = message, onEnd, whyFull }: GenerationOptions = {},
     ) {
 
         const provider = chosen ?? (await requireProvider(providerOf, user));
@@ -597,7 +601,7 @@ export function createSessions(
                         ' ' +
                         (tools.length ? toolInstructions : noToolInstructions) +
                         // A correction after a scored attempt goes to the lead; its team already built the design.
-                        (withTeam && tools.length && !roster.length ? '\n' + teamInstructions : '') +
+                        (withTeam && tools.length && !roster.length ? '\n' + (agents.length ? ownTeamInstructions(agents) : teamInstructions) : '') +
                         (sketch && !quick ? sketchInstructions : '') +
                         (reviewImage
                             ? task.simulation
@@ -630,7 +634,10 @@ export function createSessions(
                 // The files are read next, so nobody may still be changing them.
                 if (team) {
 
-                    roster = await team.close();
+                    const members = await team.close();
+
+                    // The lead often corrects alone, and that does not make the team of the attempts before it new.
+                    if (members.length) roster = members;
                     await exclusive(async () => {});
                 }
             }
@@ -697,6 +704,7 @@ export function createSessions(
                 agent,
                 request: { experimentId, sessionId, workspace, task, model },
                 signal: controller.signal,
+                chosen: agents,
                 earlier: roster,
                 limits: limits.team,
                 seats: toolSeats,

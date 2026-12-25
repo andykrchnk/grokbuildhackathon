@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-import { IdentifierZod } from './common.ts';
+import { IdentifierZod, ModelIdZod } from './common.ts';
 
 import type { ExperimentEvent } from './events.ts';
 
@@ -12,6 +12,54 @@ export const LEAD = 'Lead';
 
 export const TeamRoleZod = z.enum(['lead', 'modeler', 'mechanism', 'tester', 'reviewer']);
 export type TeamRole = z.infer<typeof TeamRoleZod>;
+
+/** What an agent can do that the lead brings in. */
+export const SpecialistRoleZod = TeamRoleZod.exclude(['lead']);
+export type SpecialistRole = z.infer<typeof SpecialistRoleZod>;
+
+/** Agents beside the lead in one run, which bounds its bill. */
+export const MAX_SPECIALISTS = 6;
+
+/** Letters in what the user tells one agent of the team. */
+export const AGENT_NOTE_MAX = 600;
+
+/** An agent that the user put in the team. The messages are for the person who fills in the form. */
+export const TeamAgentZod = z.strictObject({
+    /** The other agents write to it by this name. */
+    name: z
+        .string()
+        .trim()
+        .min(1, 'Give this agent a name.')
+        .max(40, 'Use at most 40 characters.')
+        .regex(/^[^"\p{Cc}]*$/u, 'Leave out quotation marks and line breaks.'),
+    role: SpecialistRoleZod,
+    /** What the user wants from it in every design. It never widens what its role may do. */
+    note: z
+        .string()
+        .trim()
+        .max(AGENT_NOTE_MAX, 'Use at most ' + AGENT_NOTE_MAX + ' characters.')
+        .optional(),
+    /** One of the provider's models; absent means the one of the lead. */
+    model: ModelIdZod.optional(),
+});
+export type TeamAgent = z.infer<typeof TeamAgentZod>;
+
+/** The agents the user chose instead of leaving that to the lead. */
+export const TeamSetupZod = z
+    .array(TeamAgentZod)
+    .max(MAX_SPECIALISTS, 'A team has at most ' + MAX_SPECIALISTS + ' agents beside the lead.')
+    .superRefine((agents, context) => {
+
+        const taken = new Set([LEAD.toLowerCase()]);
+
+        for (const [index, { name }] of agents.entries()) {
+
+            const key = name.toLowerCase();
+
+            if (key && taken.has(key)) context.addIssue({ code: 'custom', path: [index, 'name'], message: 'Another agent has this name.' });
+            taken.add(key);
+        }
+    });
 
 export const TeamMemberZod = z.object({
     /** Unique in the team; events and notes refer to it. */

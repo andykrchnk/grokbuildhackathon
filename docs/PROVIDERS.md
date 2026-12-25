@@ -45,6 +45,8 @@ Grok Build and Claude Code reach these tools through a [small server](../package
 
 Codex and Antigravity work with files only, and the Team switch stays hidden. Antigravity can only refuse MCP servers all together, and it starts your own ones too. Codex was not available to try it. Both build a design in one go, and TendonAI tests it afterwards.
 
+You can leave it to the lead who joins, or choose yourself with the button beside the **Team** switch: up to six agents, each with a name, what it does, a note such as "aluminum profiles, no welding" and a model. All agents of a team run on the provider you are connected to, so a team cannot mix, for example, Grok and Claude. An agent whose model belongs to another provider works with the model of the lead.
+
 Each member of a team is a run of its own, so a team uses more of your plan than a single agent. With Grok Build and Claude Code it is also a program of its own, so a server with little memory [starts fewer of them](engineering.md#what-a-server-needs).
 
 ### What to expect
