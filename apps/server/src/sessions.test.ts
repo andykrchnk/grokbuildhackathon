@@ -7,6 +7,7 @@ import { expect, spyOn, test } from 'bun:test';
 import { $$grok, AgentError, type AgentProvider, type HostTool, type RunOptions } from '@repo/agent';
 import { $$experiment, $$harness, teamInstructions, type DesignSandbox } from '@repo/harness';
 import {
+    DesignFormatError,
     recordActivity,
     recordTeam,
     type ActivityEntry,
@@ -468,6 +469,7 @@ async function toolRun(
     requirements = 'Build an axle',
     maxTools = 2,
     maxActive = 1,
+    compile = fakeCompile,
 ) {
 
     const root = await mkdtemp(join(tmpdir(), 'tool-run-'));
@@ -516,7 +518,7 @@ async function toolRun(
     await $$experiment.create(target, { task: { requirements }, environment: { gravity: { x: 0, y: -9.81, z: 0 }, objects: [] }, objectives: [] });
     await before?.(target);
 
-    const sessions = createSessions(store, provider, { compile: fakeCompile }, { limits, maxTools, maxActive });
+    const sessions = createSessions(store, provider, { compile }, { limits, maxTools, maxActive });
 
     const { sessionId } = await sessions.sendMessage('draft', requirements, options);
 
@@ -532,6 +534,69 @@ const firstVersion = {
         { file: 'assembly.json', old_text: '', new_text: assembly },
     ],
 };
+
+test('a first version that does not build is corrected step by step, also by the next attempt, and no team starts on it', async () => {
+
+    const [code, parts] = firstVersion.edits;
+
+    const without = (fault: string) => ({ summary: 'Correct ' + fault, edits: [{ file: 'design.ts', old_text: '// ' + fault + '\n', new_text: '' }] });
+
+    const answers: string[] = [];
+
+    let attempts = 0;
+
+    const run = await toolRun(
+        async function* (input, tools) {
+
+            if (input.role) return;
+
+            const tell = async (name: string, change: object) => void answers.push((await call(tools, name, change)).text);
+
+            if (++attempts === 1) {
+
+                await tell('apply_edits', { ...firstVersion, edits: [{ ...code, new_text: '// FAULT_A\n// FAULT_B\n' + design }, parts] });
+                await tell('delegate', { tasks: [{ name: 'Frame', title: 'Build', goal: 'Build it' }] });
+            } else {
+
+                await tell('apply_edits', without('FAULT_A'));
+                await tell('apply_edits', without('FAULT_B'));
+            }
+
+            yield { type: 'agent.message', message: 'Done.' };
+        },
+        undefined,
+        undefined,
+        { withTeam: true },
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        async (source, ...rest) => {
+
+            const [fault] = /FAULT_\w/.exec(source.design) ?? [];
+
+            if (fault) throw new DesignFormatError('design.ts: ' + fault);
+
+            return fakeCompile(source, ...rest);
+        },
+    );
+
+    try {
+
+        expect((await run.last).type).toBe('agent.completed');
+        expect(attempts).toBe(2);
+        expect(answers).toEqual([
+            expect.stringMatching(/^design\.ts: FAULT_A\nThis first version is in the files/),
+            'The first version does not build yet. Correct it with apply_edits before you start a team.',
+            expect.stringMatching(/^design\.ts: FAULT_B\nThis first version is in the files/),
+            expect.stringContaining('"ok":true'),
+        ]);
+        expect((await $$experiment.readSource(run.target)).design).toBe(design);
+    } finally {
+
+        await run.cleanup();
+    }
+});
 
 test('a run that goes silent keeps the version the user saw last', async () => {
 

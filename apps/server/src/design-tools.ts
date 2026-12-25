@@ -58,6 +58,8 @@ export interface DesignToolHost {
     changed?: (summary: string, parts: string[]) => void;
     /** Whether others may have changed the files since this agent read them. */
     isShared?: () => boolean;
+    /** The first version of a new design, as long as it does not build. Every attempt of a run goes on with the same one. */
+    first?: { draft?: { design: string; json: string } };
 }
 
 const seconds = z.number().min(0.5).max(15).optional();
@@ -748,8 +750,7 @@ export function createDesignTools(host: DesignToolHost): HostTool[] {
         return { source, design, preview: DesignPreviewZod.parse(design) };
     }
 
-    /** The first version of a new design, as long as it does not build. */
-    let draft: { design: string; json: string } | undefined;
+    const first = host.first ?? {};
 
     async function write(files: { design: string; json: string }) {
 
@@ -1042,31 +1043,41 @@ export function createDesignTools(host: DesignToolHost): HostTool[] {
                     const before = buildOf(host, files),
                         latest = host.latest?.();
 
+                    // The files can have built since, through another tool or by themselves.
+                    const isDraft = !before && !latest && isDeepStrictEqual(files, first.draft);
+
                     let next: typeof files | undefined, built: Built;
 
                     try {
 
                         next = applyEdits(files, input, host.isShared?.());
 
-                        if (isSame(next, files)) return failure('Nothing changed. Send at least one edit, part, joint or removal.');
+                        // A draft can be sent again as it is, when the compiler was the one that had a problem.
+                        if (!isDraft && isSame(next, files)) return failure('Nothing changed. Send at least one edit, part, joint or removal.');
 
                         built = await build($$experiment.parseFiles(next));
                     } catch (error) {
 
                         // There is no good version to go back to, and to write all of it again takes a model far longer than to
                         // correct one line. The files of a team always build, because everybody works on them.
-                        const isFirst = !host.isShared?.() && (isBlank(files) || isDeepStrictEqual(files, draft));
+                        const isFirst = !host.isShared?.() && (isBlank(files) || isDraft);
 
                         if (!next || !isFirst || next.design.length + next.json.length > MAX_DRAFT) return failure(reason(error) + '\nThe files are unchanged.');
 
-                        await write((draft = next));
+                        await write((first.draft = next));
 
-                        return failure(
-                            reason(error) +
-                                '\nThis first version is in the files, but nobody sees it before it builds. Correct only what is wrong, with old_text, and do not send the rest again.',
-                        );
+                        const { text, ...problem } = failure(reason(error).slice(0, 1500));
+
+                        // People only read what the problem is.
+                        return {
+                            ...problem,
+                            text:
+                                text +
+                                '\nThis first version is in the files, but nobody sees it before it builds. Correct only what is wrong, with old_text, and do not send the rest again. If nothing in it is wrong, build it again with check_design.',
+                        };
                     }
 
+                    first.draft = undefined;
                     await write(next);
                     host.publish(built.preview);
 

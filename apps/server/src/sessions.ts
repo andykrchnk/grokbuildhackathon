@@ -44,7 +44,7 @@ import {
 } from '@repo/harness';
 
 import { createAdditions } from './additions.ts';
-import { createDesignTools } from './design-tools.ts';
+import { createDesignTools, type DesignToolHost } from './design-tools.ts';
 import { jsonIn, reviewIn } from './json-answer.ts';
 import { MAX_RUNS, MAX_TOOLS } from './limits.ts';
 import { locate } from './locate.ts';
@@ -841,10 +841,13 @@ export function createSessions(
 
         let latest: CompiledDesign | undefined;
 
+        /** A first version that does not build yet outlives the attempt that wrote it. */
+        const first: NonNullable<DesignToolHost['first']> = {};
+
         /** The lead with its tools; it can bring in specialists who share the workspace. */
         function assemble(workspace: string, build: DesignSandbox['compile']) {
 
-            const host = { target, workspace, isTeam, compile: build, publish, exclusive, latest: () => latest };
+            const host = { target, workspace, isTeam, compile: build, publish, exclusive, latest: () => latest, first };
 
             const inspectTools = createDesignTools({ ...host, play: () => async () => {} });
 
@@ -866,6 +869,16 @@ export function createSessions(
                     tasks: tasks.map((task: { goal?: unknown } | null) => (typeof task?.goal === 'string' ? { ...task, goal: task.goal + news } : task)),
                 };
             }
+
+            /** Everybody in a team needs files that build, and nobody may write them anew once it has started. */
+            const start = async (delegate: HostTool, input: unknown, signal: AbortSignal) =>
+                first.draft && !latest
+                    ? {
+                          text: 'The first version does not build yet. Correct it with apply_edits before you start a team.',
+                          isError: true,
+                          detail: 'The first version does not build yet',
+                      }
+                    : delegate.run(withNewTargets(input), signal);
 
             const team = createTeam({
                 agent,
@@ -916,7 +929,7 @@ export function createSessions(
             return {
                 ...team,
                 tools: team.tools
-                    .map((tool) => (tool.name === 'delegate' ? { ...tool, run: (input: unknown, signal: AbortSignal) => tool.run(withNewTargets(input), signal) } : tool))
+                    .map((tool) => (tool.name === 'delegate' ? { ...tool, run: (input: unknown, signal: AbortSignal) => start(tool, input, signal) } : tool))
                     .map(patient),
             };
         }

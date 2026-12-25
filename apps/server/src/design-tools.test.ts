@@ -529,6 +529,24 @@ describe('a first version that does not build', () => {
         return { ...studio, files, good, change, first };
     }
 
+    /** A compiler without room for the next build. */
+    function busyOnce() {
+
+        const { compile } = $$harness.createSandbox();
+
+        const compiler = {
+            isBusy: true,
+            async compile(...args: Parameters<typeof compile>) {
+
+                if (!compiler.isBusy) return compile(...args);
+                compiler.isBusy = false;
+                throw new Error('The CAD compiler is busy. Try again in a moment.');
+            },
+        };
+
+        return compiler;
+    }
+
     test('stays in the files, so that one line corrects it', async () => {
 
         const { files, good, change, first, published } = await begin();
@@ -557,6 +575,39 @@ describe('a first version that does not build', () => {
         expect(published).toHaveLength(1);
 
         // From now on there is a version to go back to.
+        expect((await change([{ file: 'design.ts', old_text: 'makeCylinder(5, 40', new_text: 'makeCylinder(0, 40' }])).text).toEndWith('The files are unchanged.');
+        expect(await files()).toEqual(good);
+    }, 60000);
+
+    test('builds as it is once the compiler has room, and then counts as built', async () => {
+
+        const compiler = busyOnce();
+
+        const { files, good, change, first, call } = await begin(compiler);
+
+        const busy = await first(good[0]);
+
+        // People read the reason only, not what the model should do.
+        expect(busy.detail).toBe('Build failed: The CAD compiler is busy. Try again in a moment.');
+        expect(busy.text).toContain('build it again with check_design');
+        expect((await first(good[0])).isError).toBeUndefined();
+
+        compiler.isBusy = true;
+
+        const again = await change([{ file: 'design.ts', old_text: 'makeCylinder(5, 40', new_text: 'makeCylinder(6, 40' }]);
+
+        // There is a version that builds by now, whatever went wrong.
+        expect(again.text).toEndWith('The files are unchanged.');
+        expect(await files()).toEqual(good);
+        expect((await call('check_design', {})).isError).toBeUndefined();
+    }, 60000);
+
+    test('is no draft any more once another tool has built it', async () => {
+
+        const { files, good, change, first, call } = await begin(busyOnce());
+
+        await first(good[0]);
+        expect((await call('check_design', {})).isError).toBeUndefined();
         expect((await change([{ file: 'design.ts', old_text: 'makeCylinder(5, 40', new_text: 'makeCylinder(0, 40' }])).text).toEndWith('The files are unchanged.');
         expect(await files()).toEqual(good);
     }, 60000);
