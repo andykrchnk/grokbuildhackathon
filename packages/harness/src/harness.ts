@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util';
+
 import {
     TestBindingZod,
     NotImplementedError,
@@ -26,6 +28,8 @@ import { $$cad, $$cadExport, $$cadReference, $$measure, $$render, type DesignIns
 import { $$evaluation, $$metrics } from '@repo/evaluation';
 
 import { createCalculation } from './calculation.ts';
+import { boundsOf, changeChecks } from './changes.ts';
+import { listTargets } from './instructions.ts';
 import { fourBarProblems, plan, platformTravel, validateVehicle } from './requirements.ts';
 import { $$experiment, type InitialDraft, type Workspace } from './experiment.ts';
 
@@ -350,9 +354,12 @@ async function savedDesign(context: Workspace, revision: string): Promise<Compil
 // The trusted harness loads criteria from the experiment, never from CLI arguments.
 async function evaluate(context: HarnessContext, iterationId: string): Promise<EvaluationResult> {
 
-    const experiment = await $$experiment.get(context);
-
     const replay = await $$experiment.replay(context, iterationId);
+
+    const iteration = (await $$experiment.getIterations(context)).find(({ id }) => id === iterationId);
+
+    // The user may have changed the targets since.
+    const experiment = await $$experiment.get(context, iteration?.checkSet ?? 1);
 
     return $$evaluation.evaluate(replay, experiment.objectives, {
         tests: experiment.tests && replay.binding ? { ...experiment.tests, part: replay.binding.part, driver: replay.binding.driver } : experiment.tests,
@@ -460,7 +467,7 @@ async function runIteration(context: HarnessContext, config: SimulationConfig, i
     context.emit?.({ ...event(), type: 'evaluation.completed', result: evaluation });
 
     return $$experiment.saveIteration(context, {
-        iteration: { id, experimentId: context.experimentId, createdAt: new Date().toISOString(), evaluation },
+        iteration: { id, experimentId: context.experimentId, createdAt: new Date().toISOString(), evaluation, checkSet: experiment.checkSet?.number, objectives },
         source,
         design,
         simulation,
@@ -468,6 +475,11 @@ async function runIteration(context: HarnessContext, config: SimulationConfig, i
 }
 
 export interface Optimization {
+    /**
+     * Asked before each attempt is scored: freezes the targets the user changed meanwhile and says whether it did.
+     * After `unread` nobody knows what counts now, so the attempt is saved without a verdict.
+     */
+    adopt?: () => Promise<'same' | 'changed' | 'unread'>;
     review?: (design: CompiledDesign, plan: TestPlan) => Promise<unknown>;
     draft?: InitialDraft;
     live?: (model: DesignPreview, config: SimulationConfig) => (frame: SimulationFrame) => Promise<void>;
@@ -483,7 +495,9 @@ export interface Optimization {
 
 async function design(context: HarnessContext, options: Optimization) {
 
-    const { task, objectives } = await $$experiment.get(context);
+    const experiment = await $$experiment.get(context);
+
+    const { task, objectives } = experiment;
 
     const compile: DesignSandbox['compile'] = async (source, signal) => {
 
@@ -500,7 +514,7 @@ async function design(context: HarnessContext, options: Optimization) {
 
     if (task.simulation && objectives.length) return optimize(context, { ...options, compile });
 
-    const history = await $$experiment.getIterations(context);
+    const history = await comparable(context, experiment, await $$experiment.getIterations(context));
 
     return $$experiment.edit(
         context,
@@ -518,32 +532,77 @@ async function design(context: HarnessContext, options: Optimization) {
     );
 }
 
+/** Whether both ask a design for the same, so that what one judged can be ranked against what the other judged. */
+function hasSameTargets(a: Experiment, b: Experiment) {
+
+    // The order and the IDs of the checks do not matter.
+    const targets = ({ objectives, task, tests }: Experiment) => [
+        Object.fromEntries(objectives.map(({ metric }) => [metric, boundsOf(objectives, metric)])),
+        task.simulation,
+        tests?.axis,
+        tests?.driver,
+    ];
+
+    return isDeepStrictEqual(targets(a), targets(b));
+}
+
+/** What a failure is about. The same target can have another ID in another set of checks. */
+function goalOf({ objectives }: Pick<Iteration, 'objectives'>, id: string) {
+
+    const goal = objectives?.find((objective) => objective.id === id);
+
+    return goal ? goal.metric + ' ' + goal.operator : id;
+}
+
+/** The iterations judged by the same targets as the experiment has now. */
+async function comparable(context: Workspace, experiment: Experiment, history: Iteration[]) {
+
+    const same = new Map([[experiment.checkSet?.number ?? 1, true]]);
+
+    for (const { checkSet = 1 } of history) if (!same.has(checkSet)) same.set(checkSet, hasSameTargets(await $$experiment.get(context, checkSet), experiment));
+
+    return history.filter(({ checkSet = 1 }) => same.get(checkSet));
+}
+
 async function optimize(context: HarnessContext, options: Optimization) {
-
-    const experiment = await $$experiment.get(context);
-
-    const { task, objectives, tests, environment } = experiment;
-
-    const config = task.simulation;
-
-    if (!config || !objectives.length) throw new DesignFormatError('Missing test definition.');
 
     const history = await $$experiment.getIterations(context);
 
-    const previous = history.length
-        ? await $$experiment
-              .preview(context)
-              .then((p) => p.iterationId)
-              .catch((error: unknown) => {
+    /** What the attempts are judged by, or undefined when nothing can be measured. */
+    async function readChecks() {
 
-                  if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return undefined;
-                  throw error;
-              })
-        : undefined;
+        const experiment = await $$experiment.get(context);
 
-    let best = history.find((item) => item.id === previous);
+        const { task, objectives, tests } = experiment;
+
+        const config = task.simulation;
+
+        if (!config || !objectives.length) return undefined;
+
+        return { experiment, task, objectives, tests, config, brief: briefOf(experiment, config), rated: await comparable(context, experiment, history) };
+    }
+
+    const first = await readChecks();
+
+    if (!first) throw new DesignFormatError('Missing test definition.');
+
+    let { experiment, task, objectives, tests, config, brief, rated } = first;
+
+    const { environment } = experiment;
+
+    const saved = await $$experiment.preview(context).catch((error: unknown) => {
+
+        if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return undefined;
+        throw error;
+    });
+
+    // A design that met other targets says nothing about these, so the first attempt for them is saved in any case.
+    let best = rated.find((item) => item.id === saved?.iterationId);
 
     let failed = best && !best.evaluation.passed ? best : undefined;
+
+    /** The iteration that is the saved design now. */
+    let published = saved?.iterationId;
 
     let feedback = '';
 
@@ -560,7 +619,7 @@ async function optimize(context: HarnessContext, options: Optimization) {
         let { contactPairs, binding } = await $$experiment.replay(context, failed.id);
 
         // Old snapshots only counted contacts. Recover names from the saved geometry.
-        if (tests?.driver && !contactPairs && failed.id === previous && failed.evaluation.metrics.some((m) => m.metric === 'contacts' && m.value > 0)) {
+        if (tests?.driver && !contactPairs && failed.id === saved?.iterationId && failed.evaluation.metrics.some((m) => m.metric === 'contacts' && m.value > 0)) {
 
             const saved = await $$experiment.preview(context);
 
@@ -591,14 +650,23 @@ async function optimize(context: HarnessContext, options: Optimization) {
         return { evidence, clearance };
     }
 
-    const brief = testBrief(config, objectives, tests);
+    /** Takes over the targets the user changed during the attempt. False when they left nothing to measure. */
+    async function reload() {
 
-    if (hasCourse(experiment)) {
+        const next = await readChecks();
 
-        brief.instructions +=
-            ' Start the chassis at X=Z=0. Frozen course boxes in metres, quaternion rotations: ' +
-            JSON.stringify(environment.objects) +
-            '. Drive up the ramp and finish on the platform with the chassis at least 0.3 m past its edge. Aim for 100 mm radius wheels with four powered joints and enough torque for the climb. Avoid excessive speed at the crest.';
+        if (!next) return false;
+
+        ({ experiment, task, objectives, tests, config, brief, rated } = next);
+
+        // The user can also return to earlier targets, and then the saved design counts again.
+        best = rated.find((item) => item.id === published);
+
+        if (!failed || !rated.includes(failed)) failed = best && !best.evaluation.passed ? best : undefined;
+
+        options.progress('Checks for this design · ' + brief.summary);
+
+        return true;
     }
 
     options.progress('Checks for this design · ' + brief.summary);
@@ -610,6 +678,10 @@ async function optimize(context: HarnessContext, options: Optimization) {
 
         let evaluated = false;
 
+        let isUnchecked = false;
+
+        let isRescored = false;
+
         // The monitor reuses the compiled object only for byte-identical final files.
         // Draft physics can overlap agent output, but only review can save or score it.
         let early: { design: CompiledDesign; simulation: Promise<SimulationResult> } | undefined;
@@ -620,7 +692,9 @@ async function optimize(context: HarnessContext, options: Optimization) {
             live && options.simulateDrafts
                 ? (design: CompiledDesign) => {
 
-                      if (tests && !design.parts.some((p) => p.id === tests.part)) return;
+                      const part = tests?.part;
+
+                      if (part && !design.parts.some((p) => p.id === part)) return;
                       checkVehicle(design, config, experiment);
 
                       const settings = fitFrames(config, design.parts.length);
@@ -654,12 +728,21 @@ async function optimize(context: HarnessContext, options: Optimization) {
                         return options.repairContact(path, instructions, failed);
                     }
 
-                    return options.edit(path, instructions, history.slice(-3), failed);
+                    return options.edit(path, instructions, rated.slice(-3), failed);
                 },
                 options.signal,
                 options.compile,
                 options.preview,
                 async (source, design) => {
+
+                    const found = await options.adopt?.();
+
+                    if (found === 'unread' || (found === 'changed' && !(await reload()))) {
+
+                        isUnchecked = true;
+
+                        return undefined;
+                    }
 
                     const iteration = await runIteration(context, config, {
                         source,
@@ -667,26 +750,38 @@ async function optimize(context: HarnessContext, options: Optimization) {
                         review: options.review,
                         live: options.live,
                         signal: options.signal,
-                        simulation: early?.design === design ? early.simulation : undefined,
+                        // The draft was simulated for the checks before a change.
+                        simulation: early?.design === design && found !== 'changed' ? early.simulation : undefined,
                     });
 
                     evaluated = true;
                     history.push(iteration);
+                    rated.push(iteration);
 
                     const publish = !best || iteration.evaluation.passed || $$evaluation.compareIterations(best, iteration, objectives).outcome === 'improved';
 
                     const result = iteration.evaluation;
 
-                    const baseline = best?.evaluation;
+                    const rival = best;
+
+                    const baseline = rival?.evaluation;
 
                     regressions =
                         !baseline || result.passed
                             ? []
                             : result.failures
-                                  .filter((failure) => baseline.passed || !baseline.failures.some((prior) => prior.objectiveId === failure.objectiveId))
+                                  .filter(
+                                      (failure) =>
+                                          baseline.passed || !baseline.failures.some((prior) => goalOf(rival, prior.objectiveId) === goalOf(iteration, failure.objectiveId)),
+                                  )
                                   .map((failure) => failure.objectiveId);
 
-                    if (publish) best = iteration;
+                    if (publish) {
+
+                        best = iteration;
+                        published = iteration.id;
+                    }
+
                     failed = result.passed ? undefined : iteration;
                     feedback = publish ? '' : '\nThe workspace retains the better previous design.';
 
@@ -715,10 +810,17 @@ async function optimize(context: HarnessContext, options: Optimization) {
 
                     const { evidence } = await diagnostics();
 
-                    await options.edit(path, brief.instructions + evidence + ' Read the current draft and fix the validation failure: ' + reason, history.slice(-3));
+                    await options.edit(path, brief.instructions + evidence + ' Read the current draft and fix the validation failure: ' + reason, rated.slice(-3));
                 },
-                { draft: attempt === 1 ? options.draft : undefined, simulate: simulateDraft },
+                // A new target can be one the saved design already meets, and then nobody edits it.
+                {
+                    draft: attempt === 1 ? options.draft : undefined,
+                    simulate: simulateDraft,
+                    unedited: () => (isRescored = Boolean(experiment.checkSet && saved && !best)),
+                },
             );
+
+            if (isUnchecked || isRescored) return true;
 
             evaluatedAny ||= evaluated;
 
@@ -726,6 +828,15 @@ async function optimize(context: HarnessContext, options: Optimization) {
         } catch (error) {
 
             if (!(error instanceof DesignFormatError || error instanceof NotImplementedError) || options.signal.aborted) throw error;
+
+            // The designer had no reason to change it, for example because the user only asked a question.
+            if (isRescored) {
+
+                options.progress('The saved design has no score for the changed checks: ' + error.message);
+
+                return evaluatedAny;
+            }
+
             feedback = '\nRevise the design. Validation failed: ' + error.message;
             options.progress(feedback.trim());
 
@@ -740,10 +851,27 @@ async function optimize(context: HarnessContext, options: Optimization) {
     return evaluatedAny;
 }
 
+/** What the designer has to know about the checks. */
+function briefOf(experiment: Experiment, config: SimulationConfig) {
+
+    const brief = testBrief(config, experiment.objectives, experiment.tests);
+
+    if (experiment.checkSet) brief.instructions += ' The user changed targets after the first request, so these replace the ones in it.';
+
+    if (hasCourse(experiment)) {
+
+        brief.instructions +=
+            ' Start the chassis at X=Z=0. Frozen course boxes in metres, quaternion rotations: ' +
+            JSON.stringify(experiment.environment.objects) +
+            '. Drive up the ramp and finish on the platform with the chassis at least 0.3 m past its edge. Aim for 100 mm radius wheels with four powered joints and enough torque for the climb. Avoid excessive speed at the crest.';
+    }
+
+    return brief;
+}
+
 function testBrief(config: SimulationConfig, objectives: Experiment['objectives'], tests?: Experiment['tests']) {
 
-    const summary =
-        objectives.map((o) => o.metric + ' ' + (o.operator === 'atLeast' ? '≥' : '≤') + o.target + ' ' + o.unit).join(', ') + ' in ' + config.steps * config.timeStep + ' s';
+    const summary = listTargets(objectives) + ' in ' + config.steps * config.timeStep + ' s';
 
     const instructions =
         'Frozen test: ' +
@@ -825,6 +953,7 @@ export const $$harness = {
     probe,
     poses,
     evaluate,
+    changeChecks,
     runIteration,
     exportDesign,
     render: $$render.toPNG,

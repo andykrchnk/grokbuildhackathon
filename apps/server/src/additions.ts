@@ -61,6 +61,7 @@ export function createAdditions({ request, emit }: AdditionsHost) {
         return [
             'The user wrote to you while you work. This comes from the user, not from your team:',
             ...taken.map(({ text }) => quote(text)),
+            'If it changes a size or another target, build the new one: run_simulation still tests the old one until your design is scored.',
             'Take it in now and keep everything you know and have done so far. Answer a question in one or two sentences. Build a wish into the design; when a specialist owns that part, pass it on with send_message. Then go back to where you were and finish the original request as well: this adds to it and replaces only what it contradicts.',
             original,
         ].join('\n');

@@ -22,12 +22,25 @@ test('requirements become visible before geometry, and revised attempts retain t
 
     const built = advanceProgress(attempt, { ...base, type: 'agent.preview', revision: 3 });
 
-    assert.deepEqual(built, { stage: 'Building', attempt: '2 of 3', checksReady: true, preview: true });
+    assert.deepEqual(built, { stage: 'Building', attempt: '2 of 3', checksReady: true, checks: 'sweep ≥ 70 deg', preview: true });
 
     const reviewing = advanceProgress(built, { ...base, type: 'agent.review', iterationId: 'iteration', png: 'image' });
 
     assert.equal(reviewing.stage, 'Reviewing');
     assert.deepEqual(reviewing.review, { requestId: 'event', iterationId: 'iteration', png: 'image', findings: '', observing: false });
+});
+
+test('targets the user changes during a run replace the ones it began with', () => {
+
+    const before = advanceProgress({}, { ...base, type: 'agent.progress', message: 'Checks for this design · height ≤120 mm in 10 s' });
+
+    const changed = advanceProgress(before, { ...base, type: 'agent.progress', message: 'Checks changed · height 120 → 140 mm' });
+
+    assert.equal(changed.checks, 'height ≤120 mm in 10 s');
+
+    const after = advanceProgress(changed, { ...base, type: 'agent.progress', message: 'Checks for this design · height ≤140 mm in 10 s' });
+
+    assert.equal(after.checks, 'height ≤140 mm in 10 s');
 });
 
 test('motion enters the simulation stage once, even on a resumed session', () => {

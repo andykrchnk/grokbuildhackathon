@@ -15,6 +15,10 @@ import {
     type SketchPart,
     testUnits,
     type TestPlan,
+    CheckSetZod,
+    UnreadMessagesZod,
+    type UnreadMessages,
+    type CheckSet,
     SimulationResultZod,
     DesignPreviewZod,
     type DesignPreview,
@@ -40,7 +44,8 @@ import { $$cad } from '@repo/cad';
 
 const files = ['design.ts', 'assembly.json'] as const;
 
-const IterationMetadataZod = IterationZod.omit({ evaluation: true });
+// The targets are read from the checks themselves, which never change.
+const IterationMetadataZod = IterationZod.omit({ evaluation: true, objectives: true, unmeasured: true });
 
 // The newest version of an unfinished edit that builds. It lives beside the saved design until
 // the edit ends, so neither a failed run nor a server restart loses what the user already saw.
@@ -51,6 +56,15 @@ const KEEPING = '.keep-';
 
 // A course the experiment is judged on, with the targets that belong to it. Frozen once, it replaces the brief's own.
 const TERRAIN = 'terrain.json';
+
+// The checks that took the place of the first ones, each in a file named after its number. The first set is number 1
+// and stays where it always was: in tests.json, objectives.json or terrain.json.
+const CHECKS = 'checks';
+
+// Messages of the user that nobody has searched for new targets yet, because the run they were written to ended first.
+const UNREAD = 'unread.json';
+
+const checkSetFile = /^([1-9]\d*)\.json$/;
 
 // Saved designs no check was run on. The tested ones are in `iterations`, with what was measured.
 const VERSIONS = 'versions';
@@ -243,6 +257,39 @@ async function freezeTerrain(workspace: Workspace, input: ExperimentInput) {
     await freezeFile(workspace, TERRAIN, ExperimentZod.parse({ ...input, id: workspace.experimentId }));
 }
 
+/**
+ * Freezes checks that take the place of the set with the number `after`. Every earlier set stays, because iterations were
+ * judged by it. Fails when another set took that place meanwhile.
+ */
+async function freezeChecks(workspace: Workspace, after: number, checks: CheckSet) {
+
+    await mkdir(join(directory(workspace), CHECKS), { recursive: true });
+    await freezeFile(workspace, join(CHECKS, after + 1 + '.json'), CheckSetZod.parse(checks));
+}
+
+async function readUnread(workspace: Workspace): Promise<UnreadMessages> {
+
+    return UnreadMessagesZod.parse(await readJson(join(directory(workspace), UNREAD)).catch(ifMissing([])));
+}
+
+async function writeUnread(workspace: Workspace, messages: UnreadMessages) {
+
+    const file = join(directory(workspace), UNREAD);
+
+    if (!messages.length) return rm(file, { force: true });
+
+    const stage = file + '-' + crypto.randomUUID();
+
+    try {
+
+        await writeFile(stage, JSON.stringify(UnreadMessagesZod.parse(messages)), { flag: 'wx' });
+        await rename(stage, file);
+    } finally {
+
+        await rm(stage, { force: true });
+    }
+}
+
 async function freezeFile(workspace: Workspace, file: string, value: unknown) {
 
     const dir = directory(workspace);
@@ -263,34 +310,65 @@ async function freezeFile(workspace: Workspace, file: string, value: unknown) {
     }
 }
 
-async function get(workspace: Workspace): Promise<Experiment> {
+/** The number of the checks that count now. */
+async function newestCheckSet(dir: string) {
+
+    const names = await readdir(join(dir, CHECKS)).catch(ifMissing([]));
+
+    return Math.max(1, ...names.map((name) => Number(checkSetFile.exec(name)?.[1] ?? 1)));
+}
+
+/** The experiment with the checks that count now, or with an earlier set of them. */
+async function get(workspace: Workspace, checkSet?: number): Promise<Experiment> {
 
     const dir = directory(workspace);
 
     await ensureDirectory(dir);
 
-    if ((await readdir(dir)).includes(TERRAIN)) return ExperimentZod.parse(await readJson(join(dir, TERRAIN)));
+    const names = await readdir(dir);
 
-    const experiment = ExperimentZod.parse({
-        id: workspace.experimentId,
-        task: await readJson(join(dir, 'task.json')),
-        environment: await readJson(join(dir, 'environment.json')),
-        objectives: await readJson(join(dir, 'objectives.json')),
-    });
+    const number = checkSet ?? (await newestCheckSet(dir));
 
-    if (experiment.task.simulation || experiment.objectives.length || !(await readdir(dir)).includes('tests.json')) return experiment;
+    const changed = number > 1 ? CheckSetZod.parse(await readJson(join(dir, CHECKS, number + '.json'))) : undefined;
 
-    const tests = TestPlanZod.parse(await readJson(join(dir, 'tests.json')));
+    const first = names.includes(TERRAIN)
+        ? ExperimentZod.parse(await readJson(join(dir, TERRAIN)))
+        : ExperimentZod.parse({
+              id: workspace.experimentId,
+              task: await readJson(join(dir, 'task.json')),
+              environment: await readJson(join(dir, 'environment.json')),
+              objectives: await readJson(join(dir, 'objectives.json')),
+          });
 
-    experiment.tests = tests;
+    const info = changed && { checkSet: { number, said: changed.said } };
 
-    if (tests.checks.length) {
+    if (changed && 'objectives' in changed) {
 
-        experiment.task.simulation = { timeStep: 1 / 120, steps: Math.round(tests.seconds * 120), trackPartId: tests.part };
-        experiment.objectives = tests.checks.map((check, index) => ({ ...check, id: 'test-' + index, unit: testUnits[check.metric] }));
+        const { simulation } = first.task;
+
+        return ExperimentZod.parse({
+            ...first,
+            ...info,
+            task: { ...first.task, ...(simulation && { simulation: { ...simulation, steps: changed.steps ?? simulation.steps } }) },
+            objectives: changed.objectives,
+        });
     }
 
-    return ExperimentZod.parse(experiment);
+    if (first.task.simulation || first.objectives.length) return first;
+
+    const tests = changed?.tests ?? (names.includes('tests.json') ? TestPlanZod.parse(await readJson(join(dir, 'tests.json'))) : undefined);
+
+    if (!tests) return first;
+
+    return ExperimentZod.parse({
+        ...first,
+        ...info,
+        tests,
+        ...(tests.checks.length && {
+            task: { ...first.task, simulation: { timeStep: 1 / 120, steps: Math.round(tests.seconds * 120), trackPartId: tests.part } },
+            objectives: tests.checks.map((check, index) => ({ ...check, id: 'test-' + index, unit: testUnits[check.metric] })),
+        }),
+    });
 }
 
 async function list(store: ExperimentStore): Promise<Experiment[]> {
@@ -327,7 +405,9 @@ async function saveIteration(workspace: Workspace, input: IterationSnapshot): Pr
 
     $$cad.validateSource(source);
 
-    const { evaluation, ...metadata } = iteration;
+    const { evaluation } = iteration;
+
+    const metadata = IterationMetadataZod.parse(iteration);
 
     if (metadata.experimentId !== workspace.experimentId) throw new Error('Iteration identity mismatch');
 
@@ -370,6 +450,7 @@ async function saveIteration(workspace: Workspace, input: IterationSnapshot): Pr
     return iteration;
 }
 
+/** The tested designs, oldest first, each with the targets it was judged by. */
 async function getIterations(workspace: Workspace): Promise<Iteration[]> {
 
     const history = await historyDirectory(workspace);
@@ -377,6 +458,8 @@ async function getIterations(workspace: Workspace): Promise<Iteration[]> {
     const entries = await readdir(history, { withFileTypes: true });
 
     const results: Iteration[] = [];
+
+    const sets = new Map<number, Pick<Iteration, 'objectives' | 'unmeasured'>>();
 
     for (const entry of entries) {
 
@@ -391,7 +474,20 @@ async function getIterations(workspace: Workspace): Promise<Iteration[]> {
         const iteration = IterationMetadataZod.parse(metadata);
 
         if (iteration.experimentId !== workspace.experimentId || iteration.id !== id) throw new Error('Iteration identity mismatch');
-        results.push(IterationZod.parse({ ...iteration, evaluation: await readJson(join(snapshot, 'evaluation.json')) }));
+
+        const { checkSet = 1 } = iteration;
+
+        let judged = sets.get(checkSet);
+
+        if (!judged) {
+
+            const { objectives, tests } = await get(workspace, checkSet);
+
+            judged = { objectives, ...(tests?.unsupported.length && { unmeasured: true }) };
+            sets.set(checkSet, judged);
+        }
+
+        results.push(IterationZod.parse({ ...iteration, evaluation: await readJson(join(snapshot, 'evaluation.json')), ...judged }));
     }
 
     return results.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
@@ -748,9 +844,11 @@ async function edit(
     signal: AbortSignal,
     compile?: Compile,
     onPreview?: (model: DesignPreview) => void,
-    review?: (source: DesignSource, design: CompiledDesign) => Promise<{ id: string; publish: boolean }>,
+    /** Scores the finished design and says whether it replaces the saved one. A design without a verdict does. */
+    review?: (source: DesignSource, design: CompiledDesign) => Promise<{ id: string; publish: boolean } | undefined>,
     repair?: (path: string, reason: string) => Promise<void>,
-    early?: { draft?: InitialDraft; simulate?: (design: CompiledDesign) => void },
+    /** `unedited` is called when the run leaves the saved design as it is. True scores it anyway, because it has no verdict yet. */
+    early?: { draft?: InitialDraft; simulate?: (design: CompiledDesign) => void; unedited?: () => boolean },
 ) {
 
     const dir = directory(workspace);
@@ -816,7 +914,9 @@ async function edit(
 
         let pair = await readPair(scratch);
 
-        if (same(original, pair)) return false;
+        const isEdited = !same(original, pair);
+
+        if (!isEdited && !early?.unedited?.()) return false;
 
         let input: DesignSource;
 
@@ -833,7 +933,8 @@ async function edit(
                 break;
             } catch (error) {
 
-                if (!repair || !(error instanceof DesignFormatError) || attempt >= 3 || signal.aborted) throw error;
+                // Nobody asked for a change of a design that the run left as it is, so there is nothing to repair.
+                if (!isEdited || !repair || !(error instanceof DesignFormatError) || attempt >= 3 || signal.aborted) throw error;
                 await repair(scratch, error.message);
                 signal.throwIfAborted();
 
@@ -1150,6 +1251,9 @@ export const $$experiment = {
     sketches,
     freeze,
     freezeTerrain,
+    freezeChecks,
+    readUnread,
+    writeUnread,
     edit,
     setMaterial,
     setEnvironment,

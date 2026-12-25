@@ -280,7 +280,8 @@ test('only one concurrent publisher can commit an iteration ID', async (t) => {
     for (const name of ['assembly.json', 'simulation.json']) await writeFile(join(older.root, 'lift/iterations/v1', name), gunzipSync(await readFile(join(folder, name + '.gz'))));
 
     assert.deepEqual(await read(older), stored);
-    assert.deepEqual(await $$experiment.getIterations(workspace), [snapshot.iteration]);
+    // Each one is read with the targets it was judged by.
+    assert.deepEqual(await $$experiment.getIterations(workspace), [{ ...snapshot.iteration, objectives: input.objectives }]);
 });
 
 test('wheel source round-trips and invalid edits preserve both files', async (t) => {

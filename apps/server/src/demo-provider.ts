@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
+import { changeInstructions } from '@repo/harness';
 import type { AgentProvider, HostTool, HostToolResult, RunOptions } from '@repo/agent';
 import type { AgentEvent, AgentRequest } from '@repo/types';
 
@@ -432,6 +433,8 @@ function talkAnswer(message: string) {
 }
 
 // Roles around a run that only read and answer: the plan has nothing to test, so nothing is repaired.
+const noChanges = JSON.stringify({ changes: [] });
+
 const sideAnswers: Partial<Record<string, string>> = {
     planner: JSON.stringify({ seconds: 4, part: 'chassis', axis: 'x', driver: null, checks: [], unsupported: [] }),
     observer: 'The rover drives forward in every frame.',
@@ -566,7 +569,8 @@ export function createDemoProvider({ pace = 1 }: { pace?: number } = {}): AgentP
 
             const name = request.role === 'specialist' ? /You are "([^"]+)"/.exec(request.instructions)?.[1] : undefined;
 
-            const fixed = sideAnswers[request.role ?? ''];
+            // Nor does a later message change a target.
+            const fixed = request.instructions.startsWith(changeInstructions) ? noChanges : sideAnswers[request.role ?? ''];
 
             const script = fixed ? async ({ say }: Actor) => say(fixed) : name ? scripts[name] : lead;
 

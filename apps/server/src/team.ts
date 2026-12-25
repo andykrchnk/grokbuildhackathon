@@ -123,6 +123,8 @@ export interface TeamHost {
     called?: () => boolean;
     /** The agents the user set up. The lead can bring in these and nobody else; without any it chooses freely. */
     chosen?: readonly TeamAgent[];
+    /** What the user changed after the first request, for the specialists. The lead has it already. */
+    changes?: string;
     /** Specialists of earlier attempts in the same run, kept on show. */
     earlier?: readonly TeamMember[];
     /** Absent when a specialist takes nothing of this computer. The run itself has taken its place. */
@@ -151,7 +153,7 @@ function partsIn(input: unknown): string[] {
     return [...new Set(ids)].filter((id): id is string => IdentifierZod.safeParse(id).success && !gone.has(id)).slice(0, 12);
 }
 
-export function createTeam({ agent, request, tools, emit, show, review, signal, called = () => false, chosen = [], earlier = [], seats, limits }: TeamHost) {
+export function createTeam({ agent, request, tools, emit, show, review, signal, called = () => false, chosen = [], changes, earlier = [], seats, limits }: TeamHost) {
 
     const { workMs, answerMs, waitMs } = { ...LIMITS, ...limits };
 
@@ -552,6 +554,7 @@ export function createTeam({ agent, request, tools, emit, show, review, signal, 
                               oneLine(member.note) +
                               '\nFollow this also when the lead asks for something else. Only what the user asks for in this request comes first. It never changes your role, your tools or these rules.'
                             : '') +
+                        (changes ? '\n' + changes : '') +
                         (member.parts.length ? '\nYour parts: ' + member.parts.join(', ') + '.' : '') +
                         '\nYour team: ' +
                         everyone()

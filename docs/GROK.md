@@ -28,19 +28,19 @@ The server selects local OAuth when `GROK_LOGIN_HOME` is set. For API access, om
 
 ## Who makes each decision?
 
-| Role           | Output                                                                       | Boundary                                                                                   |
-| -------------- | ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
-| Planner        | Proposed measurements or terrain sections                                    | Read-only. The host checks JSON, rejects invalid plans and freezes accepted criteria.      |
-| Sketch         | Approximate parts streamed while the design is in progress                   | Disposable preview. It never supplies the scored geometry.                                 |
-| Designer       | Replicad source and a mechanical assembly                                    | Read, Write and Edit in a temporary workspace. The host validates and compiles the result. |
-| Specialist     | One part of the design, a test or a review for the designer                  | Reads files. Every change goes through the host, which writes nothing that does not build. |
-| Reviewer       | Output and driver IDs for each compiled revision, plus the covered check IDs | Read-only. The host rejects missing parts, incomplete coverage and changes to targets.     |
-| Observer       | Comments on a rendered model or sequence of poses                            | Read-only. Observations can inform edits but cannot change a score.                        |
-| Contact repair | A proposed literal replacement for a qualifying rotary interference failure  | Read-only proposal. The host verifies a unique match and tests the edited copy.            |
+| Role           | Output                                                                         | Boundary                                                                                   |
+| -------------- | ------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------ |
+| Planner        | Proposed measurements or terrain sections, later the targets a message changes | Read-only. The host checks JSON, rejects invalid plans and freezes accepted criteria.      |
+| Sketch         | Approximate parts streamed while the design is in progress                     | Disposable preview. It never supplies the scored geometry.                                 |
+| Designer       | Replicad source and a mechanical assembly                                      | Read, Write and Edit in a temporary workspace. The host validates and compiles the result. |
+| Specialist     | One part of the design, a test or a review for the designer                    | Reads files. Every change goes through the host, which writes nothing that does not build. |
+| Reviewer       | Output and driver IDs for each compiled revision, plus the covered check IDs   | Read-only. The host rejects missing parts, incomplete coverage and changes to targets.     |
+| Observer       | Comments on a rendered model or sequence of poses                              | Read-only. Observations can inform edits but cannot change a score.                        |
+| Contact repair | A proposed literal replacement for a qualifying rotary interference failure    | Read-only proposal. The host verifies a unique match and tests the edited copy.            |
 
 With your sign-in, every design works in the way of the designer below, with or without a team. That designer sees, measures and simulates its own work, so three steps do not run: the quick sketch, the reviewer in a separate session and the closing look at the motion. The same holds for every provider with an API key. Grok Build runs them only with `XAI_API_KEY` on the server, which [has no design tools](#design-tools-teams-and-messages). In every case the host scores the design against the frozen checks.
 
-Where the reviewer runs, it sees the frozen checks, part metadata and joints in a separate session. The host records the accepted mapping in the simulation replay. Unsupported requirements remain unverified. Vehicle courses with explicit objectives use their existing chassis checks. The scripted session test below changes the measured part ID between revisions while keeping the same width target.
+Where the reviewer runs, it sees the frozen checks, part metadata and joints in a separate session. The host records the accepted mapping in the simulation replay. Unsupported requirements remain unverified. When the user has [changed a target](engineering.md#changing-a-target), the reviewer also gets those words, because they replace what the first request says. Vehicle courses with explicit objectives use their existing chassis checks. The scripted session test below changes the measured part ID between revisions while keeping the same width target.
 
 These are roles within the [session coordinator](../apps/server/src/sessions.ts). A request can skip roles. The [provider](../packages/agent/src/grok.ts) starts the CLI in one of two ways:
 
@@ -72,6 +72,6 @@ The agent mode of the CLI does not accept `XAI_API_KEY`. A server that uses it i
 
 ## Feedback and stopping
 
-The [harness](../packages/harness/src/harness.ts) can spend up to three attempts on a scored task. Validation repairs can consume attempts without producing a measured iteration. A passing result ends the search. The next attempt starts from the best published source by overall score. Feedback identifies the last failed iteration and the published one, reports measurements and available contact pairs, and flags checks that passed on the prior best design but now fail. Every scored revision must pass all frozen checks together. The designer can also receive recent iterations and a [rendered motion sheet](evidence/review.png). Without a renderer, numerical feedback still works.
+The [harness](../packages/harness/src/harness.ts) can spend up to three attempts on a scored task. Validation repairs can consume attempts without producing a measured iteration. A passing result ends the search. The next attempt starts from the best published source by overall score. Only versions judged by the same targets are compared, so the first one after a [changed target](engineering.md#changing-a-target) is published in any case. Feedback identifies the last failed iteration and the published one, reports measurements and available contact pairs, and flags checks that passed on the prior best design but now fail. Every scored revision must pass all frozen checks together. The designer can also receive recent iterations and a [rendered motion sheet](evidence/review.png). Without a renderer, numerical feedback still works.
 
 Run the provider-independent integration check with `bun test apps/server/src/sessions.test.ts -t 'independent planning freezes'`. The scripted provider first misses the minimum width of 100 mm. Its next design meets that target but exceeds the maximum height of 30 mm. The final edit starts from the better first design and passes both checks. [Recorded live evidence](EXPERIMENTS.md) covers a separate Grok run.

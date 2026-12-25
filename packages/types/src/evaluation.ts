@@ -13,6 +13,10 @@ export const ObjectivesZod = z
     .readonly();
 export type Objectives = z.infer<typeof ObjectivesZod>;
 
+/** The objectives of an experiment, which has none while nobody named a target. */
+export const AnyObjectivesZod = z.union([ObjectivesZod, z.tuple([]).readonly()]);
+export type AnyObjectives = z.infer<typeof AnyObjectivesZod>;
+
 export const MetricsZod = z.array(PhysicalMeasurementZod);
 export type Metrics = z.infer<typeof MetricsZod>;
 
@@ -63,22 +67,24 @@ export const testUnits = {
     period: 's',
 } as const;
 
+const TestMetricZod = z.enum(Object.keys(testUnits) as (keyof typeof testUnits)[]);
+
+const TargetZod = z.number().min(-1e6).max(1e6);
+
+const SecondsZod = z.number().min(0.1).max(30);
+
+const UnsupportedZod = z.string().trim().min(1).max(240);
+
+/** Which part a test follows, about which axis, and what drives it. */
+const measuredShape = { part: IdentifierZod, axis: z.enum(['x', 'y', 'z']), driver: IdentifierZod.nullable() };
+
 export const TestPlanZod = z
     .strictObject({
-        seconds: z.number().min(0.1).max(30),
-        part: IdentifierZod,
-        axis: z.enum(['x', 'y', 'z']),
-        driver: IdentifierZod.nullable(),
-        checks: z
-            .array(
-                z.strictObject({
-                    metric: z.enum(Object.keys(testUnits) as (keyof typeof testUnits)[]),
-                    operator: z.enum(['atLeast', 'atMost']),
-                    target: z.number().min(-1e6).max(1e6),
-                }),
-            )
-            .max(20),
-        unsupported: z.array(z.string().trim().min(1).max(240)).max(12),
+        seconds: SecondsZod,
+        ...measuredShape,
+        checks: z.array(z.strictObject({ metric: TestMetricZod, operator: z.enum(['atLeast', 'atMost']), target: TargetZod })).max(20),
+        // A first plan has a few. Later messages add theirs.
+        unsupported: z.array(UnsupportedZod).max(40),
     })
     .superRefine(({ checks, driver, part }, ctx) => {
 
@@ -89,3 +95,37 @@ export const TestPlanZod = z
             ctx.addIssue({ code: 'custom', message: 'Specify minimum sweep for complete cycles' });
     });
 export type TestPlan = z.infer<typeof TestPlanZod>;
+
+/** The user's own words. */
+const QuoteZod = z.string().trim().min(1).max(240);
+
+/**
+ * What a later message changes in the frozen checks, as the planner read it. Every change names the words that ask for it.
+ * The harness merges it into the checks, so whatever is not in here stays.
+ */
+export const CheckChangesZod = z.strictObject({
+    /** Both bounds of a metric as they are after the message; null for none. */
+    changes: z.array(z.strictObject({ quote: QuoteZod, metric: TestMetricZod, atLeast: TargetZod.nullable(), atMost: TargetZod.nullable() })).max(20),
+    seconds: z.strictObject({ quote: QuoteZod, value: SecondsZod }).nullish(),
+    measured: z.strictObject({ quote: QuoteZod, ...measuredShape }).nullish(),
+    /** What no check can measure. `replaces` is the place of an earlier entry in the plan; a text of null drops it. */
+    unsupported: z
+        .array(z.strictObject({ quote: QuoteZod, text: UnsupportedZod.nullable(), replaces: z.int().nonnegative().nullish() }))
+        .max(12)
+        .optional(),
+});
+export type CheckChanges = z.infer<typeof CheckChangesZod>;
+
+/** The words of the user that led from the first checks to these, oldest first. */
+const SaidZod = z.array(QuoteZod).min(1).max(40);
+
+/** Frozen checks that took the place of earlier ones, because the user changed a target: a new plan, or the objectives of a driving test. */
+export const CheckSetZod = z.union([
+    z.strictObject({ said: SaidZod, tests: TestPlanZod }),
+    z.strictObject({ said: SaidZod, objectives: AnyObjectivesZod, steps: z.int().positive().optional() }),
+]);
+export type CheckSet = z.infer<typeof CheckSetZod>;
+
+/** Which set of frozen checks an experiment is judged by. The first one has no entry. */
+export const CheckSetInfoZod = z.object({ number: z.int().min(2), said: SaidZod });
+export type CheckSetInfo = z.infer<typeof CheckSetInfoZod>;

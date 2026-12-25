@@ -47,9 +47,9 @@ export async function history(experimentId: string, signal: AbortSignal) {
         read('get', { experimentId }, signal),
     ]);
 
-    const { objectives, tests } = ExperimentZod.pick({ objectives: true, tests: true }).parse(experiment);
+    const { objectives } = ExperimentZod.pick({ objectives: true }).parse(experiment);
 
-    return { items: z.array(IterationZod).parse(iterations), versions: z.array(VersionZod).parse(versions), objectives, partial: Boolean(tests?.unsupported.length) };
+    return { items: z.array(IterationZod).parse(iterations), versions: z.array(VersionZod).parse(versions), objectives };
 }
 
 /** The model of a saved iteration or version. */

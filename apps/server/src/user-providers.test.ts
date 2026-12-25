@@ -50,9 +50,17 @@ function fakeProvider(name: string, { error, fast = false }: { error?: Error; fa
         quickModel: name + '-quick',
         async *run(request) {
 
-            runs.push(request);
-
             const base = () => ({ experimentId: request.experimentId, sessionId: request.sessionId, eventId: crypto.randomUUID(), timestamp: new Date().toISOString() });
+
+            // Every later message is first searched for new targets.
+            if (request.role === 'planner' && !error) {
+
+                yield { ...base(), type: 'agent.message', message: '{"changes":[]}' };
+
+                return;
+            }
+
+            runs.push(request);
 
             yield { ...base(), type: 'agent.started' };
 

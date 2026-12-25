@@ -187,7 +187,7 @@ Run `CAD_INTEGRATION=1 pnpm --filter @repo/harness test` to check the [compact c
 
 ## Design and test
 
-Start a new chat with “Build a vehicle that travels 5 m in 3 s without tipping. Limit drift to 0.5 m.” Vehicle prompts with a forward distance (up to 100 m) and deadline (0.1–30 s) retain the existing ground test. Explicit experiment settings take priority. For other new web prompts, `agent.sendMessage` sets `autoEvaluate`. A separate read-only provider call receives the original requirements and a menu of supported measurements. It returns JSON, never executable test code. The harness freezes the validated plan in `tests.json` outside the design workspace. Check the targets and any unverified requirements in chat. Start a new experiment to change the criteria.
+Start a new chat with “Build a vehicle that travels 5 m in 3 s without tipping. Limit drift to 0.5 m.” Vehicle prompts with a forward distance (up to 100 m) and deadline (0.1–30 s) retain the existing ground test. Explicit experiment settings take priority. For other new web prompts, `agent.sendMessage` sets `autoEvaluate`. A separate read-only provider call receives the original requirements and a menu of supported measurements. It returns JSON, never executable test code. The harness freezes the validated plan in `tests.json` outside the design workspace. Check the targets and any unverified requirements in chat. To change a target, [write the new one](#changing-a-target).
 
 A plan selects one tracked part, a world axis, an optional rotary input, a duration (0.1–30 s at 120 Hz) and up to 20 checks. See `TestPlanZod` for supported metrics. Dimensions measure the box around the [exact solid](#sizes-of-round-parts) in its initial position. Motion checks use recorded poses. A cycle requires a full driver revolution, a reversal of the output and the requested sweep. The harness interpolates output angle at each full turn, reports the worst return error and measures hinge separation at every recorded frame. Rotary checks assume planar motion about the chosen axis. They cannot establish strength, wear, sealing or other unmodeled properties. The plan lists a wanted strength as “Stress test: …”, for the [stress test](#stress-test) of the part. Other unsupported requirements remain unverified. Empty plans use ordinary CAD review.
 
@@ -208,6 +208,23 @@ The harness supplies a flat floor and gravity and tracks the dynamic `chassis` a
 `maximumTilt` is the largest angle, at any recorded frame, between the tracked part's own +Y axis and +Y of the world. Only the rotation of the part's transform counts. A turn about the part's own +Y axis adds nothing. A plate drawn leaning 15° in `design.ts` and placed with an identity rotation measures 0°, because the mesh does not show which way it was meant to stand. Draw such a part upright and lean it with its transform. Whenever a test checks `maximumTilt`, `testBrief` in [harness.ts](../packages/harness/src/harness.ts) tells the designer so with every attempt. A designer without host tools can start its first draft before the test is planned and reads this only with its first correction.
 
 Generated tests and the existing vehicle test allow three design attempts. One session, with all its attempts, may take up to 45 minutes. Planning and final observation run separately. Validation failures consume attempts. Each simulated design gets an immutable snapshot. The agent receives the measured failures and edits the best published source. A passing result stops retries. Use the timeline menu to replay any saved attempt. To compare two scripted motor settings without an agent, run `bun apps/server/src/seed-vehicle.ts` from the root with Docker and the same experiment root as the server. Open the printed path in the web app.
+
+### Changing a target
+
+“Make the upright plate 140 mm tall” in a later message changes what the design is judged by. The new checks take the place of the old ones, and every check that the message does not name stays.
+
+- **Only the user changes a target.** Before each later message is built, the planner reads it in a call without tools or design files. It gets the current checks and the ID and size of each part. The designer chose those IDs, so the planner is told that they are only names. Replies, part names and design files never reach it. It returns only the changes, and each one quotes the words that ask for it. `$$harness.changeChecks` refuses a change whose quote does not stand in the message in whole words, and merges the others. Whether the words really ask for that change is the planner's judgement. The designer cannot write checks, so it cannot lower a target it misses. A “yes” to a number that the agent proposed names no target, so write the number.
+- **Old checks stay.** `$$experiment.freezeChecks` stores each new set in `checks/2.json`, `checks/3.json` and so on, together with the quotes. The first set stays in `tests.json`, `objectives.json` or `terrain.json`. No set is ever overwritten. `$$experiment.get` returns the newest one, or an earlier one by its number.
+- **Every version keeps its verdict.** `iteration.json` names the set that judged the version. `getIterations` adds the targets of that set, and the Requirements panel shows them.
+- **Versions are ranked only against others with the same targets.** The first scored version after a change is therefore saved even when it fails. When the designer leaves the model as it is, the saved model is scored once against the new checks. When the user returns to earlier targets, the versions judged by them count again.
+- **The whole team gets the new targets.** Specialists read the first message as the goal of the user, and it still names the old size. So the server adds the changed targets and the user's words to the instructions of each one, also in a team that the user put together. They do not depend on what the lead passes on.
+- **Messages during a run count too.** They are read before the next version is scored. When nothing is scored any more, the new checks count from the next message on, and the chat says so.
+- **A message waits until it is read.** What the planner has not read yet waits in `unread.json` beside the design and is read with the next message, also after a stopped run or a restart. After two unusable answers about the same words they are given up.
+- **A driving test keeps its road.** A message can change the distance, the time, the drift and the tilt. A distance beyond the end of the course, together with its time, other slopes and other terrain are reported as unverified and need a new design. When a chat began without any target, a later message with a distance and a deadline gets the same road as a first one.
+
+The chat names every changed target, for example `Checks changed · height 120 → 140 mm`, and lists what stays unverified. When the planner gives no usable answer twice before the work begins, the run stops and the design stays as it was. When that happens to a message written during a run, the finished design is saved without a score. Each later message costs one more short model request.
+
+A server from before this change refuses to restore a project that has a `checks` folder or an `unread.json`. Keep that in mind before a rollback.
 
 ## Stress test
 
@@ -342,6 +359,8 @@ experiments/<experiment-id>/
   environment.json
   objectives.json
   tests.json    # optional, generated once before design
+  checks/       # 2.json, 3.json, …: the checks after each change of a target
+  unread.json   # messages the planner has not searched for new targets yet
   stress.json   # optional, stress tests of single parts
   preview.json  # after a successful CAD build
   draft.json    # only while a run is active
@@ -420,7 +439,7 @@ With the same provider environment, run `AGENT_PROVIDER=grok bun apps/server/src
 
 Set `GROK_BIN` to the absolute path of your installation if different. The CLI manages its own saved login. When `GROK_LOGIN_HOME` is set the server omits any API key from the CLI environment. For API access instead, unset `GROK_LOGIN_HOME` and provide `XAI_API_KEY`. xAI receives prompts, history and any source read by Grok. Requests can incur charges.
 
-Start the web app with `pnpm --filter @repo/web dev` and send a message in Design agent. The first message becomes the design brief for a new experiment and sets its test when the brief matches a supported task. Further messages reuse its source and include up to ten recent messages (12,000 characters). Opening a saved project restores its geometry and chat history. The root URL opens the project list. The square button stops the active request.
+Start the web app with `pnpm --filter @repo/web dev` and send a message in Design agent. The first message becomes the design brief for a new experiment and sets its test when the brief matches a supported task. Further messages reuse its source and include up to ten recent messages (12,000 characters). A size or another target in them [replaces the old one](#changing-a-target). Opening a saved project restores its geometry and chat history. The root URL opens the project list. The square button stops the active request.
 
 To test a saved project without the browser, replace `DESIGN_ID` with its ID. Use a fresh `clientMessageId` per prompt and reuse it for retries. Copy the two returned IDs into the subscription.
 

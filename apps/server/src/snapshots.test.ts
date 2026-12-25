@@ -94,6 +94,23 @@ for (const backend of testBackends()) {
             await mkdir(join(root, 'rover/iterations/v1/source'), { recursive: true });
             await writeFile(join(root, model), 'packed');
 
+            const checks = {
+                said: ['140 mm tall'],
+                tests: {
+                    seconds: 10,
+                    part: 'post',
+                    axis: 'z' as const,
+                    driver: null,
+                    checks: [{ metric: 'height' as const, operator: 'atMost' as const, target: 140 }],
+                    unsupported: [],
+                },
+            };
+
+            const waiting = [{ text: 'Rather 150 mm', tries: 0 }];
+
+            await $$experiment.freezeChecks({ root, experimentId: 'rover' }, 1, checks);
+            await $$experiment.writeUnread({ root, experimentId: 'rover' }, waiting);
+
             const parts = { iteration: { id: 'v1', experimentId: 'rover', createdAt: new Date().toISOString() }, evaluation: { passed: true, metrics: [] } };
 
             for (const [name, content] of Object.entries(parts)) await writeFile(join(root, 'rover/iterations/v1', name + '.json'), JSON.stringify(content));
@@ -105,6 +122,8 @@ for (const backend of testBackends()) {
             const remote = await second.open('rover');
 
             expect((await $$experiment.get({ root: remote.root, experimentId: 'rover' })).task.requirements).toBe('Drive');
+            expect((await $$experiment.get({ root: remote.root, experimentId: 'rover' })).checkSet).toEqual({ number: 2, said: checks.said });
+            expect(await $$experiment.readUnread({ root: remote.root, experimentId: 'rover' })).toEqual(waiting);
             expect(await read(remote.root, 'rover')).toBe('// design');
             expect(await readFile(join(remote.root, version), 'utf8')).toBe('kept');
             expect(await readFile(join(remote.root, model), 'utf8')).toBe('packed');

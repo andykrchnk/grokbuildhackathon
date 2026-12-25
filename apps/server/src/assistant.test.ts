@@ -306,6 +306,40 @@ describe('stress tests', () => {
     });
 });
 
+test('a shown model keeps the targets it was measured by when the user changes one', async () => {
+
+    const { ctx, db, assistant, designId, experimentId, target } = await setup();
+
+    await $$designs.reserveExperiment({ db, designId, experimentId });
+    await $$experiment.create(target, { task: { requirements: 'A post 120 mm tall' }, environment: $$environment.build({}), objectives: [] });
+
+    const tests = {
+        seconds: 5,
+        part: 'part-1',
+        axis: 'z' as const,
+        driver: null,
+        checks: [{ metric: 'height' as const, operator: 'atMost' as const, target: 120 }],
+        unsupported: [],
+    };
+
+    await $$experiment.freeze(target, tests);
+
+    const iteration = join(root, experimentId, 'iterations', 'v1');
+
+    await mkdir(iteration, { recursive: true });
+    await writeFile(join(iteration, 'iteration.json'), JSON.stringify({ id: 'v1', experimentId, createdAt: new Date().toISOString() }));
+    await writeFile(join(iteration, 'evaluation.json'), JSON.stringify({ passed: true, metrics: [{ metric: 'height', value: 120, unit: 'mm' }], failures: [] }));
+
+    expect(await assistant.describePrototype({ ctx, designId })).toContain('- height at most 120 mm, measured 120, passed');
+
+    await $$experiment.freezeChecks(target, 1, { said: ['140 mm tall'], tests: { ...tests, checks: [{ ...tests.checks[0], target: 140 }] } });
+
+    const text = await assistant.describePrototype({ ctx, designId });
+
+    expect(text).toContain('- height at most 120 mm, measured 120, passed');
+    expect(text).toContain('The user changed the targets since. Not measured yet: height at most 140 mm');
+});
+
 describe('suggestions', () => {
 
     test('are stored with the latest finished reply and reused until the model changes', async () => {

@@ -1,6 +1,7 @@
 export * from './experiment.ts';
 export * from './environment.ts';
 export { BusyError } from './calculation.ts';
+export type { ChangedChecks } from './changes.ts';
 export * from './harness.ts';
 export * from './summary.ts';
 export * from './benchmark.ts';
@@ -14,11 +15,14 @@ export {
     specialistRoles,
     teamInstructions,
     ownTeamInstructions,
+    changedTargetsInstructions,
     noToolInstructions,
     toolInstructions,
     specialistInstructions,
     reviewInstructions,
     planningInstructions,
+    changeInstructions,
+    drivingChangeInstructions,
     enhanceInstructions,
     nameInstructions,
 } from './instructions.ts';
