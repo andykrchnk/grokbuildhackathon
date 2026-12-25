@@ -7,7 +7,7 @@ import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { AgentError } from '@repo/agent';
 import { $$experiment, changeInstructions } from '@repo/harness';
 import type { AgentProvider } from '@repo/agent';
-import type { AgentRequest, ExperimentEvent, MeshData, TestPlan } from '@repo/types';
+import type { AgentRequest, ExperimentEvent, MeshData, TeamAgent, TestPlan } from '@repo/types';
 import type { DesignSandbox } from '@repo/harness';
 
 import { createContext } from './index.ts';
@@ -79,6 +79,8 @@ interface Script {
     during?: number;
     /** The user stops the run right after that. */
     isStopped?: boolean;
+    /** The agents the user put in the team. The lead starts all of them and passes on nothing about the targets. */
+    team?: readonly TeamAgent[];
 }
 
 /** A design whose first message was planned already, and a way to send it further ones. */
@@ -96,17 +98,19 @@ async function setup(tests = plan, requirements = bookEnd) {
 
     let ctx = start();
 
-    async function send(message: string, { answers = [], heights, addition, during = 1, isStopped }: Script) {
+    async function send(message: string, { answers = [], heights, addition, during = 1, isStopped, team }: Script) {
 
         const asked: AgentRequest[] = [];
 
         const built: AgentRequest[] = [];
 
+        const specialists: AgentRequest[] = [];
+
         const said: string[] = [];
 
         const done = Promise.withResolvers<ExperimentEvent>();
 
-        run = async function* (request, _tools, options) {
+        run = async function* (request, tools, options) {
 
             const base = () => ({ eventId: crypto.randomUUID(), sessionId: request.sessionId, experimentId: request.experimentId, timestamp: new Date().toISOString() });
 
@@ -122,6 +126,15 @@ async function setup(tests = plan, requirements = bookEnd) {
                 return;
             }
 
+            if (request.role === 'specialist') {
+
+                specialists.push(request);
+                yield { ...base(), type: 'agent.message', message: 'Checked it.' };
+                await options?.standby?.(new AbortController().signal);
+
+                return;
+            }
+
             const height = heights[built.length];
 
             built.push(request);
@@ -130,6 +143,13 @@ async function setup(tests = plan, requirements = bookEnd) {
 
                 await writeFile(join(request.workspace, 'design.ts'), wheel + '\n// ' + height + ' mm\n');
                 await writeFile(join(request.workspace, 'assembly.json'), assembly);
+            }
+
+            if (team && built.length === 1) {
+
+                const tasks = team.map(({ name }) => ({ name, title: 'Look at the plate', goal: 'Look at the plate.' }));
+
+                expect((await tools!.find(({ name }) => name === 'delegate')!.run({ tasks }, new AbortController().signal)).isError).toBeFalsy();
             }
 
             if (addition && built.length === during) expect(ctx.sessions!.add(target.experimentId, { id: crypto.randomUUID(), text: addition })).toBe(true);
@@ -148,9 +168,9 @@ async function setup(tests = plan, requirements = bookEnd) {
             if (event.type === 'agent.completed' || event.type === 'agent.failed' || event.type === 'agent.cancelled') done.resolve(event);
         };
 
-        await ctx.sessions!.sendMessage(target.experimentId, message, { autoEvaluate: true });
+        await ctx.sessions!.sendMessage(target.experimentId, message, { autoEvaluate: true, withTeam: Boolean(team), agents: team });
 
-        return { asked, built, said, end: await done.promise };
+        return { asked, built, specialists, said, end: await done.promise };
     }
 
     /** For each scored version whether it passed and the height it was asked for. */
@@ -201,6 +221,48 @@ test('a later message with a new size is judged by the new size', async () => {
         [true, 140],
     ]);
     expect((await $$experiment.get(target, 1)).tests).toEqual(plan);
+});
+
+test('the agents of the user get the new targets, also when the lead does not pass them on', async () => {
+
+    const { send, verdicts } = await setup();
+
+    const team: TeamAgent[] = [
+        { name: 'Plates', role: 'modeler', note: 'Round every corner' },
+        { name: 'Checks', role: 'tester' },
+    ];
+
+    const first = await send(bookEnd, { heights: [120], team });
+
+    expect(first.specialists).toHaveLength(2);
+
+    // Nothing has changed yet, so the first request says it all.
+    for (const { instructions } of first.specialists) expect(instructions).not.toContain('changed targets');
+
+    const second = await send('Make the upright plate 140 mm tall', { answers: [taller], heights: [140], team });
+
+    expect(second.end.type).toBe('agent.completed');
+    expect(second.specialists).toHaveLength(2);
+
+    for (const { task, instructions } of second.specialists) {
+
+        // What they read as the goal of the user still names the old height.
+        expect(task.requirements).toBe(bookEnd);
+        expect(instructions).toContain('["140 mm tall"]');
+        expect(instructions).toContain('width ≤100 mm, height ≥140 mm, height ≤140 mm');
+        expect(instructions).not.toContain('≥120');
+    }
+
+    // The new height still holds for a message that names none.
+    const third = await send('Paint it red', { heights: [140], team });
+
+    for (const { instructions } of third.specialists) expect(instructions).toContain('height ≥140 mm');
+    expect(third.specialists).toHaveLength(2);
+    // The scripted lead wrote the same model again, which makes no new version.
+    expect(await verdicts()).toEqual([
+        [true, 120],
+        [true, 140],
+    ]);
 });
 
 test('a message without a target keeps the checks', async () => {

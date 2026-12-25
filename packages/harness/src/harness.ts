@@ -29,6 +29,7 @@ import { $$evaluation, $$metrics } from '@repo/evaluation';
 
 import { createCalculation } from './calculation.ts';
 import { boundsOf, changeChecks } from './changes.ts';
+import { listTargets } from './instructions.ts';
 import { fourBarProblems, plan, platformTravel, validateVehicle } from './requirements.ts';
 import { $$experiment, type InitialDraft, type Workspace } from './experiment.ts';
 
@@ -870,8 +871,7 @@ function briefOf(experiment: Experiment, config: SimulationConfig) {
 
 function testBrief(config: SimulationConfig, objectives: Experiment['objectives'], tests?: Experiment['tests']) {
 
-    const summary =
-        objectives.map((o) => o.metric + ' ' + (o.operator === 'atLeast' ? '≥' : '≤') + o.target + ' ' + o.unit).join(', ') + ' in ' + config.steps * config.timeStep + ' s';
+    const summary = listTargets(objectives) + ' in ' + config.steps * config.timeStep + ' s';
 
     const instructions =
         'Frozen test: ' +

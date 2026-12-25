@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+    changedTargetsInstructions,
     changeInstructions,
     conversationInstructions,
     designInstructions,
@@ -98,4 +99,22 @@ test('a planner of later messages names its source and measures what the first o
     const menu = /width,height,depth[^\n]+\nFor oscillating[^\n]+/;
 
     assert.equal(menu.exec(changeInstructions)?.[0], menu.exec(planningInstructions)?.[0]);
+});
+
+test('a specialist hears of changed targets only once there are any', () => {
+
+    const experiment = {
+        id: 'plate',
+        task: { requirements: 'A plate 120 mm tall', simulation: { timeStep: 0.01, steps: 100, trackPartId: 'plate' } },
+        environment: { gravity: { x: 0, y: -9.81, z: 0 }, objects: [] },
+        objectives: [{ id: 'height-min', metric: 'height', operator: 'atLeast' as const, target: 140, unit: 'mm' }] as const,
+    };
+
+    assert.equal(changedTargetsInstructions(experiment), '');
+
+    const checkSet = { number: 2, said: ['140 mm tall'] };
+
+    assert.match(changedTargetsInstructions({ ...experiment, checkSet }), /\["140 mm tall"\].* replace what task\.requirements says\. .*height ≥140 mm, measured on part plate\.$/);
+    // The user can also drop the last target.
+    assert.match(changedTargetsInstructions({ ...experiment, objectives: [], checkSet }), /task\.requirements says\.$/);
 });

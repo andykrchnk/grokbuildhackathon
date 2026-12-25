@@ -15,6 +15,7 @@ export {
     specialistRoles,
     teamInstructions,
     ownTeamInstructions,
+    changedTargetsInstructions,
     noToolInstructions,
     toolInstructions,
     specialistInstructions,
