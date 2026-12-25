@@ -99,7 +99,8 @@ export const ExperimentEventZod = z.discriminatedUnion('type', [
     z.object({ ...agent, type: z.literal('agent.review'), iterationId: IdentifierZod.optional(), png: z.base64() }),
     z.object({ ...agent, type: z.literal('agent.completed'), preview: z.boolean().optional() }),
     // `preview` says the latest version that builds was saved, so viewers should load it.
-    z.object({ ...agent, type: z.literal('agent.cancelled'), preview: z.boolean().optional() }),
+    // `reason` says where the latest version is when it did not replace the saved design.
+    z.object({ ...agent, type: z.literal('agent.cancelled'), reason: z.string().optional(), preview: z.boolean().optional() }),
     z.object({ ...agent, type: z.literal('agent.failed'), reason: z.string(), preview: z.boolean().optional() }),
     ...ViewportCommandZod.options,
     z.object({ ...base, type: z.literal('experiment.created') }),

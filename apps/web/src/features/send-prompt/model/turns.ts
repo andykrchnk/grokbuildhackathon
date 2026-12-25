@@ -32,7 +32,7 @@ export type ChatTurn = {
     team?: readonly TeamMember[];
     /** What the user added while the reply was written; it stands where the agent read it. */
     additions?: readonly TurnAddition[];
-    /** Why the run failed. */
+    /** Why the run failed, or where the latest version of a stopped run is. */
     reason?: string;
     /** The run did not finish, but its latest version that builds was saved. */
     kept?: boolean;

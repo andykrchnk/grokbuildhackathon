@@ -782,7 +782,7 @@ export function createSessions(
             sketchController.abort();
             additions.close();
 
-            void settle(success, error).then(({ saved, stored }) => {
+            void settle(success, error).then(({ saved, setAside, stored }) => {
 
                 active.delete(experimentId);
                 toolSeats?.leave();
@@ -791,7 +791,10 @@ export function createSessions(
 
                 const lost = stored ? '' : 'Cloud save failed. Check the connection or reload if another device edited this project.';
 
-                const rest = (saved && !isStoreFull ? ' The latest version that builds is saved, so you can continue from it.' : '') + (lost && ' ' + lost);
+                const aside = setAside ? 'The new version has fewer parts than the saved design, so it did not replace it. You can open it in the design history.' : '';
+
+                const rest =
+                    (saved && !isStoreFull ? ' The latest version that builds is saved, so you can continue from it.' : '') + (aside && ' ' + aside) + (lost && ' ' + lost);
 
                 const reason = error instanceof DesignFormatError || error instanceof AgentError ? error.message : undefined;
 
@@ -804,7 +807,7 @@ export function createSessions(
                     });
                 else if (success && lost) store.emit?.({ ...base(), type: 'agent.failed', reason: lost });
                 else if (success) store.emit?.({ ...base(), type: 'agent.completed', preview });
-                else if (controller.signal.aborted) store.emit?.({ ...base(), type: 'agent.cancelled', ...(saved ? { preview: true } : {}) });
+                else if (controller.signal.aborted) store.emit?.({ ...base(), type: 'agent.cancelled', ...(aside ? { reason: aside } : {}), ...(saved ? { preview: true } : {}) });
                 else
                     store.emit?.({
                         ...base(),
@@ -815,18 +818,19 @@ export function createSessions(
             });
         }
 
-        /** Cleans up the drafts and stores the result. `saved`: a run that did not finish left a new version. `stored`: other servers can see it. */
+        /** Cleans up the drafts and stores the result. `saved`: a run that did not finish left a new version. `setAside`: that version is only in the history. `stored`: other servers can see it. */
         async function settle(success: boolean, error: unknown) {
 
             await saving;
             await unread.settled();
 
-            let saved = false;
+            let saved = false,
+                setAside = false;
 
             try {
 
                 if (success || tested) await $$experiment.clearDraft(target);
-                else await $$experiment.keepDraft(target);
+                else setAside = (await $$experiment.keepDraft(target)) === 'history';
 
                 saved = !success && (await savedRevision()) !== revisionBefore;
             } catch (cause) {
@@ -838,12 +842,12 @@ export function createSessions(
 
                 await snapshots?.save(experimentId, target);
 
-                return { saved, stored: true };
+                return { saved, setAside, stored: true };
             } catch (cause) {
 
                 console.error('Could not store the result of a run', cause instanceof Error ? cause.message : 'unknown error');
 
-                return { saved, stored: false };
+                return { saved, setAside, stored: false };
             }
         }
 

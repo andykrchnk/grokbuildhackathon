@@ -126,6 +126,43 @@ test('a design from before the history, or one with a new color, is kept when a 
     assert.equal(versions[0].id, painted.revision);
 });
 
+test('a draft with fewer parts than the saved design leaves it as it is, but stays in the history', async (t) => {
+
+    const { target, build } = await project(t);
+
+    await build('');
+
+    const saved = await $$experiment.preview(target);
+
+    const assembly = JSON.parse(json);
+
+    const smaller = {
+        design: design.replace('return { axle, wheel }', 'return { wheel }'),
+        assembly: { ...assembly, parts: assembly.parts.filter((part: { id: string }) => part.id === 'wheel'), joints: [] },
+    };
+
+    await $$experiment.saveDraft(target, smaller, await compile(smaller));
+    assert.deepEqual(await $$experiment.recoverDrafts({ root: target.root }), ['wheel']);
+    assert.deepEqual(await $$experiment.preview(target), saved);
+
+    const versions = await $$experiment.getVersions(target);
+
+    assert.equal(versions.length, 2);
+    assert.equal(versions[0].id, saved.revision);
+
+    const { id } = versions[1];
+
+    const kept = await $$experiment.preview(target, id);
+
+    assert.equal(kept.revision, id);
+    assert.deepEqual(
+        kept.parts.map((part) => part.id),
+        ['wheel'],
+    );
+    assert.equal((await $$experiment.readSource(target, id)).design, smaller.design);
+    assert.deepEqual(await $$experiment.recoverDrafts({ root: target.root }), []);
+});
+
 test('the history keeps a bounded number of versions and drops the oldest', async (t) => {
 
     const { target, build } = await project(t);

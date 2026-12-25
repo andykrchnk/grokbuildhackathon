@@ -660,7 +660,7 @@ test('a command line tool may think for long without a word, up to the total lim
     }
 });
 
-test('stopping a run keeps its latest version, but never one with fewer parts than the saved design', async () => {
+test('stopping a run keeps its latest version, but one with fewer parts than the saved design only goes to the history', async () => {
 
     const working = Promise.withResolvers<void>();
 
@@ -708,7 +708,7 @@ test('stopping a run keeps its latest version, but never one with fewer parts th
         async (target) => {
 
             await $$experiment.saveDraft(target, { design, assembly: source }, await fakeCompile({ design, assembly: source }));
-            expect(await $$experiment.keepDraft(target)).toBe(true);
+            expect(await $$experiment.keepDraft(target)).toBe('saved');
         },
     );
 
@@ -719,6 +719,12 @@ test('stopping a run keeps its latest version, but never one with fewer parts th
         expect(last.type).toBe('agent.cancelled');
         expect('preview' in last).toBe(false);
         expect((await $$experiment.preview(second.target)).parts).toHaveLength(2);
+        expect('reason' in last && last.reason).toMatch(/fewer parts than the saved design.*design history/);
+
+        const versions = await $$experiment.getVersions(second.target);
+
+        expect(versions).toHaveLength(2);
+        expect((await $$experiment.preview(second.target, versions[1].id)).parts.map((part) => part.id)).toEqual(['wheel']);
     } finally {
 
         await second.cleanup();

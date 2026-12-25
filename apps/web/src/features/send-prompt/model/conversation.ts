@@ -4,7 +4,7 @@ import { create } from 'zustand';
 
 import { CHAT_MESSAGE_MAX, type Addition, type ChatMessage, type DesignPreview, type DesignRecord, type TeamMember } from '@repo/types';
 import { useAssembly } from '@/entities/assembly';
-import { history as loadIterations, playback, revisionPreview } from '@/entities/simulation';
+import { DESIGN_HISTORY_KEY, history as loadIterations, playback, revisionPreview } from '@/entities/simulation';
 import { useRefreshDesign } from '@/entities/workspace';
 
 import { ChatError, addToRun as postAddition, cancel, loadDraft, loadHistory, loadPreview, sendMessage, watchEvents } from '../api/agent.ts';
@@ -317,7 +317,7 @@ function effect(current: Active, event: Parameters<typeof noteEngineering>[0]) {
             update({ phase: 'error', notice: event.reason });
             break;
         case 'agent.cancelled':
-            finishTurn(current, event, 'cancelled');
+            finishTurn(current, event, 'cancelled', event.reason);
             update({ notice: '' });
             break;
     }
@@ -925,6 +925,8 @@ export function useDesignConversation(design: DesignRecord | undefined) {
         refreshServer = (id) => {
 
             void client.invalidateQueries({ queryKey: historyKey(id) });
+            // A run that failed can add a version without changing the design on show.
+            void client.invalidateQueries({ queryKey: DESIGN_HISTORY_KEY });
             refreshDesign(id);
         };
 

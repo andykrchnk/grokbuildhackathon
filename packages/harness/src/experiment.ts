@@ -542,10 +542,18 @@ async function keepVersion(workspace: Workspace) {
 
     if (names.some((name) => versionFile.exec(name)?.[2] === model.revision)) return;
 
-    const version: DesignDraft = { source: await readSource(workspace), model };
+    await addVersion(workspace, model.revision, { source: await readSource(workspace), model }, (await lstat(join(dir, 'preview.json'))).mtimeMs);
+}
+
+/** Puts a design into the history as its newest version, whenever it was made. */
+async function addVersion(workspace: Workspace, revision: string, version: DesignDraft, madeAt: number) {
+
+    const dir = directory(workspace);
+
+    const names = await versionNames(workspace);
 
     // Two versions of the same moment still have an order.
-    const time = Math.max(Math.round((await lstat(join(dir, 'preview.json'))).mtimeMs), Number(names.at(-1)?.slice(0, 13) ?? 0) + 1);
+    const time = Math.max(Math.round(madeAt), Number(names.at(-1)?.slice(0, 13) ?? 0) + 1);
 
     const folder = join(dir, VERSIONS);
 
@@ -556,7 +564,7 @@ async function keepVersion(workspace: Workspace) {
     try {
 
         await writeFile(stage, await compress(JSON.stringify(version)), { flag: 'wx', mode: 0o444 });
-        await rename(stage, join(folder, time + '-' + model.revision + '.json.gz'));
+        await rename(stage, join(folder, time + '-' + revision + '.json.gz'));
     } finally {
 
         await rm(stage, { force: true });
@@ -565,15 +573,18 @@ async function keepVersion(workspace: Workspace) {
     for (const name of names.slice(0, Math.max(0, names.length + 1 - MAX_VERSIONS))) await rm(join(folder, name), { force: true });
 }
 
-/** Replaces the saved design. The one before it and the new one stay in the history, though a full disk must not cost the user the run. */
+/** Keeps the saved design in the history, as far as possible: a full disk must not cost the user the run. */
+async function tryKeepVersion(workspace: Workspace) {
+
+    await keepVersion(workspace).catch((error: unknown) => console.error('Could not keep a version of the design', error instanceof Error ? error.name : 'unknown error'));
+}
+
+/** Replaces the saved design. The one before it and the new one stay in the history. */
 async function replaceDesign(workspace: Workspace, publish: () => Promise<void>) {
 
-    const keep = () =>
-        keepVersion(workspace).catch((error: unknown) => console.error('Could not keep a version of the design', error instanceof Error ? error.name : 'unknown error'));
-
-    await keep();
+    await tryKeepVersion(workspace);
     await publish();
-    await keep();
+    await tryKeepVersion(workspace);
 }
 
 async function readFileText(dir: string, name: string) {
@@ -1008,11 +1019,12 @@ async function clearDraft(workspace: Workspace) {
 }
 
 /**
- * Makes the draft of an interrupted edit the saved design; false when there is none to keep.
- * A draft with fewer parts than the saved design is dropped: it is most likely a rewrite that
- * had only begun, and the user would lose finished parts.
+ * Keeps the draft of an interrupted edit and says where; undefined when there is none.
+ * It becomes the saved design, unless it has fewer parts than that one. Such a draft can be a
+ * rewrite that had only begun, and the user would lose finished parts. It can also be a finished
+ * design that is simpler, so it goes to the history, where the user can open it.
  */
-async function keepDraft(workspace: Workspace): Promise<boolean> {
+async function keepDraft(workspace: Workspace): Promise<'saved' | 'history' | undefined> {
 
     const dir = directory(workspace);
 
@@ -1032,11 +1044,22 @@ async function keepDraft(workspace: Workspace): Promise<boolean> {
 
         const saved = await preview(workspace).catch(() => undefined);
 
-        if (saved && saved.parts.length > draft.model.parts.length) return false;
+        const revision = crypto.randomUUID();
+
+        const model = { ...draft.model, iterationId: undefined, revision };
+
+        if (saved && saved.parts.length > model.parts.length) {
+
+            // The saved design is the older one of the two.
+            await tryKeepVersion(workspace);
+            await addVersion(workspace, revision, { source: draft.source, model }, (await lstat(join(stage, DRAFT))).mtimeMs);
+
+            return 'history';
+        }
 
         await writeFile(join(stage, 'design.ts'), draft.source.design, { flag: 'wx' });
         await writeFile(join(stage, 'assembly.json'), JSON.stringify(draft.source.assembly, null, 2), { flag: 'wx' });
-        await writeFile(join(stage, 'preview.json'), JSON.stringify({ ...draft.model, iterationId: undefined, revision: crypto.randomUUID() }), { flag: 'wx' });
+        await writeFile(join(stage, 'preview.json'), JSON.stringify(model), { flag: 'wx' });
 
         await replaceDesign(workspace, async () => {
 
@@ -1044,10 +1067,10 @@ async function keepDraft(workspace: Workspace): Promise<boolean> {
             await rename(join(stage, 'preview.json'), join(dir, 'preview.json'));
         });
 
-        return true;
+        return 'saved';
     } catch (error) {
 
-        if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return false;
+        if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return undefined;
         throw error;
     } finally {
 
@@ -1112,7 +1135,7 @@ async function recoverDrafts(store: ExperimentStore): Promise<string[]> {
         const workspace = { ...store, experimentId: entry.name };
 
         // One unreadable draft must not keep the others from being kept.
-        if (await keepDraft(workspace).catch(() => false)) recovered.push(entry.name);
+        if (await keepDraft(workspace).catch(() => undefined)) recovered.push(entry.name);
     }
 
     return recovered;

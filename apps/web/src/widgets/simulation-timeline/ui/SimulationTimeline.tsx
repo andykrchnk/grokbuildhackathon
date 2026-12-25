@@ -5,7 +5,7 @@ import { Check, ChevronDown, Pause, Play, RotateCcw, X } from 'lucide-react';
 import { useConversation, type Review } from '@/features/send-prompt';
 import type { Iteration, Objective } from '@repo/types';
 import { savedId, useAssembly } from '@/entities/assembly';
-import { useSimulation, playback, history, replay, revisionPreview, simulate, SimulationBusyError, StalePreviewError, speeds } from '@/entities/simulation';
+import { DESIGN_HISTORY_KEY, useSimulation, playback, history, replay, revisionPreview, simulate, SimulationBusyError, StalePreviewError, speeds } from '@/entities/simulation';
 import { Tool } from '@/shared/components/tool';
 import { Elevated } from '@/shared/lib/elevated';
 import { typeClass } from '@/shared/lib/size-context';
@@ -58,7 +58,7 @@ export function SimulationTimeline({ experimentId, stacked = false, className }:
     const saved = useAssembly((state) => state.latest);
 
     const iterations = useQuery({
-        queryKey: ['iterations', experiment, savedId(saved), Boolean(checksReady), announced],
+        queryKey: [...DESIGN_HISTORY_KEY, experiment, savedId(saved), Boolean(checksReady), announced],
         enabled: Boolean(experiment),
         queryFn: ({ signal }) => history(experiment ?? '', signal),
         // The list stays while a new version is added to it.

@@ -117,7 +117,7 @@ function Unfinished({ turn, onContinue, latest }: { turn: ChatTurn; onContinue?:
     // The run may have failed because of the provider, and its reason alone does not tell.
     const provider = latest && turn.status === 'failed';
 
-    if (turn.status === 'cancelled' && !turn.kept && !onContinue) return <p className={cn('text-muted-foreground', typeClass('caption'))}>Stopped.</p>;
+    if (turn.status === 'cancelled' && !turn.kept && !turn.reason && !onContinue) return <p className={cn('text-muted-foreground', typeClass('caption'))}>Stopped.</p>;
 
     return (
         <Banner status={turn.status === 'cancelled' ? 'default' : 'error'} size="compact">
