@@ -91,6 +91,15 @@ test('a message can call a specialist back to work', () => {
     assert.equal(item?.team[0]?.working, true);
 });
 
+test('a specialist whose AI stopped and was replaced goes on working', () => {
+
+    const text = 'Claude Code stopped working: Your Claude limit is reached. Grok Build goes on with this task.';
+
+    const [item] = arrangeActivity([entry('t1', 1, { ...frame, kind: 'stage', text: 'Build the frame' }), entry('t2', 2, { ...frame, kind: 'stage', text })]);
+
+    assert.equal(item?.team[0]?.working, true);
+});
+
 test('the lead waits while it brings in or waits for its team', () => {
 
     assert.equal(isWaiting([entry('w', 1, { kind: 'tool', tool: 'wait_for_team', status: 'active' })]), true);

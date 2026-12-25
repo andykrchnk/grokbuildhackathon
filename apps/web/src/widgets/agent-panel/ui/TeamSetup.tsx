@@ -1,11 +1,23 @@
-import { useId, useRef, useState, type FormEvent } from 'react';
+import { useRef, useState, type FormEvent } from 'react';
 import { motion } from 'motion/react';
 import { Plus, UserCog, X } from 'lucide-react';
 
-import { AGENT_NOTE_MAX, LEAD, MAX_SPECIALISTS, type AgentModel, type SpecialistRole, type TeamAgent } from '@repo/types';
+import { AGENT_NOTE_MAX, LEAD, MAX_SPECIALISTS, type SpecialistRole, type TeamAgent } from '@repo/types';
 import { roleIcon } from '@/entities/team';
-import { ModelSearch, SEARCH_FROM, wholeName } from '@/features/connect-provider';
-import { chooseTeam, checkAgents, hasRoom, saveAgents, suggestAgent, useAgentModels, currentAgents, withRole, type AgentProblems } from '@/features/send-prompt';
+import { useConnection } from '@/features/connect-provider';
+import {
+    aiGroups,
+    checkAgents,
+    chooseTeam,
+    hasRoom,
+    saveAgents,
+    suggestAgent,
+    useAgentModels,
+    useTeamSetup,
+    withRole,
+    type AgentProblems,
+    type AiGroup,
+} from '@/features/send-prompt';
 import { Tool } from '@/shared/components/tool';
 import { typeClass } from '@/shared/lib/size-context';
 import { spring } from '@/shared/lib/springs';
@@ -16,6 +28,8 @@ import { Field, FieldError } from '@/shared/ui/field';
 import { Input } from '@/shared/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger } from '@/shared/ui/select';
 import { Textarea } from '@/shared/ui/textarea';
+
+import { AgentAi } from './TeamAi';
 
 // Who builds with the lead. Without anybody here the lead chooses for itself.
 
@@ -28,9 +42,6 @@ const duties: Record<SpecialistRole, string> = {
 
 const roles = Object.keys(duties) as SpecialistRole[];
 
-/** Stands for the model of the lead in the list. No model has this ID, because IDs start with a letter or a digit. */
-const AS_LEAD = '*';
-
 const caption = cn('text-muted-foreground', typeClass('caption'));
 
 /** One row of the form. The key stays while the name is typed. */
@@ -38,49 +49,13 @@ type Draft = TeamAgent & { key: string };
 
 const draftOf = (agent: TeamAgent): Draft => ({ ...agent, key: crypto.randomUUID() });
 
-function AgentModelSelect({ agent, models, onChange }: { agent: TeamAgent; models: readonly AgentModel[]; onChange: (model: string | undefined) => void }) {
-
-    const id = useId();
-
-    const options = [
-        { id: AS_LEAD, label: 'Same model as the lead', detail: '' },
-        ...models.map((model) => ({ ...model, label: model.label + (model.highUsage ? ' (high usage)' : '') })),
-    ];
-
-    const choose = (model: string) => onChange(model === AS_LEAD ? undefined : model);
-
-    const value = agent.model ?? AS_LEAD;
-
-    if (models.length > SEARCH_FROM * 2)
-        return (
-            <div>
-                <label htmlFor={id} className="sr-only">
-                    AI model of {agent.name}
-                </label>
-                <ModelSearch id={id} models={options} value={value} onChange={choose} />
-            </div>
-        );
-
-    return (
-        <Select value={value} onValueChange={choose}>
-            <SelectTrigger aria-label={'AI model of ' + agent.name} className="w-full min-w-0" />
-            <SelectContent>
-                {options.map((option, index) => (
-                    <SelectItem key={option.id} index={index} value={option.id} className={cn(wholeName, 'min-h-9')}>
-                        {option.label}
-                    </SelectItem>
-                ))}
-            </SelectContent>
-        </Select>
-    );
-}
-
 interface AgentCardProps {
     agent: Draft;
     /** Its place in the list, from 1. */
     place: number;
     others: readonly TeamAgent[];
-    models: readonly AgentModel[];
+    /** What it can run on. */
+    groups: readonly AiGroup[];
     problem?: AgentProblems;
     /** Just added, so its name can be typed at once. */
     fresh: boolean;
@@ -88,7 +63,7 @@ interface AgentCardProps {
     onRemove: () => void;
 }
 
-function AgentCard({ agent, place, others, models, problem, fresh, onChange, onRemove }: AgentCardProps) {
+function AgentCard({ agent, place, others, groups, problem, fresh, onChange, onRemove }: AgentCardProps) {
 
     const Icon = roleIcon(agent.role);
 
@@ -122,7 +97,7 @@ function AgentCard({ agent, place, others, models, problem, fresh, onChange, onR
                 </div>
                 {problem?.name && <FieldError>{problem.name}</FieldError>}
             </Field>
-            <div className={cn('grid gap-2', models.length > 1 && 'sm:grid-cols-2')}>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                 <Select value={agent.role} onValueChange={(role) => onChange(withRole(agent, role as SpecialistRole, others))}>
                     <SelectTrigger aria-label={'What ' + called + ' does'} className="w-full min-w-0" />
                     <SelectContent>
@@ -133,7 +108,7 @@ function AgentCard({ agent, place, others, models, problem, fresh, onChange, onR
                         ))}
                     </SelectContent>
                 </Select>
-                {models.length > 1 && <AgentModelSelect agent={{ ...agent, name: called }} models={models} onChange={(model) => onChange({ ...agent, model })} />}
+                <AgentAi agent={{ ...agent, name: called }} groups={groups} onChange={(choice) => onChange({ ...agent, ...choice })} />
             </div>
             <Field data-invalid={problem?.note ? true : undefined}>
                 <Textarea
@@ -154,9 +129,12 @@ function AgentCard({ agent, place, others, models, problem, fresh, onChange, onR
 
 function TeamForm({ onClose }: { onClose: () => void }) {
 
-    const { models, selected } = useAgentModels();
+    const { selected, ...offers } = useAgentModels();
 
-    const [agents, setAgents] = useState(() => currentAgents().map(draftOf));
+    const { status } = useConnection();
+
+    // As they were saved. An agent whose AI is not connected shows as one that runs like the lead, and saving does not forget its AI.
+    const [agents, setAgents] = useState(() => useTeamSetup.getState().agents.map(draftOf));
 
     const [fresh, setFresh] = useState<string>();
 
@@ -170,6 +148,11 @@ function TeamForm({ onClose }: { onClose: () => void }) {
     const check = checkAgents(agents);
 
     const problems = tried && !check.ok ? check.problems : [];
+
+    const groups = aiGroups(offers, status);
+
+    // Named only where there is more than one.
+    const leadAi = groups.find((group) => group.leads)?.name;
 
     const LeadIcon = roleIcon('lead');
 
@@ -210,7 +193,8 @@ function TeamForm({ onClose }: { onClose: () => void }) {
             <DialogHeader className="mb-0 shrink-0 px-6 pt-6 pr-14 pb-4">
                 <DialogTitle>Your team</DialogTitle>
                 <DialogDescription className="text-pretty">
-                    Who builds with the lead while Team is on, in all your projects. Up to three agents work at the same time. The team is kept in this browser.
+                    Who builds with the lead while Team is on, in all your projects. Each agent can run on another AI. Up to three agents work at the same time. The team is kept in
+                    this browser.
                 </DialogDescription>
             </DialogHeader>
             <div className="scroll-fade flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-6 pt-1 pb-2">
@@ -220,7 +204,12 @@ function TeamForm({ onClose }: { onClose: () => void }) {
                         <span className={typeClass('body')}>{LEAD}</span>
                         <span className={caption}>Plans the design, hands out the work and answers you</span>
                     </div>
-                    {selected && <span className={cn('max-w-2/5 shrink-0 truncate', caption)}>{selected.label}</span>}
+                    {(selected || leadAi) && (
+                        <span className={cn('flex max-w-2/5 shrink-0 flex-col items-end', caption)}>
+                            {selected && <span className="max-w-full truncate">{selected.label}</span>}
+                            {leadAi && <span className="max-w-full truncate">{leadAi}</span>}
+                        </span>
+                    )}
                 </div>
                 {agents.length > 0 ? (
                     <ul aria-label="Agents" className="flex flex-col gap-3">
@@ -230,10 +219,10 @@ function TeamForm({ onClose }: { onClose: () => void }) {
                                 agent={agent}
                                 place={index + 1}
                                 others={agents.filter((other) => other !== agent)}
-                                models={models}
+                                groups={groups}
                                 problem={problems[index]}
                                 fresh={agent.key === fresh}
-                                onChange={(next) => setAgents(agents.map((other) => (other === agent ? next : other)))}
+                                onChange={(next) => setAgents((now) => now.map((other) => (other.key === next.key ? next : other)))}
                                 onRemove={() => {
 
                                     setAgents(agents.filter((other) => other !== agent));

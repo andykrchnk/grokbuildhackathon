@@ -6,8 +6,10 @@ import {
     ChatMessageZod,
     DesignPreviewZod,
     ExperimentEventZod,
+    ProviderIdZod,
     SendMessageResultZod,
     SuggestionZod,
+    TeamProviderZod,
     type AddToRunInput,
     type ExperimentEvent,
     type SendMessageInput,
@@ -91,6 +93,11 @@ async function failure(response: Response): Promise<never> {
 
     if (status === 408) throw new ChatError('That took too long. Try again.');
 
+    // Such as an AI in the team that is not connected any more. Without the reason nobody would know what to change.
+    const refusal = status === 400 ? await sentenceOf(response) : undefined;
+
+    if (refusal) throw new ChatError(refusal);
+
     throw new ChatError('Could not reach the design agent. Check the server and try again.');
 }
 
@@ -122,10 +129,21 @@ export function loadHistory(designId: string, signal?: AbortSignal) {
     });
 }
 
-/** Models the design agent can run, default first and empty when the provider offers no choice, whether it can lead a team, and whether a run reads messages while it works. */
+const ModelsZod = z.object({
+    models: z.array(AgentModelZod),
+    teams: z.boolean().default(false),
+    additions: z.boolean().default(false),
+    provider: ProviderIdZod.optional(),
+    crew: z.array(TeamProviderZod).default([]),
+});
+
+/**
+ * Models the design agent can run, default first and empty when the provider offers no choice, whether it can lead a team, and whether
+ * a run reads messages while it works. `provider` is the one in use and `crew` lists every connected one that agents of a team can run on.
+ */
 export function loadModels() {
 
-    return call('agent.models', z.object({ models: z.array(AgentModelZod), teams: z.boolean().default(false), additions: z.boolean().default(false) }), {
+    return call('agent.models', ModelsZod, {
         cache: 'no-store',
         signal: AbortSignal.timeout(15000),
     });

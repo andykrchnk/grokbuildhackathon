@@ -3,7 +3,7 @@ import { test } from 'node:test';
 
 import type { TeamMember } from '@repo/types';
 
-import { identify, memberInkShade, memberShade } from './identity.ts';
+import { identify, memberInkShade, memberShade, runsOnLine } from './identity.ts';
 
 const member = (name: string, role: TeamMember['role']): TeamMember => ({ name, role, task: '', status: 'working', parts: [], focus: [] });
 
@@ -62,6 +62,13 @@ test('the place does not depend on where the lead stands in the list', () => {
     const who = identify([member('Frame', 'modeler'), member('Lead', 'lead'), member('Checker', 'reviewer')]);
 
     assert.deepEqual([who('Lead').position, who('Frame').position, who('Checker').position], [0, 1, 2]);
+});
+
+test('a member of a mixed team says what it runs on, and one of any other team says nothing', () => {
+
+    assert.equal(runsOnLine({ runsOn: { name: 'Claude Code', model: 'Opus 5.6' } }), 'Runs on Claude Code, Opus 5.6');
+    assert.equal(runsOnLine({ runsOn: { name: 'Grok Build' } }), 'Runs on Grok Build');
+    assert.equal(runsOnLine(member('Frame', 'modeler')), undefined);
 });
 
 const themes = [

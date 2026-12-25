@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 
-import { MAX_SPECIALISTS, TeamSetupZod, type AgentModel, type SpecialistRole, type TeamAgent } from '@repo/types';
+import { MAX_SPECIALISTS, TeamSetupZod, type AgentModel, type ProviderId, type SpecialistRole, type TeamAgent, type TeamProvider } from '@repo/types';
 
 // Relative so node:test can load this module without the @/ alias.
 import { personalSettings } from '../../../shared/lib/personal-settings.ts';
@@ -41,11 +41,21 @@ function read() {
     }
 }
 
+/** What the lead and the agents of a team can run on, as the server said it last. */
+export interface TeamOffers {
+    /** The models of the lead, the default first. */
+    models: readonly AgentModel[];
+    /** The AI of the lead, where the server names it. */
+    provider?: ProviderId;
+    /** Every connected AI that can join a team, the one of the lead first. */
+    crew: readonly TeamProvider[];
+}
+
 interface TeamSetupState {
-    /** As the person saved them, also with a model that only another provider has. */
+    /** As the person saved them, also with an AI that is not connected now. */
     agents: readonly TeamAgent[];
-    /** What the connected provider offers, once that is known. */
-    models?: readonly AgentModel[];
+    /** Undefined until the server has answered. */
+    offers?: TeamOffers;
 }
 
 export const useTeamSetup = create<TeamSetupState>(() => ({ agents: read() }));
@@ -111,7 +121,9 @@ export interface AgentProblems {
 /** The team as it can be kept, or what is wrong with each agent, in their order. */
 export function checkAgents(agents: readonly TeamAgent[]): { ok: true; agents: TeamAgent[] } | { ok: false; problems: AgentProblems[] } {
 
-    const result = TeamSetupZod.safeParse(agents.map(({ name, role, note, model }) => ({ name, role, ...(note?.trim() ? { note } : {}), ...(model ? { model } : {}) })));
+    const result = TeamSetupZod.safeParse(
+        agents.map(({ name, role, note, provider, model }) => ({ name, role, ...(note?.trim() ? { note } : {}), ...(provider ? { provider } : {}), ...(model ? { model } : {}) })),
+    );
 
     if (result.success) return { ok: true, agents: result.data };
 
@@ -130,29 +142,37 @@ export function checkAgents(agents: readonly TeamAgent[]): { ok: true; agents: T
     return { ok: false, problems };
 }
 
-/** Gives agents whose model the provider no longer has the model of the lead. Returns the same list when all are there. */
-export function keepOffered(agents: readonly TeamAgent[], models: readonly AgentModel[]): readonly TeamAgent[] {
+/** The agent as it can run now. */
+function fit(agent: TeamAgent, { models, crew }: TeamOffers): TeamAgent {
 
-    const isGone = ({ model }: TeamAgent) => model !== undefined && !models.some((option) => option.id === model);
+    const { provider, model, ...rest } = agent;
 
-    if (!agents.some(isGone)) return agents;
+    const offered = provider ? crew.find((ai) => ai.provider === provider)?.models : models;
 
-    return agents.map((agent) => {
+    if (!offered) return rest;
 
-        if (!isGone(agent)) return agent;
+    if (!model || offered.some((option) => option.id === model)) return agent;
 
-        const { model: _model, ...rest } = agent;
-
-        return rest;
-    });
+    return provider ? { ...rest, provider } : rest;
 }
 
-/** The team as the connected provider can run it. What was saved stays, so the models are back with their provider. */
+/**
+ * An agent whose AI is not connected any more runs like the lead. One whose model is gone gets the default of its AI,
+ * or the model of the lead. Returns the same list when everything is there.
+ */
+export function keepOffered(agents: readonly TeamAgent[], offers: TeamOffers): readonly TeamAgent[] {
+
+    const kept = agents.map((agent) => fit(agent, offers));
+
+    return kept.some((agent, index) => agent !== agents[index]) ? kept : agents;
+}
+
+/** The team as it can run now. What was saved stays, so an AI that is connected again has its agents back. */
 export function currentAgents(): readonly TeamAgent[] {
 
-    const { agents, models } = useTeamSetup.getState();
+    const { agents, offers } = useTeamSetup.getState();
 
-    return models ? keepOffered(agents, models) : agents;
+    return offers ? keepOffered(agents, offers) : agents;
 }
 
 /** Whether the team can take one more. */

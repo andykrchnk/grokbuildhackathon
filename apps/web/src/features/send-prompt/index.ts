@@ -9,4 +9,5 @@ export * from './model/markdown';
 export type { Review } from './model/progress';
 export * from './model/suggest';
 export * from './model/suggestions';
+export * from './model/team-ai';
 export * from './model/team-setup';
