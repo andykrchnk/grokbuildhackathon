@@ -71,6 +71,8 @@ const sandbox: DesignSandbox = {
 interface Script {
     /** The planner's answers to later messages, in order. */
     answers?: unknown[];
+    /** The planner answers only once the designer has begun. Without a saved design it would wait forever, because it comes first there. */
+    isLate?: boolean;
     /** How high the designer builds in each attempt; nothing for no edit. */
     heights: (number | undefined)[];
     /** What the user writes while the designer works on its first attempt. */
@@ -98,13 +100,16 @@ async function setup(tests = plan, requirements = bookEnd) {
 
     let ctx = start();
 
-    async function send(message: string, { answers = [], heights, addition, during = 1, isStopped, team }: Script) {
+    async function send(message: string, { answers = [], isLate, heights, addition, during = 1, isStopped, team }: Script) {
 
         const asked: AgentRequest[] = [];
 
         const built: AgentRequest[] = [];
 
         const specialists: AgentRequest[] = [];
+
+        /** What the designer read after its first prompt. */
+        const heard: string[] = [];
 
         const said: string[] = [];
 
@@ -117,6 +122,8 @@ async function setup(tests = plan, requirements = bookEnd) {
             if (request.role === 'planner') {
 
                 asked.push(request);
+
+                while (isLate && !built.length) await Bun.sleep(1);
 
                 const answer = answers[asked.length - 1] ?? { changes: [] };
 
@@ -157,7 +164,7 @@ async function setup(tests = plan, requirements = bookEnd) {
             if (isStopped) await ctx.sessions!.cancel(target.experimentId, request.sessionId);
 
             // The run ends once the lead has nothing left to read.
-            while (await options?.standby?.(new AbortController().signal));
+            for (let more; (more = await options?.standby?.(new AbortController().signal));) heard.push(more);
             yield { ...base(), type: 'agent.message', message: 'I propose 100 mm tall instead.' };
         };
 
@@ -170,7 +177,7 @@ async function setup(tests = plan, requirements = bookEnd) {
 
         await ctx.sessions!.sendMessage(target.experimentId, message, { autoEvaluate: true, withTeam: Boolean(team), agents: team });
 
-        return { asked, built, specialists, said, end: await done.promise };
+        return { asked, built, specialists, heard, said, end: await done.promise };
     }
 
     /** For each scored version whether it passed and the height it was asked for. */
@@ -200,7 +207,7 @@ test('a later message with a new size is judged by the new size', async () => {
 
     const message = 'Make the upright plate 140 mm tall and add one triangular rib';
 
-    const { asked, built, said, end } = await send(message, { answers: [taller], heights: [140] });
+    const { asked, built, heard, said, end } = await send(message, { answers: [taller], isLate: true, heights: [140] });
 
     expect(end.type).toBe('agent.completed');
     expect(asked).toHaveLength(1);
@@ -213,8 +220,12 @@ test('a later message with a new size is judged by the new size', async () => {
 
     expect(said).toContain('Checks changed · height 120 → 140 mm');
     expect(built).toHaveLength(1);
-    expect(built[0].instructions).toContain('height ≥140 mm, height ≤140 mm');
-    expect(built[0].instructions).toContain('width ≤100 mm');
+    // The designer does not wait for the planner. It starts by the old checks, knows that, and hears about the new ones once.
+    expect(built[0].instructions).toContain('height ≥120 mm, height ≤120 mm');
+    expect(built[0].instructions).toContain('is reading the message for changed targets right now');
+    expect(heard).toHaveLength(1);
+    expect(heard[0]).toStartWith('This comes from TendonAI, not from the user or your team.');
+    expect(heard[0]).toContain('width ≤100 mm, height ≥140 mm, height ≤140 mm');
     expect(await height()).toBe(140);
     expect(await verdicts()).toEqual([
         [true, 120],
@@ -239,18 +250,20 @@ test('the agents of the user get the new targets, also when the lead does not pa
     // Nothing has changed yet, so the first request says it all.
     for (const { instructions } of first.specialists) expect(instructions).not.toContain('changed targets');
 
-    const second = await send('Make the upright plate 140 mm tall', { answers: [taller], heights: [140], team });
+    const second = await send('Make the upright plate 140 mm tall', { answers: [taller], isLate: true, heights: [140], team });
 
     expect(second.end.type).toBe('agent.completed');
     expect(second.specialists).toHaveLength(2);
 
-    for (const { task, instructions } of second.specialists) {
+    // They wait until the planner has read the message.
+    for (const { task, message, instructions } of second.specialists) {
 
         // What they read as the goal of the user still names the old height.
         expect(task.requirements).toBe(bookEnd);
-        expect(instructions).toContain('["140 mm tall"]');
-        expect(instructions).toContain('width ≤100 mm, height ≥140 mm, height ≤140 mm');
-        expect(instructions).not.toContain('≥120');
+        expect(message).toStartWith('Look at the plate.');
+        expect(message).toContain('["140 mm tall"]');
+        expect(message).toContain('width ≤100 mm, height ≥140 mm, height ≤140 mm');
+        expect(message + instructions).not.toContain('≥120');
     }
 
     // The new height still holds for a message that names none.
@@ -271,9 +284,10 @@ test('a message without a target keeps the checks', async () => {
 
     await send(bookEnd, { heights: [120] });
 
-    const { asked, said, end } = await send('Make it red', { heights: [120] });
+    const { asked, heard, said, end } = await send('Make it red', { isLate: true, heights: [120] });
 
     expect(end.type).toBe('agent.completed');
+    expect(heard).toEqual([]);
     expect(asked).toHaveLength(1);
     expect(said.filter((message) => message.startsWith('Checks changed'))).toEqual([]);
     expect((await $$experiment.get(target)).checkSet).toBeUndefined();
@@ -295,18 +309,20 @@ test('checks the message does not touch still hold', async () => {
 
 test('a target the user did not write changes nothing and ends the run', async () => {
 
-    const { target, send, verdicts } = await setup();
+    const { target, send, verdicts, height } = await setup();
 
     await send(bookEnd, { heights: [120] });
 
     const lower = { changes: [{ quote: '100 mm tall', metric: 'height', atLeast: 100, atMost: 100 }] };
 
-    const { asked, built, end } = await send('Add a rib', { answers: [lower, lower], heights: [100] });
+    const { asked, built, end } = await send('Add a rib', { answers: [lower, lower], isLate: true, heights: [100] });
 
     expect(end).toMatchObject({ type: 'agent.failed', reason: 'Could not read whether your message changes a target. Please send it again.' });
     expect(asked).toHaveLength(2);
     expect(asked[1].instructions).toContain('The message does not say "100 mm tall"');
-    expect(built).toEqual([]);
+    // The designer had begun, and nothing of that stays.
+    expect(built).toHaveLength(1);
+    expect(await height()).toBe(120);
     expect((await $$experiment.get(target)).checkSet).toBeUndefined();
     expect(await verdicts()).toEqual([[true, 120]]);
 
@@ -441,14 +457,14 @@ test('a vehicle asked for after a greeting gets its road', async () => {
 
 test('a target is not forgotten when the model could not be asked', async () => {
 
-    const { send, verdicts } = await setup();
+    const { send, verdicts, height } = await setup();
 
     await send(bookEnd, { heights: [120] });
 
-    const refused = await send('Make it 140 mm tall', { answers: [new AgentError('Too many requests.')], heights: [] });
+    const refused = await send('Make it 140 mm tall', { answers: [new AgentError('Too many requests.')], isLate: true, heights: [140] });
 
     expect(refused.end).toMatchObject({ type: 'agent.failed', reason: 'Too many requests.' });
-    expect(refused.built).toEqual([]);
+    expect(await height()).toBe(120);
 
     const { asked } = await send('Try again', { answers: [taller], heights: [140] });
 

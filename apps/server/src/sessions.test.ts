@@ -4,7 +4,7 @@ import { join } from 'node:path';
 
 import { expect, spyOn, test } from 'bun:test';
 
-import { $$grok, type AgentProvider, type HostTool, type RunOptions } from '@repo/agent';
+import { $$grok, AgentError, type AgentProvider, type HostTool, type RunOptions } from '@repo/agent';
 import { $$experiment, $$harness, teamInstructions, type DesignSandbox } from '@repo/harness';
 import {
     recordActivity,
@@ -464,8 +464,10 @@ async function toolRun(
     limits = { idleMs: 60_000, wrapUpMs: 60_000, totalMs: 120_000 },
     before?: (target: { root: string; experimentId: string }) => Promise<void>,
     options?: GenerationOptions,
-    abilities: Pick<AgentProvider, 'hostTools' | 'ownProcess'> = { hostTools: true },
+    abilities: Pick<AgentProvider, 'hostTools' | 'ownProcess' | 'quickModel'> = { hostTools: true },
     requirements = 'Build an axle',
+    maxTools = 2,
+    maxActive = 1,
 ) {
 
     const root = await mkdtemp(join(tmpdir(), 'tool-run-'));
@@ -514,7 +516,7 @@ async function toolRun(
     await $$experiment.create(target, { task: { requirements }, environment: { gravity: { x: 0, y: -9.81, z: 0 }, objects: [] }, objectives: [] });
     await before?.(target);
 
-    const sessions = createSessions(store, provider, { compile: fakeCompile }, { limits, maxTools: 2 });
+    const sessions = createSessions(store, provider, { compile: fakeCompile }, { limits, maxTools, maxActive });
 
     const { sessionId } = await sessions.sendMessage('draft', requirements, options);
 
@@ -1121,6 +1123,9 @@ test('specialists that are programs of their own only start while the server has
         undefined,
         undefined,
         { hostTools: true, ownProcess: true },
+        undefined,
+        2,
+        2,
     );
 
     try {
@@ -1265,6 +1270,9 @@ test('independent planning freezes dimensions, feeds a failed replay to the desi
                     return;
                 }
 
+                // It found nothing to draw, so what the designer draws in its files is shown.
+                if (input.role === 'sketch') return;
+
                 if (input.role === 'reviewer') {
 
                     expect(input.instructions).toContain('"target":100');
@@ -1298,7 +1306,7 @@ test('independent planning freezes dimensions, feeds a failed replay to the desi
 
                 if (!input.previousIterations.length) {
 
-                    expect(input.instructions).toContain('preview-1.json');
+                    expect(input.instructions).not.toContain('preview-1.json');
 
                     const file = join(input.workspace, 'preview-1.json');
 
@@ -1403,7 +1411,9 @@ test('independent planning freezes dimensions, feeds a failed replay to the desi
         await $$designs.reserveExperiment({ db, designId, experimentId });
         await caller.agent.sendMessage({ designId, clientMessageId: crypto.randomUUID(), message: 'An axle at least 100 mm wide and at most 30 mm high' });
         expect((await done.promise).type).toBe('agent.completed');
-        expect(roles).toEqual(['planner', 'design', 'reviewer', 'reviewer', 'design', 'reviewer', 'design', 'reviewer', 'observer']);
+        // The first three begin together, although no word of the request is an order to build something.
+        expect(roles.slice(0, 3).toSorted()).toEqual(['design', 'planner', 'sketch']);
+        expect(roles.slice(3)).toEqual(['reviewer', 'reviewer', 'design', 'reviewer', 'design', 'reviewer', 'observer']);
         expect(streams.size).toBe(3);
 
         for (const times of streams.values()) {
@@ -1741,5 +1751,587 @@ test('first four-bar draft overlaps planning and is discarded if tests are inval
     } finally {
 
         await rm(root, { recursive: true, force: true });
+    }
+});
+
+const measured: TestPlan = {
+    seconds: 0.5,
+    part: 'axle',
+    axis: 'x',
+    driver: null,
+    checks: [{ metric: 'width', operator: 'atLeast', target: 100 }],
+    unsupported: [],
+};
+
+const says = (message: string) => ({ type: 'agent.message' as const, message });
+
+const isGone = (path: string) =>
+    readdir(path).then(
+        () => false,
+        (error: { code?: string }) => error.code === 'ENOENT',
+    );
+
+const until = async (isTrue: () => boolean) => {
+
+    while (!isTrue()) await Bun.sleep(1);
+};
+
+/** Whether the work is still going on after a moment. */
+const isWaiting = (work: Promise<unknown>) => Promise.race([work.then(() => false), Bun.sleep(40).then(() => true)]);
+
+const tool = { hostTools: true, ownProcess: true };
+
+const never = new AbortController().signal;
+
+test('the designer starts beside the planner, its official simulation waits for the checks, and it hears them once', async () => {
+
+    const answered = Promise.withResolvers<void>();
+
+    const folders: string[] = [];
+
+    const heard: (string | undefined)[] = [];
+
+    const full: boolean[] = [];
+
+    let prompt = '';
+
+    const run = await toolRun(
+        async function* (input, tools, { inbox, standby }) {
+
+            folders.push(input.workspace);
+
+            if (input.role === 'planner') {
+
+                await answered.promise;
+                yield says(JSON.stringify(measured));
+
+                return;
+            }
+
+            prompt = input.instructions;
+
+            const step = async (name: string, options: unknown) => {
+
+                const result = await call(tools, name, options);
+
+                heard.push(inbox!());
+
+                return JSON.parse(result.text);
+            };
+
+            await step('apply_edits', firstVersion);
+            // These ask nothing about the checks.
+            expect((await step('run_simulation', { seconds: 0.5 })).tests).toBeUndefined();
+            expect((await step('run_simulation', { part: 'wheel' })).tests).toBeUndefined();
+            full.push(run.sessions.isFull(tool));
+
+            const official = [step('run_simulation', {}), call(tools, 'check_design', { then: { simulate: true } })];
+
+            expect(await isWaiting(Promise.race(official))).toBe(true);
+            answered.resolve();
+            expect((await official[0]).tests).toMatchObject({ passed: true });
+            expect((await official[1]).text).toContain('"passed":true');
+            full.push(run.sessions.isFull(tool));
+            expect(await standby!(never)).toBeUndefined();
+            yield says('Built it.');
+        },
+        undefined,
+        undefined,
+        { autoEvaluate: true },
+        tool,
+        undefined,
+        3,
+        2,
+    );
+
+    try {
+
+        expect(await run.last).toMatchObject({ type: 'agent.completed', preview: true });
+        expect(prompt).toContain('Use ID output for the main measured part and driver for a separate continuous rotary input');
+        expect(prompt).toContain('TendonAI is freezing the checks for this request right now');
+        expect(prompt).not.toContain('Frozen test');
+        expect(heard.slice(0, 3)).toEqual([undefined, undefined, undefined]);
+        expect(heard).toHaveLength(4);
+        expect(heard[3]).toStartWith('This comes from TendonAI, not from the user or your team.');
+        expect(heard[3]).toContain('Frozen test: width ≥100 mm in 0.5 s. Tracked part id: axle.');
+        // Another run finds a place in any case, also while the planner works.
+        expect(full).toEqual([false, false]);
+        expect((await $$experiment.get(run.target)).tests).toEqual(measured);
+        expect((await $$experiment.getIterations(run.target)).map(({ evaluation }) => evaluation.passed)).toEqual([true]);
+        expect(run.sessions.isFull(tool)).toBe(false);
+        expect(folders).toHaveLength(2);
+        expect(await Promise.all(folders.map(isGone))).toEqual([true, true]);
+    } finally {
+
+        await run.cleanup();
+    }
+});
+
+test('a designer that is done first hears the checks before its run ends, and invalid ones are asked for again beside it', async () => {
+
+    const finished = Promise.withResolvers<void>();
+
+    const heard: (string | undefined)[] = [];
+
+    const roles: string[] = [];
+
+    const run = await toolRun(
+        async function* (input, tools, { standby }) {
+
+            roles.push(input.role ?? 'design');
+
+            if (input.role === 'planner') {
+
+                await finished.promise;
+                yield says(roles.filter((role) => role === 'planner').length === 1 ? 'The width counts.' : JSON.stringify(measured));
+
+                return;
+            }
+
+            await call(tools, 'apply_edits', firstVersion);
+            yield says('Built it.');
+
+            const next = standby!(never);
+
+            expect(await isWaiting(next)).toBe(true);
+            finished.resolve();
+            heard.push(await next, await standby!(never));
+        },
+        undefined,
+        undefined,
+        { autoEvaluate: true },
+    );
+
+    try {
+
+        expect(await run.last).toMatchObject({ type: 'agent.completed', preview: true });
+        expect(roles.toSorted()).toEqual(['design', 'planner', 'planner']);
+        expect(heard).toEqual([expect.stringContaining('Frozen test: width ≥100 mm'), undefined]);
+        expect(await $$experiment.getIterations(run.target)).toHaveLength(1);
+    } finally {
+
+        await run.cleanup();
+    }
+});
+
+test('the answer to a question does not wait for the planner, and no check follows it', async () => {
+
+    let heard: string | undefined = 'nothing yet';
+
+    const run = await toolRun(
+        async function* (input, _tools, { standby }) {
+
+            if (input.role === 'planner') {
+
+                // It answers only once the user has read the reply.
+                await until(() => run.events.some((event) => event.type === 'agent.message'));
+                yield says(JSON.stringify(measured));
+
+                return;
+            }
+
+            yield says('A 608 bearing is 22 mm wide.');
+            heard = await standby!(never);
+        },
+        undefined,
+        undefined,
+        { autoEvaluate: true },
+        tool,
+        'How wide is a 608 bearing?',
+    );
+
+    try {
+
+        expect(await run.last).toMatchObject({ type: 'agent.completed', preview: false });
+        expect(heard).toBeUndefined();
+    } finally {
+
+        await run.cleanup();
+    }
+});
+
+for (const [name, answer, reason] of [
+    ['gives no usable checks', 'Hello', 'Could not generate valid tests. Please retry.'],
+    ['cannot be asked', new AgentError('Too many requests.'), 'Too many requests.'],
+] as const) {
+
+    test('a planner that ' + name + ' ends the run of the designer beside it, and nothing stays', async () => {
+
+        const built = Promise.withResolvers<void>();
+
+        const folders: string[] = [];
+
+        let isStopped = false;
+
+        const run = await toolRun(
+            async function* (input, tools, { stopped }) {
+
+                folders.push(input.workspace);
+
+                if (input.role === 'planner') {
+
+                    await built.promise;
+
+                    if (answer instanceof Error) throw answer;
+                    yield says(answer);
+
+                    return;
+                }
+
+                await call(tools, 'apply_edits', firstVersion);
+
+                const official = call(tools, 'run_simulation', {});
+
+                built.resolve();
+                // The tool gives up as well, so the program can end.
+                await expect(official).rejects.toThrow(reason);
+                await stopped;
+                isStopped = true;
+                yield says('This comes too late.');
+            },
+            undefined,
+            undefined,
+            { autoEvaluate: true },
+            tool,
+        );
+
+        try {
+
+            const last = await run.last;
+
+            expect(last).toMatchObject({ type: 'agent.failed', reason });
+            expect('preview' in last).toBe(false);
+            expect(isStopped).toBe(true);
+            expect(run.events.some((event) => event.type === 'agent.message')).toBe(false);
+            expect(await $$experiment.readFiles(join(run.target.root, 'draft', 'workspace'))).toEqual({ design: '', json: 'null\n' });
+            expect(await isGone(join(run.target.root, 'draft', 'draft.json'))).toBe(true);
+            expect(await Promise.all(folders.map(isGone))).toEqual(folders.map(() => true));
+            expect(run.sessions.isFull(tool)).toBe(false);
+        } finally {
+
+            await run.cleanup();
+        }
+    });
+}
+
+test('stopping a run ends the planner and the designer beside it and keeps the latest version', async () => {
+
+    const folders: string[] = [];
+
+    const ended: string[] = [];
+
+    const run = await toolRun(
+        async function* (input, tools, { stopped }) {
+
+            folders.push(input.workspace);
+
+            if (input.role !== 'planner') {
+
+                await call(tools, 'apply_edits', firstVersion);
+
+                const official = call(tools, 'run_simulation', {});
+
+                void run.sessions.cancel('draft', input.sessionId);
+                await expect(official).rejects.toThrow('aborted');
+            }
+
+            await stopped;
+            ended.push(input.role ?? 'design');
+            yield { type: 'agent.progress', message: 'Stopped', kind: 'stage' };
+        },
+        undefined,
+        undefined,
+        { autoEvaluate: true },
+        tool,
+    );
+
+    try {
+
+        expect(await run.last).toMatchObject({ type: 'agent.cancelled', preview: true });
+        expect(ended.toSorted()).toEqual(['design', 'planner']);
+        expect((await $$experiment.readSource(run.target)).design).toBe(design);
+        expect((await $$experiment.get(run.target)).tests).toBeUndefined();
+        expect(await Promise.all(folders.map(isGone))).toEqual([true, true]);
+        expect(run.sessions.isFull(tool)).toBe(false);
+    } finally {
+
+        await run.cleanup();
+    }
+});
+
+test('a designer that fails does not leave its planner behind', async () => {
+
+    let isPlannerStopped = false;
+
+    const run = await toolRun(
+        async function* (input, _tools, { stopped }) {
+
+            if (input.role === 'planner') {
+
+                await stopped;
+                isPlannerStopped = true;
+
+                return;
+            }
+
+            yield { type: 'agent.started' };
+            throw new AgentError('Too many requests.');
+        },
+        undefined,
+        async (target) => {
+
+            // A saved design with checks and a new message: the planner only reads it for changes.
+            await $$experiment.freeze(target, measured);
+            await $$experiment.edit(
+                target,
+                async (path) => {
+
+                    await writeFile(join(path, 'design.ts'), design);
+                    await writeFile(join(path, 'assembly.json'), assembly);
+                },
+                never,
+                fakeCompile,
+            );
+        },
+        { autoEvaluate: true, request: 'Make it wider' },
+        tool,
+    );
+
+    try {
+
+        expect(await run.last).toMatchObject({ type: 'agent.failed', reason: 'Too many requests.' });
+        expect(isPlannerStopped).toBe(true);
+        expect(run.sessions.isFull(tool)).toBe(false);
+        // Nobody has read the message, so the next run does.
+        expect((await $$experiment.readUnread(run.target)).map(({ text }) => text)).toEqual(['Make it wider']);
+    } finally {
+
+        await run.cleanup();
+    }
+});
+
+test('what the user adds while the planner works changes the checks that the designer hears', async () => {
+
+    const asked: AgentRequest[] = [];
+
+    const heard: (string | undefined)[] = [];
+
+    const isAdded = Promise.withResolvers<void>();
+
+    const run = await toolRun(
+        async function* (input, tools, { inbox, standby }) {
+
+            if (input.role === 'planner') {
+
+                asked.push(input);
+                await isAdded.promise;
+                yield says(JSON.stringify(asked.length === 1 ? measured : { changes: [{ quote: 'at least 200 mm wide', metric: 'width', atLeast: 200, atMost: null }] }));
+
+                return;
+            }
+
+            expect(run.sessions.add('draft', { id: 'wider', text: 'Rather at least 200 mm wide' })).toBe(true);
+            isAdded.resolve();
+            await call(tools, 'apply_edits', firstVersion);
+            await call(tools, 'run_simulation', {});
+            heard.push(inbox!());
+
+            for (let more; (more = await standby!(never));) heard.push(more);
+            yield says('Built it.');
+        },
+        undefined,
+        undefined,
+        { autoEvaluate: true },
+    );
+
+    try {
+
+        expect(await run.last).toMatchObject({ type: 'agent.completed', preview: true });
+        // The first plan from the request, then what was added, and nothing is read twice.
+        expect(asked.map(({ message }) => message)).toEqual([undefined, 'Rather at least 200 mm wide']);
+        expect(heard[0]).toContain('Frozen test: width ≥200 mm');
+        expect(heard[0]).toContain('Rather at least 200 mm wide');
+        expect(heard.slice(1).join()).not.toContain('Frozen test');
+        expect((await $$experiment.getIterations(run.target)).map(({ checkSet }) => checkSet)).toEqual([2]);
+    } finally {
+
+        await run.cleanup();
+    }
+});
+
+test('a designer of a vehicle starts by the fixed rules and hears the course, which it cannot replace', async () => {
+
+    const heard: (string | undefined)[] = [];
+
+    let prompt = '';
+
+    let isAsked = false;
+
+    const run = await toolRun(
+        async function* (input, tools, { inbox, standby }) {
+
+            if (input.role === 'planner') {
+
+                await until(() => isAsked);
+                yield says(JSON.stringify({ width: 3, sections: [{ run: 2, angle: 12 }] }));
+
+                return;
+            }
+
+            prompt = input.instructions;
+
+            const world = call(tools, 'set_environment', { features: [{ type: 'ground' }] });
+
+            expect(await isWaiting(world)).toBe(true);
+            isAsked = true;
+            expect((await world).text).toContain('tested on a fixed course');
+            heard.push(inbox!(), await standby!(never));
+            yield says('What should it carry?');
+        },
+        undefined,
+        undefined,
+        { autoEvaluate: true },
+        tool,
+        'Design a rover that travels 5 metres within 10 seconds over a 12-degree incline',
+    );
+
+    try {
+
+        expect(await run.last).toMatchObject({ type: 'agent.completed' });
+        expect(prompt).toContain('Tracked part id: chassis. Ground Y=0 supplied.');
+        expect(prompt).toContain('Start the chassis at X=Z=0.');
+        expect(prompt).not.toContain('Frozen course boxes');
+        expect(heard[0]).toContain('forwardDistance ≥5 m');
+        expect(heard[0]).toContain('Frozen course boxes in metres');
+        expect(heard[1]).toBeUndefined();
+        expect((await $$experiment.get(run.target)).environment.objects.length).toBeGreaterThan(1);
+    } finally {
+
+        await run.cleanup();
+    }
+});
+
+/** A first design that the user watches, on a computer with room for three runs and so many programs: who works on it in which order, and what the designer reads. */
+async function watchedRun(maxTools: number, sketch: string[] = [], requirements = 'Navrhni stolný žeriav') {
+
+    const requests: AgentRequest[] = [];
+
+    const run = await toolRun(
+        async function* (input, tools, { standby }) {
+
+            requests.push(input);
+
+            if (input.role === 'planner') yield says(JSON.stringify(measured));
+            else if (input.role === 'sketch') for (const line of sketch) yield says(line);
+            else {
+
+                // A build ends the sketch, so it waits for the last line that is to come.
+                if (sketch.length) await until(() => run.events.some((event) => event.type === 'agent.sketch'));
+                await call(tools, 'apply_edits', firstVersion);
+
+                while (await standby!(never));
+            }
+        },
+        undefined,
+        undefined,
+        { autoEvaluate: true, live: true, quickSketch: true, model: 'large' },
+        { ...tool, quickModel: 'quick' },
+        requirements,
+        maxTools,
+        3,
+    );
+
+    try {
+
+        expect(await run.last).toMatchObject({ type: 'agent.completed', preview: true });
+        expect(run.sessions.isFull(tool)).toBe(false);
+
+        const designer = requests.find(({ role }) => !role)!;
+
+        return {
+            roles: requests.map(({ role }) => role ?? 'design'),
+            requests,
+            designer,
+            sketched: run.events.flatMap((event) => (event.type === 'agent.sketch' ? event.part.id : [])),
+        };
+    } finally {
+
+        await run.cleanup();
+    }
+}
+
+test('with places for the runs alone the planner goes first and the designer draws its own sketch', async () => {
+
+    const { roles, designer } = await watchedRun(3);
+
+    expect(roles).toEqual(['planner', 'design']);
+    expect(designer.instructions).toContain('Frozen test: width ≥100 mm');
+    expect(designer.instructions).not.toContain('right now');
+    expect(designer.instructions).toContain('preview-1.json');
+});
+
+test('the planner gets the last place that no run needs before the sketch', async () => {
+
+    const { roles, designer } = await watchedRun(4);
+
+    expect(roles.toSorted()).toEqual(['design', 'planner']);
+    expect(designer.instructions).toContain('right now');
+    expect(designer.instructions).toContain('preview-1.json');
+});
+
+test('a request in any language gets a quick sketch beside a designer with tools, and an empty answer draws nothing', async () => {
+
+    const line = JSON.stringify({ id: 'mast', name: 'Mast', shapes: [{ type: 'box', center: [0, 100, 0], size: [20, 200, 20] }] });
+
+    const { requests, designer, sketched } = await watchedRun(5, [line + '\n']);
+
+    const sketch = requests.find(({ role }) => role === 'sketch')!;
+
+    expect(sketched).toEqual(['mast']);
+    expect(sketch.model).toBe('quick');
+    expect(sketch.instructions).toContain('answer with nothing at all');
+    expect(designer.model).toBe('large');
+    expect(designer.instructions).not.toContain('preview-1.json');
+
+    const question = await watchedRun(5, [], 'Ahoj, čo vieš?');
+
+    expect(question.roles.toSorted()).toEqual(['design', 'planner', 'sketch']);
+    expect(question.sketched).toEqual([]);
+});
+
+test('the scored motion of an agent with tools is shown within a second, whatever its length', async () => {
+
+    const shown: { time: number; at: number }[] = [];
+
+    const engine = spyOn($$harness, 'design').mockImplementation(async (_, { live }) => {
+
+        const show = live!({ assembly: { name: 'Lever', groups: [] }, parts: [] }, { timeStep: 1 / 30, steps: 450 });
+
+        for (let step = 0; step <= 450; step++) await show({ step, transforms: {}, measurements: [] });
+
+        return true;
+    });
+
+    const run = await toolRun(async function* () {}, undefined, undefined, { live: true });
+
+    try {
+
+        await run.last;
+
+        for (const event of run.events) if (event.type === 'agent.motion') shown.push({ time: event.time, at: Date.parse(event.timestamp) });
+
+        expect(shown[0]!.time).toBe(0);
+        expect(shown.at(-1)!.time).toBe(15);
+        expect(shown.length).toBeLessThan(65);
+        expect(shown.length).toBeGreaterThan(30);
+
+        const took = shown.at(-1)!.at - shown[0]!.at;
+
+        expect(took).toBeGreaterThan(900);
+        expect(took).toBeLessThan(1500);
+    } finally {
+
+        engine.mockRestore();
+        await run.cleanup();
     }
 });

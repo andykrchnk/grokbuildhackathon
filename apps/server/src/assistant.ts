@@ -364,7 +364,7 @@ function describeStress(reports: StressReport[], { parts }: DesignPreview): stri
             `, bends ${number(figures.deflectionMm)} mm` +
             (maxDeflectionMm ? ` of ${number(maxDeflectionMm)} mm allowed` : '') +
             `, weakest at ${clip(weakest, 80)}: ${outcome}` +
-            (stale ? '. OUTDATED, the part has changed since' : '');
+            (stale ? '. OUTDATED, the part or the calculation has changed since' : '');
 
         return { failed: !verdict.passed && !stale, text };
     });

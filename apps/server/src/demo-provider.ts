@@ -435,7 +435,17 @@ function talkAnswer(message: string) {
 // Roles around a run that only read and answer: the plan has nothing to test, so nothing is repaired.
 const noChanges = JSON.stringify({ changes: [] });
 
+/** The rover in outlines, one part on each line, as the quick sketch at the start of a run wants it. */
+const sketch = [
+    { id: 'chassis', name: 'Chassis', shapes: [{ type: 'box', center: [0, 38, 0], size: [200, 24, 92] }] },
+    ...wheels.map(([id, name, x, z]) => ({ id, name, shapes: [{ type: 'rod', from: [x, 32, z - 9], to: [x, 32, z + 9], radius: 32 }] })),
+    { id: 'mast', name: 'Sensor mast', shapes: [{ type: 'rod', from: [40, 50, 0], to: [40, 104, 0], radius: 6 }] },
+]
+    .map((shape) => JSON.stringify(shape) + '\n')
+    .join('');
+
 const sideAnswers: Partial<Record<string, string>> = {
+    sketch,
     planner: JSON.stringify({ seconds: 4, part: 'chassis', axis: 'x', driver: null, checks: [], unsupported: [] }),
     observer: 'The rover drives forward in every frame.',
     repair: '{}',
