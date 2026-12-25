@@ -1091,15 +1091,7 @@ export function createSessions(
 
                 const response = await inspect('planner', terrainInstructions);
 
-                let planned;
-
-                try {
-
-                    planned = terrainPlan(experiment, response);
-                } catch {
-
-                    throw new DesignFormatError('Could not generate a valid course. Specify travel distance, deadline and slopes up to 40 degrees.');
-                }
+                const planned = terrainPlan(experiment, response);
 
                 controller.signal.throwIfAborted();
                 await $$experiment.freezeTerrain(target, planned);

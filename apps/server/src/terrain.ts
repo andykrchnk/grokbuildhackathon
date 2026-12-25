@@ -7,35 +7,82 @@ import { $$harness } from '@repo/harness';
 
 import { jsonIn } from './json-answer.ts';
 
+const STEEPEST = 'slopes can be at most 40°.';
+
+const RUN = 'a section can be 0.05 to 10 m long.';
+
+const STEP = 'a step can be at most 0.4 m high.';
+
+const GAP = 'a gap can be at most 1 m long.';
+
+const WIDTH = 'a track can be 2 to 8 m wide.';
+
 const CourseZod = z.strictObject({
-    width: z.number().min(2).max(8),
+    width: z.number().min(2, WIDTH).max(8, WIDTH),
     sections: z
         .array(
             z.strictObject({
-                run: z.number().min(0.05).max(10),
-                angle: z.number().min(-40).max(40),
-                step: z.number().min(-0.4).max(0.4).default(0),
-                gap: z.number().min(0).max(1).default(0),
+                run: z.number().min(0.05, RUN).max(10, RUN),
+                angle: z.number().min(-40, STEEPEST).max(40, STEEPEST),
+                step: z.number().min(-0.4, STEP).max(0.4, STEP).default(0),
+                gap: z.number().min(0, GAP).max(1, GAP).default(0),
             }),
         )
-        .min(1)
-        .max(24),
+        .min(1, 'it has no sections.')
+        .max(24, 'it can have at most 24 sections.'),
 });
 
+/** The course that a planner answered with, or why it is none. */
+function readCourse(response: string) {
+
+    const unusable = 'the planner sent no usable course. Try again.';
+
+    let answer: unknown;
+
+    try {
+
+        answer = jsonIn(response);
+    } catch {
+
+        return { problem: unusable };
+    }
+
+    const { data, error } = CourseZod.safeParse(answer);
+
+    if (data) return data;
+
+    // Only a limit has words for the user. Anything else is a mistake in the format.
+    return { problem: error.issues.find(({ code }) => code === 'too_big' || code === 'too_small')?.message ?? unusable };
+}
+
+/** The request with the course it is judged on. A refusal says what was wrong with the course. */
 export function terrainPlan(input: Parameters<typeof $$harness.plan>[0], response: string) {
 
-    const spec = CourseZod.parse(jsonIn(response));
+    const refuse = (problem: string) => new DesignFormatError('Could not generate a valid course: ' + problem);
 
-    const plan = $$harness.plan(input, spec);
+    const { requirements } = input.task;
 
-    const distance = plan.objectives.find((o) => o.metric === 'forwardDistance')?.target;
+    // What the request leaves open is no fault of the course, and only the user can add it.
+    const trip = $$harness.readTrip(requirements);
 
-    const angle = input.task.requirements.match(/(\d+(?:\.\d+)?)[ -]*(?:°|deg)/i);
+    if ('problem' in trip) throw refuse(trip.problem);
 
-    if (!distance || spec.sections.reduce((x, s) => x + s.run + s.gap, 1) > distance - 0.5 || (angle && !spec.sections.some((s) => Math.abs(s.angle) === Number(angle[1]))))
-        throw new DesignFormatError('Terrain must fit the driving distance and requested incline.');
+    const spec = readCourse(response);
 
-    return plan;
+    if ('problem' in spec) throw refuse(spec.problem);
+
+    const length = Math.round(spec.sections.reduce((x, s) => x + s.run + s.gap, 1) * 100) / 100;
+
+    if (length > trip.metres - 0.5)
+        throw refuse(`it takes ${length} m, but the vehicle travels ${trip.metres} m and needs 0.5 m of that for the finish. Ask for a longer distance or fewer obstacles.`);
+
+    const angle = Number(requirements.match(/(\d+(?:\.\d+)?)[ -]*(?:°|deg)/i)?.[1] ?? NaN);
+
+    if (angle > 40) throw refuse(`the request asks for a slope of ${angle}°, but ${STEEPEST}`);
+
+    if (!Number.isNaN(angle) && !spec.sections.some((s) => Math.abs(s.angle) === angle)) throw refuse(`it has no slope of ${angle}°, which the request asks for. Try again.`);
+
+    return $$harness.plan(input, spec);
 }
 
 export function needsTerrain(text: string) {

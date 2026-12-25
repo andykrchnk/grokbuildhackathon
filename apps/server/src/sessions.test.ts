@@ -465,6 +465,7 @@ async function toolRun(
     before?: (target: { root: string; experimentId: string }) => Promise<void>,
     options?: GenerationOptions,
     abilities: Pick<AgentProvider, 'hostTools' | 'ownProcess'> = { hostTools: true },
+    requirements = 'Build an axle',
 ) {
 
     const root = await mkdtemp(join(tmpdir(), 'tool-run-'));
@@ -510,12 +511,12 @@ async function toolRun(
         },
     };
 
-    await $$experiment.create(target, { task: { requirements: 'Build an axle' }, environment: { gravity: { x: 0, y: -9.81, z: 0 }, objects: [] }, objectives: [] });
+    await $$experiment.create(target, { task: { requirements }, environment: { gravity: { x: 0, y: -9.81, z: 0 }, objects: [] }, objectives: [] });
     await before?.(target);
 
     const sessions = createSessions(store, provider, { compile: fakeCompile }, { limits, maxTools: 2 });
 
-    const { sessionId } = await sessions.sendMessage('draft', 'Build an axle', options);
+    const { sessionId } = await sessions.sendMessage('draft', requirements, options);
 
     return { target, events, sessionId, sessions, last: done.promise, cleanup: () => rm(root, { recursive: true, force: true }) };
 }
@@ -728,6 +729,32 @@ test('stopping a run keeps its latest version, but one with fewer parts than the
     } finally {
 
         await second.cleanup();
+    }
+});
+
+test('a run without a valid course ends with what was wrong with it', async () => {
+
+    const run = await toolRun(
+        async function* () {
+
+            yield { type: 'agent.message', message: JSON.stringify({ width: 3, sections: [{ run: 6, angle: 12 }] }) };
+        },
+        undefined,
+        undefined,
+        { autoEvaluate: true },
+        {},
+        'Design a rover that travels 5 metres within 10 seconds over a 12-degree incline',
+    );
+
+    try {
+
+        const last = await run.last;
+
+        expect(last.type).toBe('agent.failed');
+        expect('reason' in last && last.reason).toMatch(/^Could not generate a valid course: .*takes 7 m.*5 m/);
+    } finally {
+
+        await run.cleanup();
     }
 });
 

@@ -30,7 +30,7 @@ import { $$evaluation, $$metrics } from '@repo/evaluation';
 import { createCalculation } from './calculation.ts';
 import { boundsOf, changeChecks } from './changes.ts';
 import { listTargets } from './instructions.ts';
-import { fourBarProblems, plan, platformTravel, validateVehicle } from './requirements.ts';
+import { fourBarProblems, plan, platformTravel, readTrip, validateVehicle } from './requirements.ts';
 import { $$experiment, type InitialDraft, type Workspace } from './experiment.ts';
 
 import type { SimulationProblem } from './simulation-worker.ts';
@@ -944,6 +944,7 @@ export const $$harness = {
     validateBinding,
     design,
     plan,
+    readTrip,
     optimize,
     createSandbox,
     build,
