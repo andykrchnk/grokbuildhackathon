@@ -459,28 +459,14 @@ for (const outcome of ['revised', 'invalid', 'cancelled'] as const) {
     });
 }
 
-/** One run of a provider with host tools against the fake compiler, ending however the script ends. */
-async function toolRun(
-    act: (input: AgentRequest, tools: readonly HostTool[], options: { stopped: Promise<void> } & RunOptions) => AsyncGenerator<Partial<AgentEvent> & { type: string }>,
-    limits = { idleMs: 60_000, wrapUpMs: 60_000, totalMs: 120_000 },
-    before?: (target: { root: string; experimentId: string }) => Promise<void>,
-    options?: GenerationOptions,
-    abilities: Pick<AgentProvider, 'hostTools' | 'ownProcess' | 'quickModel'> = { hostTools: true },
-    requirements = 'Build an axle',
-    maxTools = 2,
-    maxActive = 1,
-    compile = fakeCompile,
-) {
+type Act = (input: AgentRequest, tools: readonly HostTool[], options: { stopped: Promise<void> } & RunOptions) => AsyncGenerator<Partial<AgentEvent> & { type: string }>;
 
-    const root = await mkdtemp(join(tmpdir(), 'tool-run-'));
-
-    const target = { root, experimentId: 'draft' };
-
-    const events: ExperimentEvent[] = [];
-
-    const done = Promise.withResolvers<ExperimentEvent>();
+/** A provider that does what the script says. */
+function scripted(act: Act, abilities: Partial<AgentProvider> = { hostTools: true }) {
 
     const stops = new Map<string, () => void>();
+
+    const cancelled: string[] = [];
 
     const provider: AgentProvider = {
         ...abilities,
@@ -501,9 +487,36 @@ async function toolRun(
         },
         async cancel(sessionId) {
 
+            cancelled.push(sessionId);
             stops.get(sessionId)?.();
         },
     };
+
+    return { provider, cancelled };
+}
+
+/** One run of a provider with host tools against the fake compiler, ending however the script ends. */
+async function toolRun(
+    act: Act,
+    limits = { idleMs: 60_000, wrapUpMs: 60_000, totalMs: 120_000 },
+    before?: (target: { root: string; experimentId: string }) => Promise<void>,
+    options?: GenerationOptions,
+    abilities: Partial<AgentProvider> = { hostTools: true },
+    requirements = 'Build an axle',
+    maxTools = 2,
+    maxActive = 1,
+    compile = fakeCompile,
+) {
+
+    const root = await mkdtemp(join(tmpdir(), 'tool-run-'));
+
+    const target = { root, experimentId: 'draft' };
+
+    const events: ExperimentEvent[] = [];
+
+    const done = Promise.withResolvers<ExperimentEvent>();
+
+    const { provider } = scripted(act, abilities);
 
     const store = {
         root,
@@ -1197,6 +1210,150 @@ test('specialists that are programs of their own only start while the server has
 
         expect(await run.last).toMatchObject({ type: 'agent.completed' });
         expect(isFull(true)).toBe(false);
+    } finally {
+
+        await run.cleanup();
+    }
+});
+
+/** The lead of a team that has a first version and one agent, and then waits for it. */
+const waitingLead = (after: (options: { stopped: Promise<void> }) => Promise<void> = async () => {}): Act =>
+    async function* (_input, tools, { standby, stopped }) {
+
+        await call(tools, 'apply_edits', firstVersion);
+        await call(tools, 'delegate', { tasks: [{ name: 'Frame', title: 'Build the frame', goal: 'Build it' }] });
+        yield { type: 'agent.progress', message: 'Handing out the work', kind: 'thought' };
+        await standby!(new AbortController().signal);
+        await after({ stopped });
+        yield { type: 'agent.message', message: 'Done.' };
+    };
+
+test('a lead that waits for a command line tool which thinks in silence is not taken for stuck, and one that is alone again is', async () => {
+
+    const limits = { idleMs: 300, wrapUpMs: 60_000, totalMs: 60_000 };
+
+    const silent: Act = async function* (_input, _tools, { standby }) {
+
+        await Bun.sleep(900);
+        yield { type: 'agent.message', message: 'Built it.' };
+        await standby!(new AbortController().signal);
+    };
+
+    const start = (ownProcess: boolean, after?: Parameters<typeof waitingLead>[0]) =>
+        toolRun(waitingLead(after), limits, undefined, { agents: [{ name: 'Frame', role: 'modeler', ai: scripted(silent, { hostTools: true, ownProcess }).provider }] });
+
+    const patient = await start(true);
+
+    const stuck = await start(true, ({ stopped }) => stopped);
+
+    // Nobody else would notice that this one is silent.
+    const watched = await start(false);
+
+    try {
+
+        expect(await patient.last).toMatchObject({ type: 'agent.completed' });
+
+        for (const run of [stuck, watched]) {
+
+            const last = await run.last;
+
+            expect(last.type).toBe('agent.failed');
+            expect('reason' in last && last.reason).toContain('the AI model stopped answering');
+        }
+
+        const isDone = (run: typeof stuck) => run.events.some((event) => event.type === 'agent.progress' && event.actor === 'Frame' && event.message === 'Done');
+
+        expect([isDone(stuck), isDone(watched)]).toEqual([true, false]);
+    } finally {
+
+        for (const run of [patient, stuck, watched]) await run.cleanup();
+    }
+});
+
+test('an agent on a command line tool takes a place beside a lead that needs none, and stopping the run stops both AIs', async () => {
+
+    const working = Promise.withResolvers<void>();
+
+    const other = scripted(
+        async function* (_input, _tools, { stopped }) {
+
+            working.resolve();
+            yield { type: 'agent.progress', message: 'Thinking', kind: 'thought' };
+            await stopped;
+        },
+        { hostTools: true, ownProcess: true },
+    );
+
+    const run = await toolRun(waitingLead(), undefined, undefined, { agents: [{ name: 'Frame', role: 'modeler', ai: other.provider }] }, undefined, undefined, 1, 2);
+
+    const isFull = (ownProcess: boolean) => run.sessions.isFull({ ownProcess });
+
+    try {
+
+        await working.promise;
+        expect([isFull(true), isFull(false)]).toEqual([true, false]);
+        await run.sessions.cancel('draft', run.sessionId);
+        expect((await run.last).type).toBe('agent.cancelled');
+        expect(other.cancelled).toHaveLength(1);
+        expect(other.cancelled).not.toContain(run.sessionId);
+        expect(isFull(true)).toBe(false);
+        expect(run.events.reduce<readonly TeamMember[]>(recordTeam, []).map(({ status }) => status)).toEqual(['stopped', 'stopped']);
+    } finally {
+
+        await run.cleanup();
+    }
+});
+
+test('a run ends well when the AI of an agent does not work, because the one of the lead does its task', async () => {
+
+    const models = [{ id: 'big', label: 'Big', detail: '' }];
+
+    const lead = waitingLead();
+
+    const run = await toolRun(
+        async function* (input, tools, options) {
+
+            if (input.role !== 'specialist') return yield* lead(input, tools, options);
+
+            await call(tools, 'send_message', { to: 'Lead', text: 'I go on with the frame.' });
+            yield { type: 'agent.message', message: 'Built it.' };
+            await options.standby!(new AbortController().signal);
+        },
+        undefined,
+        undefined,
+        {
+            withTeam: true,
+            agents: [
+                {
+                    name: 'Frame',
+                    role: 'modeler',
+                    ai: {
+                        name: 'Claude Code',
+                        run: () => ({ [Symbol.asyncIterator]: () => ({ next: () => Promise.reject(new AgentError('Claude Code is not signed in.', 'not_signed_in')) }) }),
+                        async cancel() {},
+                    },
+                },
+            ],
+        },
+        { hostTools: true, name: 'Grok Build', models },
+    );
+
+    try {
+
+        expect(await run.last).toMatchObject({ type: 'agent.completed', preview: true });
+
+        const log = run.events.reduce<readonly ActivityEntry[]>(recordActivity, []).filter(({ actor }) => actor === 'Frame');
+
+        expect(log.map(({ text }) => text)).toEqual([
+            'Build the frame',
+            'Claude Code stopped working: Claude Code is not signed in. Grok Build goes on with this task.',
+            'I go on with the frame.',
+            'Done',
+        ]);
+        expect(run.events.reduce<readonly TeamMember[]>(recordTeam, []).map(({ name, status, runsOn }) => [name, status, runsOn])).toEqual([
+            ['Lead', 'done', { name: 'Grok Build', model: 'Big' }],
+            ['Frame', 'done', { name: 'Grok Build', model: 'Big' }],
+        ]);
     } finally {
 
         await run.cleanup();

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 
-import { $$agent, type AgentProvider, type HostTool, type RunOptions } from '@repo/agent';
+import { $$agent, AgentError, type AgentProvider, type HostTool, type RunOptions } from '@repo/agent';
 import { recordActivity, type ActivityEntry, type AgentEvent, type AgentRequest, type TeamAgent, type TeamMember } from '@repo/types';
 
 import { createSeats, createTeam, MAX_RETURNS, type TeamHost } from './team.ts';
@@ -11,8 +11,11 @@ type Script = (step: {
     news: () => string;
     /** Ends the turn; resolves with the message that woke the agent, or nothing when the team ended. */
     rest: (report: string) => Promise<string | undefined>;
+    /** Says something and goes on. */
+    say: (text: string) => void;
     tools: string[];
     instructions: string;
+    message: string;
     model?: string;
     stopped: Promise<void>;
 }) => Promise<void>;
@@ -25,18 +28,21 @@ afterEach(() => {
     current = new AbortController();
 });
 
-/** A team whose specialists follow scripts, found by their names. */
-function setup(scripts: Record<string, Script>, options: Partial<TeamHost> = {}) {
+/** An AI whose specialists follow scripts, found by their names. */
+function createAi(scripts: Record<string, Script>, abilities: Partial<AgentProvider> = {}) {
 
-    const events: AgentEvent[] = [];
+    const requests: AgentRequest[] = [];
 
-    const shows: TeamMember[][] = [];
+    const cancelled: string[] = [];
 
     const stops = new Map<string, () => void>();
 
     const provider: AgentProvider = {
         hostTools: true,
+        ...abilities,
         async *run(input: AgentRequest, tools: readonly HostTool[] = [], { inbox, standby }: RunOptions = {}) {
+
+            requests.push(input);
 
             const name = /You are "([^"]+)"/.exec(input.instructions)![1];
 
@@ -64,9 +70,11 @@ function setup(scripts: Record<string, Script>, options: Partial<TeamHost> = {})
             const script = scripts[name]({
                 tools: tools.map((tool) => tool.name),
                 instructions: input.instructions,
+                message: input.message ?? '',
                 model: input.model,
                 stopped: stopped.promise,
                 news: () => inbox?.() ?? '',
+                say: (message) => emit({ type: 'agent.message', message }),
                 async use(tool, value = {}) {
 
                     const host = tools.find((item) => item.name === tool)!;
@@ -103,9 +111,22 @@ function setup(scripts: Record<string, Script>, options: Partial<TeamHost> = {})
         },
         async cancel(sessionId) {
 
+            cancelled.push(sessionId);
             stops.get(sessionId)?.();
         },
     };
+
+    return { provider, requests, cancelled };
+}
+
+/** A team whose specialists follow scripts on the AI of the lead. */
+function setup(scripts: Record<string, Script>, options: Partial<TeamHost> = {}, abilities: Partial<AgentProvider> = {}) {
+
+    const events: AgentEvent[] = [];
+
+    const shows: TeamMember[][] = [];
+
+    const { provider, requests, cancelled } = createAi(scripts, abilities);
 
     const changed = new Map<string, (summary: string, parts: string[]) => void>();
 
@@ -137,6 +158,7 @@ function setup(scripts: Record<string, Script>, options: Partial<TeamHost> = {})
         show: (members) => shows.push(members),
         review: async () => '{"ok":true}',
         signal: current.signal,
+        seats: createSeats(10),
         ...options,
     });
 
@@ -144,7 +166,30 @@ function setup(scripts: Record<string, Script>, options: Partial<TeamHost> = {})
 
     const log = () => events.reduce<readonly ActivityEntry[]>(recordActivity, []);
 
-    return { team, lead, events, shows, log, member: (name: string) => shows.at(-1)?.find((item) => item.name === name) };
+    return {
+        team,
+        lead,
+        events,
+        shows,
+        log,
+        requests,
+        cancelled,
+        member: (name: string) => shows.at(-1)?.find((item) => item.name === name),
+        /** What people read about the work of a member. */
+        stages: (name: string) =>
+            log()
+                .filter((entry) => entry.actor === name && entry.kind === 'stage')
+                .map((entry) => entry.text),
+        /** Waits like a lead until nobody works any more, and returns all it has heard. */
+        async finish() {
+
+            let text = '';
+
+            while (!text.includes('Everyone is done')) text += (await lead('wait_for_team')).text + '\n';
+
+            return text;
+        },
+    };
 }
 
 const task = (name: string, role = 'modeler', parts: string[] = []) => ({ name, role, title: 'Build ' + name, goal: 'Build the ' + name, parts });
@@ -548,7 +593,7 @@ describe('team', () => {
 
         for (const extra of [{ seats: createSeats(1) }, { earlier }]) {
 
-            const { team, lead } = setup({ Frame: async ({ rest }) => void (await rest('Done')) }, { chosen, ...extra });
+            const { team, lead } = setup({ Frame: async ({ rest }) => void (await rest('Done')) }, { chosen, ...extra }, { ownProcess: true });
 
             expect((await lead('delegate', { tasks: [task('Frame')] })).isError).toBeUndefined();
             expect((await lead('wait_for_team')).text).not.toContain('Not started yet');
@@ -562,16 +607,18 @@ describe('team', () => {
 
         const idle: Script = async ({ rest }) => void (await rest('Done'));
 
-        const first = setup({ A: idle }, { seats });
+        const first = setup({ A: idle }, { seats }, { ownProcess: true });
 
-        const second = setup({ B: idle, C: async () => {} }, { seats });
+        const second = setup({ B: idle, C: async () => {} }, { seats }, { ownProcess: true });
 
         await first.lead('delegate', { tasks: [task('A')] });
 
         const refused = await second.lead('delegate', { tasks: [task('B'), task('C')] });
 
         expect(refused.isError).toBe(true);
-        expect(refused.text).toContain('room for 1 more specialist right now');
+        expect(refused.text).toBe(
+            'This server has room for 1 more specialist right now, and one that is done keeps its place. Start fewer, give more work to one that is done with send_message, or do the rest yourself.',
+        );
         expect(refused.detail).toBe('The server has room for 1 more specialist');
         expect(second.shows).toEqual([]);
 
@@ -625,5 +672,620 @@ describe('team', () => {
         await Bun.sleep(20);
         current.abort();
         expect((await team.close()).map((item) => item.status)).toEqual(['stopped', 'stopped', 'done']);
+    });
+});
+
+describe('a team on several AIs', () => {
+
+    const done: Script = async ({ rest }) => void (await rest('Done'));
+
+    const untilStopped: Script = async ({ stopped }) => stopped;
+
+    const request = { experimentId: 'design', sessionId: 'run', workspace: '/tmp', task: { requirements: 'Build a cart' }, model: 'big' };
+
+    const grok = {
+        name: 'Grok Build',
+        models: [
+            { id: 'normal', label: 'Grok Normal', detail: '' },
+            { id: 'big', label: 'Grok Big', detail: '' },
+        ],
+    };
+
+    const claude = {
+        name: 'Claude Code',
+        models: [
+            { id: 'opus', label: 'Opus', detail: '' },
+            { id: 'sonnet', label: 'Sonnet', detail: '' },
+        ],
+    };
+
+    const NO_CREDIT = new AgentError('The limit of your plan is used up. Try again later.', 'rate_limited');
+
+    /** Works a moment and then has an AI that stops answering. */
+    const failing =
+        (error: Error = NO_CREDIT): Script =>
+        async () => {
+
+            await Bun.sleep(10);
+            throw error;
+        };
+
+    test('each agent uses its own AI and model, hears nothing of the model of the lead, and is stopped on its own AI', async () => {
+
+        const other = createAi({ Frame: untilStopped, Wheel: untilStopped });
+
+        const { team, lead, requests, cancelled } = setup(
+            { Axle: untilStopped },
+            {
+                request,
+                chosen: [
+                    { name: 'Frame', role: 'modeler', provider: 'claude-code', model: 'sonnet', ai: other.provider },
+                    { name: 'Wheel', role: 'modeler', provider: 'claude-code', ai: other.provider },
+                    { name: 'Axle', role: 'modeler' },
+                ],
+            },
+        );
+
+        await lead('delegate', { tasks: [task('Frame'), task('Wheel'), task('Axle')] });
+        await Bun.sleep(10);
+
+        expect(other.requests.map(({ model }) => model)).toEqual(['sonnet', undefined]);
+        expect(requests.map(({ model }) => model)).toEqual(['big']);
+
+        current.abort();
+        expect((await team.close()).map((item) => item.status)).toEqual(['stopped', 'stopped', 'stopped', 'stopped']);
+        expect(other.cancelled).toEqual(other.requests.map(({ sessionId }) => sessionId));
+        expect(cancelled).toEqual(requests.map(({ sessionId }) => sessionId));
+    });
+
+    test('only an agent that is a program takes a place, whatever the lead runs on', async () => {
+
+        for (const [leads, own, taken] of [
+            [true, false, 0],
+            [false, true, 1],
+            [true, true, 1],
+            [false, false, 0],
+        ] as const) {
+
+            const seats = createSeats(3);
+
+            const other = createAi({ Frame: done }, { ownProcess: own });
+
+            const { team, lead, finish } = setup({}, { seats, chosen: [{ name: 'Frame', role: 'modeler', ai: other.provider }] }, { ownProcess: leads });
+
+            expect((await lead('delegate', { tasks: [task('Frame')] })).isError).toBeUndefined();
+            expect(team.hasProgram()).toBe(own);
+            expect(3 - seats.free()).toBe(taken);
+            await finish();
+            // Whoever is done stays on call, and so does its program.
+            expect(team.hasProgram()).toBe(false);
+            expect(3 - seats.free()).toBe(taken);
+            await team.close();
+            expect(seats.free()).toBe(3);
+        }
+    });
+
+    test('the lead hears who finds no place, and that the others can start', async () => {
+
+        const seats = createSeats(1);
+
+        const other = createAi({ Frame: done, Wheel: done, Critic: done }, { ownProcess: true });
+
+        const { team, lead, shows } = setup(
+            { Axle: done },
+            {
+                seats,
+                chosen: [
+                    { name: 'Frame', role: 'modeler', ai: other.provider },
+                    { name: 'Wheel', role: 'modeler', ai: other.provider },
+                    { name: 'Axle', role: 'modeler' },
+                    { name: 'Critic', role: 'reviewer', ai: other.provider },
+                    { name: 'Tester', role: 'tester' },
+                ],
+            },
+        );
+
+        const refused = await lead('delegate', { tasks: [task('Frame'), task('Wheel'), task('Axle')] });
+
+        expect(refused).toEqual({
+            text: 'This server has no room for Wheel right now, and one that is done keeps its place. None of these tasks has started. Frame, Axle can start, so call delegate again without Wheel. Give the work of Wheel to one that is done with send_message, or do it yourself.',
+            isError: true,
+            detail: 'The server has no room for Wheel',
+        });
+        expect(shows).toEqual([]);
+        expect(seats.free()).toBe(1);
+
+        expect((await lead('delegate', { tasks: [task('Frame'), task('Axle')] })).text).toContain('Frame, Axle started');
+        expect(seats.free()).toBe(0);
+
+        // Who would need a place is not worth a mention, the others are.
+        expect((await lead('wait_for_team')).text).toContain('Not started yet: Tester.');
+
+        const alone = await lead('delegate', { tasks: [task('Critic')] });
+
+        expect(alone.text).toBe(
+            'This server has no room for Critic right now, and one that is done keeps its place. Give the work of Critic to one that is done with send_message, or do it yourself.',
+        );
+        await team.close();
+        expect(seats.free()).toBe(1);
+    });
+
+    test('the AI of the lead takes the role over when another one stops working, with everything it has to know', async () => {
+
+        let handed = '';
+
+        let unread = '';
+
+        const heard = Promise.withResolvers<void>();
+
+        const written = Promise.withResolvers<void>();
+
+        const other = createAi(
+            {
+                Frame: async ({ news, say, use }) => {
+
+                    let letter = '';
+
+                    while (!letter) {
+
+                        await Bun.sleep(3);
+                        letter = news();
+                    }
+
+                    await use('apply_edits', { summary: 'Add the frame', parts: ['frame'] });
+                    await use('send_message', { to: 'Lead', text: 'The bores are next.' });
+                    say('The frame stands, the bores are missing');
+                    heard.resolve();
+                    await written.promise;
+                    // What it said is on its way to the team.
+                    await Bun.sleep(20);
+                    throw NO_CREDIT;
+                },
+            },
+            claude,
+        );
+
+        const { team, lead, stages, finish, shows, requests } = setup(
+            {
+                Frame: async ({ message, news, rest, use }) => {
+
+                    handed = message;
+                    unread = news();
+                    await use('apply_edits', { summary: 'Add the bores', parts: ['frame'] });
+                    await rest('Bores are 8.4 mm');
+                },
+            },
+            { request, chosen: [{ name: 'Frame', role: 'modeler', note: 'Use aluminum', model: 'sonnet', ai: other.provider }] },
+            grok,
+        );
+
+        await lead('delegate', { tasks: [task('Frame', 'modeler', ['frame'])] });
+        await lead('send_message', { to: 'Frame', text: 'The bolts are M8.' });
+        // This one arrives after its last step.
+        await heard.promise;
+        await lead('send_message', { to: 'Frame', text: 'Round the edges.' });
+        written.resolve();
+
+        const text = await finish();
+
+        expect(text).toContain('Frame is done. Report: Bores are 8.4 mm');
+        expect(text).not.toContain('failed');
+        expect(stages('Frame')).toEqual([
+            'Build Frame',
+            'Claude Code stopped working: The limit of your plan is used up. Try again later. Grok Build goes on with this task.',
+            'Done',
+        ]);
+
+        expect(handed).toStartWith('Build the Frame\n');
+        expect(handed).toContain('Another AI worked on this until now and stopped midway.');
+        expect(handed).toContain('start nothing over');
+        expect(handed).toContain('The last it said: The frame stands, the bores are missing');
+        expect(handed).toContain('- Lead to you: The bolts are M8.');
+        expect(handed).toContain('- You to Lead: The bores are next.');
+        expect(handed).not.toContain('Round the edges.');
+        expect(unread).toContain('Lead to you: Round the edges.');
+
+        const [before] = other.requests;
+
+        const [after] = requests;
+
+        expect(after.model).toBe('big');
+        expect(after.sessionId).not.toBe(before.sessionId);
+        expect(after.instructions).toBe(before.instructions);
+        expect(after.instructions).toContain('Use aluminum');
+        expect(after.instructions).toContain('Your parts: frame.');
+
+        const seen = shows.flatMap((members) => members.filter((item) => item.name === 'Frame'));
+
+        expect(seen.map((item) => item.runsOn).filter((ai, index, all) => ai?.name !== all[index - 1]?.name)).toEqual([
+            { name: 'Claude Code', model: 'Sonnet' },
+            { name: 'Grok Build', model: 'Grok Big' },
+        ]);
+        expect(seen.some((item) => item.status === 'failed')).toBe(false);
+        await team.close();
+    });
+
+    test('an AI that takes over before anything was done gets the plain task', async () => {
+
+        const { team, lead, finish, requests } = setup(
+            { Frame: done },
+            { chosen: [{ name: 'Frame', role: 'modeler', ai: createAi({ Frame: failing() }, claude).provider }] },
+            grok,
+        );
+
+        await lead('delegate', { tasks: [task('Frame')] });
+        await finish();
+        expect(requests.map(({ message }) => message)).toEqual(['Build the Frame']);
+        await team.close();
+    });
+
+    test('an AI that takes over knows which question is still open', async () => {
+
+        let handed = '';
+
+        let answer = '';
+
+        const other = createAi(
+            {
+                Frame: async ({ news, use }) => {
+
+                    while (!news()) await Bun.sleep(3);
+
+                    await use('ask_teammate', { to: 'Lead', question: 'Which bore for the axle?' });
+
+                    // What it writes itself does not push out what it was told.
+                    for (let number = 1; number <= 5; number++) await use('send_message', { to: 'Lead', text: 'Note ' + number });
+
+                    throw NO_CREDIT;
+                },
+            },
+            claude,
+        );
+
+        const { team, lead, finish, requests } = setup(
+            {
+                Frame: async ({ message, news, rest }) => {
+
+                    handed = message;
+
+                    while (!answer) {
+
+                        await Bun.sleep(3);
+                        answer = news();
+                    }
+
+                    await rest('Bore is 8.4 mm');
+                },
+            },
+            { limits: { answerMs: 20 }, chosen: [{ name: 'Frame', role: 'modeler', ai: other.provider }] },
+            grok,
+        );
+
+        await lead('delegate', { tasks: [task('Frame')] });
+        await lead('send_message', { to: 'Frame', text: 'The bolts are M8.' });
+
+        while (!requests.length) await Bun.sleep(3);
+
+        await lead('send_message', { to: 'Frame', text: '8.4 mm.' });
+        await finish();
+        expect(handed).toContain('- Lead to you: The bolts are M8.\n- You asked Lead: Which bore for the axle?\n- You to Lead: Note 1');
+        expect(answer).toContain('Lead to you: 8.4 mm.');
+        await team.close();
+    });
+
+    test('an agent that is woken after the run was told to end hears it too', async () => {
+
+        let read: string | undefined;
+
+        const { team, lead, finish } = setup({
+            Frame: async ({ rest }) => {
+
+                read = await rest('Frame is built');
+            },
+        });
+
+        await lead('delegate', { tasks: [task('Frame')] });
+        await finish();
+        team.hurry();
+        await lead('send_message', { to: 'Frame', text: 'Fix the bore.' });
+        await finish();
+        expect(read).toContain('Lead to you: Fix the bore.');
+        expect(read).toContain('The run ends soon.');
+        await team.close();
+    });
+
+    test('nobody takes over once the run comes to its end, and the lead finishes the task', async () => {
+
+        const { promise: ended, resolve: end } = Promise.withResolvers<void>();
+
+        const other = createAi(
+            {
+                Frame: async () => {
+
+                    await ended;
+                    throw NO_CREDIT;
+                },
+            },
+            claude,
+        );
+
+        const { team, lead, finish, stages, requests } = setup({ Frame: done }, { chosen: [{ name: 'Frame', role: 'modeler', ai: other.provider }] }, grok);
+
+        await lead('delegate', { tasks: [task('Frame')] });
+        team.hurry();
+        end();
+        expect(await finish()).toContain('Frame failed. Its changes that build are in the files. Finish its task yourself');
+        expect(stages('Frame').at(-1)).toBe('Could not finish. Its changes that build are kept. The limit of your plan is used up. Try again later.');
+        expect(requests).toEqual([]);
+        await team.close();
+    });
+
+    test('an agent that is sent back to work after its AI has used up its limit goes on with the AI of the lead', async () => {
+
+        let handed = '';
+
+        const other = createAi(
+            {
+                Frame: async ({ rest }) => {
+
+                    await rest('Frame is built');
+                    throw NO_CREDIT;
+                },
+            },
+            claude,
+        );
+
+        const { team, lead, finish } = setup(
+            {
+                Frame: async ({ message, rest }) => {
+
+                    handed = message;
+                    await rest('Bore is 20.4 mm now');
+                },
+            },
+            { chosen: [{ name: 'Frame', role: 'modeler', ai: other.provider }] },
+            grok,
+        );
+
+        await lead('delegate', { tasks: [task('Frame')] });
+        expect(await finish()).toContain('Frame is built');
+        await lead('send_message', { to: 'Frame', text: 'Make the bore 20.4 mm.' });
+        expect(await finish()).toContain('Bore is 20.4 mm now');
+        expect(handed).toContain('The last it said: Frame is built');
+        expect(handed).toContain('- Lead to you: Make the bore 20.4 mm.');
+        await team.close();
+    });
+
+    test('an AI that fails after its work is done changes nothing', async () => {
+
+        const other = createAi({ Frame: failing() }, claude);
+
+        const broken = { ...other.provider };
+
+        // Its program ends while it waits for more work.
+        broken.run = async function* (input, _tools, { standby } = {}) {
+
+            yield {
+                type: 'agent.message',
+                eventId: crypto.randomUUID(),
+                timestamp: new Date().toISOString(),
+                experimentId: input.experimentId,
+                sessionId: input.sessionId,
+                message: 'Frame is built',
+            };
+            await Promise.race([standby!(new AbortController().signal), Bun.sleep(20)]);
+            throw NO_CREDIT;
+        };
+
+        const { team, lead, finish, stages, requests, member } = setup({}, { chosen: [{ name: 'Frame', role: 'modeler', ai: broken }] }, grok);
+
+        await lead('delegate', { tasks: [task('Frame')] });
+        expect(await finish()).toContain('Frame is done. Report: Frame is built');
+        await Bun.sleep(30);
+        expect(stages('Frame')).toEqual(['Build Frame', 'Done']);
+        expect(requests).toEqual([]);
+        expect(member('Frame')?.status).toBe('done');
+        expect((await lead('send_message', { to: 'Frame', text: 'Hello' })).text).toContain('will not read this');
+        await team.close();
+    });
+
+    test('an AI that takes over keeps, takes or gives back the place of a program', async () => {
+
+        for (const [leads, own, taken] of [
+            [true, true, 1],
+            [true, false, 1],
+            [false, true, 0],
+            [false, false, 0],
+        ] as const) {
+
+            const seats = createSeats(1);
+
+            let used = -1;
+
+            const other = createAi({ Frame: failing() }, { ...claude, ownProcess: own });
+
+            const { team, lead, finish, stages } = setup(
+                {
+                    Frame: async ({ rest }) => {
+
+                        used = 1 - seats.free();
+                        await rest('Done');
+                    },
+                },
+                { seats, chosen: [{ name: 'Frame', role: 'modeler', ai: other.provider }] },
+                { ...grok, ownProcess: leads },
+            );
+
+            await lead('delegate', { tasks: [task('Frame')] });
+            await finish();
+            expect(stages('Frame')).toContain('Claude Code stopped working: The limit of your plan is used up. Try again later. Grok Build goes on with this task.');
+            expect(used).toBe(taken);
+            await team.close();
+            expect(seats.free()).toBe(1);
+        }
+    });
+
+    test('without a free place for the AI of the lead the agent fails with the reason, and the lead finishes the task', async () => {
+
+        const seats = createSeats(1);
+
+        // The run itself.
+        seats.take(1);
+
+        const other = createAi({ Frame: failing() }, claude);
+
+        const { team, lead, finish, stages, member, requests } = setup(
+            {},
+            { seats, chosen: [{ name: 'Frame', role: 'modeler', ai: other.provider }] },
+            { ...grok, ownProcess: true },
+        );
+
+        await lead('delegate', { tasks: [task('Frame')] });
+        expect(await finish()).toContain('Frame failed. Its changes that build are in the files. Finish its task yourself or give it to someone else.');
+        expect(stages('Frame')).toEqual(['Build Frame', 'Could not finish. Its changes that build are kept. The limit of your plan is used up. Try again later.']);
+        expect(member('Frame')).toMatchObject({ status: 'failed', runsOn: { name: 'Claude Code' } });
+        expect(requests).toEqual([]);
+        await team.close();
+        expect(seats.free()).toBe(0);
+    });
+
+    test('when the AI of the lead fails as well, the agent fails', async () => {
+
+        const seats = createSeats(1);
+
+        const other = createAi({ Frame: failing(new AgentError('Not signed in')) }, { ownProcess: true });
+
+        const { team, lead, finish, stages, member } = setup(
+            { Frame: failing(new AgentError('No credit is left.')) },
+            { seats, chosen: [{ name: 'Frame', role: 'modeler', ai: other.provider }] },
+            { ownProcess: true },
+        );
+
+        await lead('delegate', { tasks: [task('Frame')] });
+        expect(await finish()).toContain('Frame failed.');
+        // Neither of them has a name, and the first reason has no full stop.
+        expect(stages('Frame')).toEqual([
+            'Build Frame',
+            'Its AI stopped working: Not signed in. The AI of the lead goes on with this task.',
+            'Could not finish. Its changes that build are kept. No credit is left.',
+        ]);
+        expect(member('Frame')?.status).toBe('failed');
+        expect(seats.free()).toBe(1);
+        await team.close();
+        expect(seats.free()).toBe(1);
+    });
+
+    test('nobody takes over after another error, the own time limit, the end of the team or a stop by the user', async () => {
+
+        /** Like a command line tool that is told to stop and then complains. */
+        const complaining: Script = async ({ stopped }) => {
+
+            await stopped;
+            throw NO_CREDIT;
+        };
+
+        const plain = setup({}, { chosen: [{ name: 'Frame', role: 'modeler', ai: createAi({ Frame: failing(new Error('Bug')) }, claude).provider }] }, grok);
+
+        await plain.lead('delegate', { tasks: [task('Frame')] });
+        await plain.finish();
+        expect(plain.stages('Frame')).toEqual(['Build Frame', 'Could not finish. Its changes that build are kept.']);
+        expect(plain.requests).toEqual([]);
+
+        const chosen = [{ name: 'Frame', role: 'modeler' as const, ai: createAi({ Frame: complaining }, { ...claude, ownProcess: true }).provider }];
+
+        const seats = createSeats(1);
+
+        const slow = setup({}, { seats, chosen, limits: { workMs: 30 } }, grok);
+
+        await slow.lead('delegate', { tasks: [task('Frame')] });
+        await slow.finish();
+        expect(slow.stages('Frame')).toEqual(['Build Frame', 'Ran out of time. Its changes that build are kept.']);
+        expect(slow.requests).toEqual([]);
+        expect(seats.free()).toBe(1);
+
+        for (const stop of [() => {}, () => current.abort()]) {
+
+            const ended = setup({}, { seats, chosen }, grok);
+
+            await ended.lead('delegate', { tasks: [task('Frame')] });
+            expect(seats.free()).toBe(0);
+            await Bun.sleep(10);
+            stop();
+            expect((await ended.team.close()).at(-1)?.status).toBe('stopped');
+            expect(ended.requests).toEqual([]);
+            expect(seats.free()).toBe(1);
+        }
+    });
+
+    test('an AI that took over gets its own time and is stopped with the run', async () => {
+
+        const seats = createSeats(1);
+
+        const late: Script = async () => {
+
+            await Bun.sleep(100);
+            throw NO_CREDIT;
+        };
+
+        const other = createAi({ Frame: late }, { ownProcess: true });
+
+        const slow = setup({ Frame: untilStopped }, { seats, limits: { workMs: 300 }, chosen: [{ name: 'Frame', role: 'modeler', ai: other.provider }] });
+
+        const started = performance.now();
+
+        await slow.lead('delegate', { tasks: [task('Frame')] });
+        await slow.finish();
+        expect(performance.now() - started).toBeGreaterThan(350);
+        expect(slow.stages('Frame').at(-1)).toBe('Ran out of time. Its changes that build are kept.');
+
+        const stopped = setup({ Frame: untilStopped }, { seats, chosen: [{ name: 'Frame', role: 'modeler', ai: createAi({ Frame: failing() }).provider }] }, { ownProcess: true });
+
+        await stopped.lead('delegate', { tasks: [task('Frame')] });
+        await Bun.sleep(40);
+        expect(seats.free()).toBe(0);
+        current.abort();
+        expect((await stopped.team.close()).at(-1)?.status).toBe('stopped');
+        expect(stopped.cancelled).toEqual(stopped.requests.map(({ sessionId }) => sessionId));
+        expect(seats.free()).toBe(1);
+    });
+
+    test('everybody shows what it runs on once an agent runs on another AI, and nobody does otherwise', async () => {
+
+        const other = createAi({ Frame: done, Wheel: done }, claude);
+
+        const mixed = setup(
+            { Axle: done },
+            {
+                request,
+                chosen: [
+                    { name: 'Frame', role: 'modeler', model: 'sonnet', ai: other.provider },
+                    { name: 'Wheel', role: 'modeler', ai: other.provider },
+                    { name: 'Axle', role: 'modeler', model: 'normal' },
+                ],
+            },
+            grok,
+        );
+
+        await mixed.lead('delegate', { tasks: [task('Frame'), task('Wheel'), task('Axle')] });
+        expect(mixed.shows[0].map(({ name, runsOn }) => [name, runsOn?.name, runsOn?.model])).toEqual([
+            ['Lead', 'Grok Build', 'Grok Big'],
+            ['Frame', 'Claude Code', 'Sonnet'],
+            ['Wheel', 'Claude Code', 'Opus'],
+            ['Axle', 'Grok Build', 'Grok Normal'],
+        ]);
+        await mixed.team.close();
+
+        // Pinned to the AI of the lead, which is no other one.
+        const single = setup({ Axle: done }, { chosen: [{ name: 'Axle', role: 'modeler', provider: 'grok-build', model: 'normal' }] }, grok);
+
+        await single.lead('delegate', { tasks: [task('Axle')] });
+        expect(single.shows[0].every((item) => !('runsOn' in item))).toBe(true);
+        await single.team.close();
+
+        const nameless = setup({}, { chosen: [{ name: 'Frame', role: 'modeler', ai: createAi({ Frame: done }).provider }] }, { name: 'Grok Build' });
+
+        await nameless.lead('delegate', { tasks: [task('Frame')] });
+        expect(nameless.shows[0].map(({ runsOn }) => runsOn)).toEqual([{ name: 'Grok Build' }, undefined]);
+        await nameless.team.close();
     });
 });
