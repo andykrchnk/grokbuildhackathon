@@ -1,5 +1,18 @@
 import { $$stress } from '@repo/physics';
-import { DesignFormatError, type DesignPreview, gradeFor, type Joint, type MeshData, placePoint, type StressFace, type StressSetup, type Vector3 } from '@repo/types';
+import {
+    DesignFormatError,
+    type DesignPreview,
+    gradeFor,
+    type Hold,
+    type Joint,
+    type Load,
+    type MeshData,
+    placePoint,
+    type StressFace,
+    type StressSetup,
+    type StressTest,
+    type Vector3,
+} from '@repo/types';
 
 type Model = Pick<DesignPreview, 'parts' | 'joints'>;
 
@@ -646,5 +659,86 @@ export function suggestStress(model: Model, partId: string, gravity = EARTH): St
         loads,
         gravity: tidyAll(times(down, long(pull))),
         needsGrade: !gradeFor(part.material.name),
+    };
+}
+
+/** Millimetres. A mesh cuts every curve a little, so a point this close is on the part. */
+const ON_PART = 0.2;
+
+/** A test has room for this many. */
+const MOST_HOLDS = 12;
+
+const spot = ({ x, y, z }: Vector3) => '(' + [x, y, z].map((value) => Number(value.toFixed(1)) + 0).join(', ') + ')';
+
+/** Puts points that miss the part a little on the face they were meant for, and says so. The others stay for the test to refuse. */
+export function settlePoints({ mesh }: ModelPart, test: StressTest): { test: StressTest; notes: string[] } {
+
+    const spots = $$stress.locate(
+        mesh,
+        [...test.holds, ...test.loads].flatMap(({ on }) => on),
+    );
+
+    const notes: string[] = [];
+
+    const settle = <T extends Hold | Load>(place: T, name: string): T => ({
+        ...place,
+        on: place.on.map((from) => {
+
+            const { at, distanceMm, name: face } = spots.shift()!;
+
+            if (!at || distanceMm <= ON_PART) return from;
+            notes.push(name + ' points at ' + spot(from) + ', ' + distanceMm + ' mm off the part. It was moved to its ' + face + ' at ' + spot(at) + '.');
+
+            return at;
+        }),
+    });
+
+    const nameOf = ({ label }: Hold | Load, word: string, i: number) => (label ? '“' + label + '”' : word + ' ' + (i + 1));
+
+    // The spots come in this order.
+    const holds = test.holds.map((hold, i) => settle(hold, nameOf(hold, 'Hold', i)));
+
+    const loads = test.loads.map((load, i) => settle(load, nameOf(load, 'Load', i)));
+
+    return { test: { ...test, holds, loads }, notes };
+}
+
+/**
+ * The same test with the part held firmly where the suggested setup holds it. A hold that the test already has there
+ * is enough: every further support would only make the part look stronger. For the same reason there is no answer when
+ * loads act on all of these faces.
+ */
+export function holdFirmly({ mesh }: ModelPart, test: StressTest, suggested: Hold[]): { test: StressTest; note: string } | undefined {
+
+    const spots = $$stress.locate(
+        mesh,
+        [...test.loads, ...test.holds, ...suggested].flatMap(({ on }) => on),
+    );
+
+    const facesUnder = <T extends Hold | Load>(places: T[]) => places.map((place) => ({ place, faces: spots.splice(0, place.on.length).map(({ face }) => face) }));
+
+    const loaded = new Set(facesUnder(test.loads).flatMap(({ faces }) => faces));
+
+    const isFree = ({ faces }: { faces: number[] }) => !faces.some((face) => loaded.has(face));
+
+    const own = facesUnder(test.holds);
+
+    const wanted = facesUnder(suggested).filter(isFree);
+
+    const overlap = (a: { faces: number[] }, b: { faces: number[] }) => a.faces.some((face) => b.faces.includes(face));
+
+    const known = own.filter((hold) => wanted.some((other) => overlap(hold, other)));
+
+    const added = known.length ? [] : wanted.slice(0, MOST_HOLDS - own.length).map(({ place }, i) => ({ ...place, id: 'added-' + (i + 1) }));
+
+    if (!known.length && !added.length) return undefined;
+
+    const names = (holds: Hold[]) => holds.map(({ label }) => (label ? '“' + label + '”' : 'the hold')).join(', ');
+
+    const bolted = known.map(({ place }) => place);
+
+    return {
+        test: { ...test, holds: [...test.holds.map((hold) => (bolted.includes(hold) ? { ...hold, kind: 'fixed' as const } : hold)), ...added] },
+        note: bolted.length ? names(bolted) + (bolted.length > 1 ? ' count' : ' counts') + ' as bolted.' : names(added) + (added.length > 1 ? ' were' : ' was') + ' added.',
     };
 }

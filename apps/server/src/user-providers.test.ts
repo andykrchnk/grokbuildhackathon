@@ -52,6 +52,9 @@ function fakeProvider(name: string, { error, fast = false }: { error?: Error; fa
 
             const base = () => ({ experimentId: request.experimentId, sessionId: request.sessionId, eventId: crypto.randomUUID(), timestamp: new Date().toISOString() });
 
+            // A first message also asks for a sketch. This one draws none.
+            if (request.role === 'sketch') return;
+
             // Every later message is first searched for new targets.
             if (request.role === 'planner' && !error) {
 

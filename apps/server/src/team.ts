@@ -67,7 +67,8 @@ const TaskZod = z.strictObject({
     name: NameZod,
     role: SpecialistRoleZod,
     title: z.string().trim().min(1).max(160),
-    goal: z.string().trim().min(1).max(6000),
+    /** The server adds changed targets with the user's words, so there is room for more than a lead writes. */
+    goal: z.string().trim().min(1).max(30_000),
     parts: z.array(IdentifierZod).max(60).optional(),
 });
 
@@ -829,6 +830,8 @@ export function createTeam({ agent, request, tools, emit, show, review, signal, 
 
             return lead.mail.some((mail) => mail.personal) ? summary() : undefined;
         },
+        /** Whether anybody besides the lead has worked on the files. */
+        isShared: () => specialists.length > 0,
         /** Lets whoever waits look again, because the user wrote. */
         wake,
         /** Asks everyone to come to an end, because the run is about to. */

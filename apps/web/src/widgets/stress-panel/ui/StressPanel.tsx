@@ -546,7 +546,7 @@ function Footer({ session, onAsk }: { session: StressSession; onAsk?: (prompt: s
         );
     } else if (isWaiting) {
 
-        hint = missing ?? (answer ? (answer.stale ? 'The part has changed' : 'The setup has changed') : 'Takes a few seconds');
+        hint = missing ?? (answer ? (answer.stale ? 'This result is out of date' : 'The setup has changed') : 'Takes a few seconds');
         action = (
             <span className="flex shrink-0">
                 {undo && (

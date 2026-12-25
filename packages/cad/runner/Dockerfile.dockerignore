@@ -4,4 +4,5 @@
 !packages/cad/package.json
 !packages/types/package.json
 !packages/cad/runner/run.mjs
+!packages/cad/runner/booleans.mjs
 !packages/cad/runner/extent.mjs

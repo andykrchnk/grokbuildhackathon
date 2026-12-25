@@ -8,7 +8,7 @@ import { $$stress } from '@repo/physics';
 import { type DesignPreview, gradeFor, gradeOf, judgeStress, type Load, type MeshData, type StressTest, type Vector3 } from '@repo/types';
 
 import { $$stressTest, BusyError } from './index.ts';
-import { suggestStress } from './stress-setup.ts';
+import { holdFirmly, suggestStress } from './stress-setup.ts';
 
 type Point = readonly [number, number, number];
 
@@ -760,6 +760,79 @@ test('a setup that cannot work is refused with the reason', () => {
     assert.throws(() => run({ vertices: [at([0, 0, 0]), at([1, 0, 0]), at([0, 1, 0])], triangles: [[0, 1, 2]] }, { holds: [hold([0, 0, 0])], loads: [end] }), /no volume/);
 });
 
+/** The same mesh with every group of triangles on vertices of its own, as the mesher gives the faces of a solid. */
+function apart({ vertices, triangles }: MeshData, groupOf: (middle: Vector3) => number): MeshData {
+
+    const found: Vector3[] = [];
+
+    const own = new Map<string, number>();
+
+    const moved = triangles.map((corners) => {
+
+        const middle = at([0, 1, 2].map((k) => corners.reduce((sum, v) => sum + Object.values(vertices[v])[k] / 3, 0)) as [number, number, number]);
+
+        return corners.map((v) => {
+
+            const key = v + ' ' + groupOf(middle);
+
+            if (!own.has(key)) own.set(key, found.push(vertices[v]) - 1);
+
+            return own.get(key)!;
+        }) as [number, number, number];
+    });
+
+    return { vertices: found, triangles: moved };
+}
+
+test('a point a little off the part goes to the face that it must mean', () => {
+
+    const locate = (mesh: MeshData, ...points: Point[]) => $$stress.locate(mesh, points.map(at));
+
+    const bar = block([0, 0, 0], [100, 20, 20]);
+
+    const [on, above, corner, far] = locate(bar, [50, 20, 10], [50, 24, 10], [50, 23, 22.5], [50, 30, 10]);
+
+    assert.deepEqual([on.distanceMm, on.name], [0, 'top face']);
+    assert.deepEqual([above.name, above.distanceMm, above.at], ['top face', 4, at([50, 20, 10])]);
+    // Beyond an edge, both faces are equally near.
+    assert.deepEqual([corner.at, far.at, far.distanceMm], [undefined, undefined, 10]);
+    // What is a little beside a large part is far away from a small one.
+    assert.equal(locate(block([0, 0, 0], [10, 10, 10]), [5, 13, 5])[0].at, undefined);
+    // Inside a thin plate, nobody can tell which side is meant.
+    assert.equal(locate(block([0, 0, 0], [80, 4, 80]), [40, 2, 40])[0].at, undefined);
+
+    assert.throws(
+        () => run(bar, { holds: [hold([0, 10, 10])], loads: [force([50, 25, 25], [0, -50, 0])] }),
+        /away from the part\. The nearest are its .* face at .* and its .* face at /,
+    );
+});
+
+test('the middle of a hole stands for its wall, also when the hole was drawn in two halves', () => {
+
+    const pipe = tube(20, 8, 3);
+
+    const halves = apart(pipe, ({ x, y, z }) => (z < 0.001 ? 0 : z > 0.007 ? 1 : Math.hypot(x, y) > 0.01 ? 2 : y > 0 ? 3 : 4));
+
+    for (const mesh of [pipe, halves]) {
+
+        assert.deepEqual(
+            $$stress
+                .faces(mesh)
+                .map(({ kind }) => kind)
+                .sort(),
+            ['flat', 'flat', 'hole', 'round'],
+        );
+
+        const [middle, mouth] = $$stress.locate(mesh, [at([0, 0, 4]), at([0, 0, 8])]);
+
+        assert.equal(middle.name, 'hole ø6 mm');
+        near(Math.hypot(middle.at!.x, middle.at!.y), 3, 0.01);
+        assert.equal(middle.at!.z, 4);
+        // The face around it is just as near to a point in its mouth.
+        assert.equal(mouth.at, undefined);
+    }
+});
+
 test('the picture unpacks to the figures', () => {
 
     const { figures, field } = run(block([0, 0, 0], [100, 10, 10]), { holds: [hold([0, 5, 5])], loads: [force([100, 5, 5], [0, -100, 0])] });
@@ -1259,6 +1332,92 @@ test('a new test of the agent replaces its oldest one when there is no room, and
     assert.deepEqual([drafted.length, drafted[0], drafted[1]], [24, 'mine', 'agent-1']);
 });
 
+test('points that miss the part a little are put on it, and the rest is left to the test', async (t) => {
+
+    const target = await project(t);
+
+    const setup: StressTest = {
+        id: 'mine',
+        name: 'Mine',
+        partId: 'arm',
+        requiredSafety: 2,
+        holds: [hold([-13, 5, 0])],
+        loads: [{ ...force([150, 5, 0], [0, -20, 0]), label: 'Rope' } as Load, { ...force([75, 14, 0], [0, -20, 0]), id: 'hand', label: 'Hand' } as Load],
+    };
+
+    const { test: settled, notes } = $$stressTest.settle(setup, crane);
+
+    assert.deepEqual(notes, [
+        'Hold 1 points at (-13, 5, 0), 3 mm off the part. It was moved to its left face at (-10, 5, 0).',
+        '“Hand” points at (75, 14, 0), 4 mm off the part. It was moved to its top face at (75, 10, 0).',
+    ]);
+    assert.deepEqual([settled.holds[0].on, settled.loads[0], settled.loads[1].on], [[at([-10, 5, 0])], setup.loads[0], [at([75, 10, 0])]]);
+    assert.deepEqual(setup.holds[0].on, [at([-13, 5, 0])]);
+    assert.ok((await $$stressTest.run(target, settled)).report.figures.peakMPa > 0);
+
+    const lost = { ...setup, holds: [hold([-40, 5, 0])] };
+
+    assert.deepEqual($$stressTest.settle(lost, crane).test.holds, lost.holds);
+    await assert.rejects($$stressTest.run(target, lost), /30 mm away from the part/);
+});
+
+test('a part that is free to move gets the support that the app would suggest', async (t) => {
+
+    const target = await project(t);
+
+    const push = force([150, 5, 0], [0, -20, 0]);
+
+    const setup = (holds: StressTest['holds'], loads = [push]): StressTest => ({ id: 'mine', name: 'Mine', partId: 'arm', requiredSafety: 2, holds, loads });
+
+    const refused = (test: StressTest) =>
+        $$stressTest.run(target, test).then(
+            () => assert.fail('It ran'),
+            (error: unknown) => error,
+        );
+
+    // The end may slide up and down, and the arm rests on a stand that is not named.
+    const sliding = setup([{ ...hold([-10, 5, 0], 'slides'), label: 'Wall' }]);
+
+    const error = await refused(sliding);
+
+    const held = await $$stressTest.hold(target, sliding, error);
+
+    assert.match(held!.note, /^Nothing stops the part from sliding .* with these holds, so “Held by Stand” was added\.$/);
+    assert.deepEqual(
+        held!.test.holds.map(({ id, kind }) => [id, kind]),
+        [
+            ['hold', 'slides'],
+            ['added-1', 'fixed'],
+        ],
+    );
+    assert.ok((await $$stressTest.run(target, held!.test)).report.figures.peakMPa > 0);
+
+    // The face it slides on is the one that is bolted in the model.
+    const known = setup([hold([75, 0, 0], 'slides')], [force([150, 5, 0], [20, 0, 0])]);
+
+    const firm = await $$stressTest.hold(target, known, await refused(known));
+
+    assert.match(firm!.note, /so the hold counts as bolted\.$/);
+    assert.deepEqual([firm!.test.holds.length, firm!.test.holds[0].kind], [1, 'fixed']);
+
+    // One bolted hold is enough. The other support of the app may be the one that the test leaves out.
+    const both = holdFirmly(
+        crane.parts.find(({ id }) => id === 'arm')!,
+        known,
+        [hold([75, 0, 0]), { ...hold([-10, 5, 0]), label: 'Held by Post' }],
+    );
+
+    assert.deepEqual([both!.note, both!.test.holds.map(({ kind }) => kind)], ['the hold counts as bolted.', ['fixed']]);
+
+    // Something pushes on that face. A firmer hold elsewhere would make the arm look stronger than it is, so the refusal stands.
+    const loaded = setup([{ ...hold([-10, 5, 0], 'slides'), label: 'Wall' }], [force([75, 0, 0], [0, 20, 0])]);
+
+    assert.equal(await $$stressTest.hold(target, loaded, await refused(loaded)), undefined);
+    // So it does for any other reason.
+    assert.equal(await $$stressTest.hold(target, sliding, new Error('Out of memory')), undefined);
+    assert.equal(await $$stressTest.hold(target, sliding, await refused(setup([hold([-40, 5, 0])]))), undefined);
+});
+
 test('tests are saved, reopened, marked as outdated and removed', async (t) => {
 
     const target = await project(t);
@@ -1287,6 +1446,15 @@ test('tests are saved, reopened, marked as outdated and removed', async (t) => {
     painted.parts[1].material.color = '#ff0000';
     await writeFile(join(target.root, 'crane', 'preview.json'), JSON.stringify(painted));
     assert.equal((await $$stressTest.list(target))[0].stale, false);
+
+    // A result from before the calculation changed.
+    const path = join(target.root, 'crane', 'stress.json');
+
+    const current = await readFile(path, 'utf8');
+
+    await writeFile(path, current.replace(/"fingerprint":\s*"[^"]+"/, '"fingerprint":"older"'));
+    assert.equal((await $$stressTest.list(target))[0].stale, true);
+    await writeFile(path, current);
 
     painted.parts[1].mesh = block([-10, 0, -10], [150, 6, 10]);
     await writeFile(join(target.root, 'crane', 'preview.json'), JSON.stringify(painted));

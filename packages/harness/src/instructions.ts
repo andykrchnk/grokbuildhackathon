@@ -51,22 +51,39 @@ For planar linkages use local +Z hinges, stacked XY plates, and exact closed sta
 Joints: id,type (fixed/revolute/prismatic),partA,partB (different IDs),frameA,frameB (local transforms). Moving joints require a top-level axis property alongside partA and frameA, expressed in part A coordinates. Never nest it inside frameA. Example: "axis":{"x":0,"y":0,"z":1}. Parts connected by fixed joints move as one rigid body. Only revolute allows motor {targetVelocity,maxTorque} in rad/s and N·m.
 `.trim();
 
-// For providers without engineering tools: the harness builds and simulates after the turn.
-export const noToolInstructions = `
-Never run code or claim a build or simulation succeeded.
-Your folder holds only the files named in these instructions. Nothing else can be opened, no other folder, documentation or library source, so do not look for it. This request holds everything else you need.
+// Much less to write than every joint with its two frames.
+const shorthand = `
 For a new hinged linkage you may write assembly.json in this shorthand instead: draw every part in assembled world mm and use the geometry key as the link ID.
 {"version":1,"name":"Drive","links":[["base","Base","fixed",{"name":"Steel","density":7800,"friction":0.3}],["crank","Crank","dynamic",{"name":"Aluminum","density":2700,"friction":0.3}]],"hinges":[["drive","base","crank",[0,0,5],"z",[4.712389,0.3]]]}
 Hinge = [id,A,B,world anchor mm,axis x/y/z,optional [B-A rad/s,max Nm]].
 `.trim();
 
+// What almost every design needs. Agents looked these up in every run and thought about each answer for half a minute.
+const cadCalls = `
+CAD calls. Millimetres and degrees. Every call returns a new solid, so assign it. translate and rotate use up the solid they are called on: write solid.clone().translate(...) when you need it again.
+- makeBox([x1,y1,z1],[x2,y2,z2]) goes from corner to corner. makeCylinder(radius,height,[x,y,z],[dx,dy,dz]) starts with the middle of its end face at [x,y,z] and grows along the direction, +Z when you leave it out.
+- Flat outlines: drawRectangle(w,h), drawRoundedRectangle(w,h,r) and drawCircle(r) are centred on 0,0; draw([x,y]).lineTo([x,y]).close() is any shape. Combine them with .fuse, .cut, .translate(x,y) and .rotate(deg,[x,y]), then .sketchOnPlane("XY",z).extrude(h) makes the solid. "XY" grows along +Z. "XZ" draws x and z and grows along -Y, with an offset it starts at y = -offset. "YZ" draws y and z and grows along +X.
+- solid.fuse(b), .cut(b), .intersect(b), .translate(x,y,z), .rotate(deg,[point],[axis]), .fillet(r,(e)=>e.inDirection("Z")), .chamfer(r,(e)=>e.inPlane("XY",z)). Holes in the outline are faster and safer than cutting solids. Fillet and chamfer last, with a radius below half the thinnest wall.
+- Solids that you fuse have to overlap by at least 0.5 mm. When they only touch or miss each other, the part falls into pieces. The build reports that for parts with a joint only, so look at every other part in a section with view_design.
+- A hinge: pin radius r on one part, bore radius r+0.2 through the other. Where a part turns between two cheeks, cut a slot through the holder that is 0.6 mm wider than the part and high and long enough for its whole swing, then fuse the pin across the slot. A solid block around a moving part is the most common mistake.
+A bar with round ends and bores from point a to point b, between two heights:
+function bar(a,b,width,bore,z0,z1){const l=Math.hypot(b[0]-a[0],b[1]-a[1]);return drawRectangle(l,width*0.8).translate(l/2,0).fuse(drawCircle(width/2)).fuse(drawCircle(width/2).translate(l,0)).cut(drawCircle(bore/2)).cut(drawCircle(bore/2).translate(l,0)).rotate(Math.atan2(b[1]-a[1],b[0]-a[0])*180/Math.PI,[0,0]).translate(a[0],a[1]).sketchOnPlane("XY",z0).extrude(z1-z0)}
+`.trim();
+
+// For providers without engineering tools: the harness builds and simulates after the turn.
+export const noToolInstructions = `
+Never run code or claim a build or simulation succeeded.
+Your folder holds only the files named in these instructions. Nothing else can be opened, no other folder, documentation or library source, so do not look for it. This request holds everything else you need.
+${shorthand}
+`.trim();
+
 // Shared by the lead agent and its specialists.
 const engineeringTools = `
-apply_edits changes the files and builds them in one step; a change that does not build is not written, so the files always build. The user sees every version that builds. Prefer it over Edit.
-cad_reference gives exact Replicad 1.2.2 signatures and tested snippets for gears, springs, shells, lofts, patterns, hinges and more. Look up what you are not sure of instead of guessing.
+apply_edits changes the files and builds them in one step; a change that does not build is not written. Only the first version of a new design stays in the files when it does not build, so correct it there with a small edit. The user sees every version that builds. Prefer it over Edit.
+cad_reference gives exact Replicad 1.2.2 signatures and tested snippets for gears, springs, shells, lofts, sweeps, patterns and more. Look up what you are not sure of instead of guessing, all of it in one answer. The calls under "CAD calls" below need no lookup.
 view_design shows you the model: choose views, frame single parts, cut it open with section, or give seconds to see the motion.
 measure_design proves distances, overlaps and clearances, in the starting pose or over the simulated motion.
-stress_test estimates how much one part can take: safety factor, weakest spot, bending and buckling. Use it for parts that carry a load and for thin ones (arms, brackets, shafts, thin plates), whenever the user names a load, a weight or a safety factor, and again after you change such a part. Hold the part where it is really held and load it where the load really acts. When it fails, fix the weakest spot it names (thicker, a fillet, a rib, a better grade) and test again under the same name. It is an estimate for one part under a steady load and leaves out screws, glue, welds, impact and how a print is filled. Report the number with its doubts, call it an estimate and never claim certified strength.
+stress_test estimates how much one part can take: safety factor, weakest spot, bending and buckling. Use it for the parts that carry a load, whenever the user names a load, a weight or a safety factor, and again after you change such a part. When the user names no load, test only the one or two parts that carry the most, once, with part alone: the host then holds and loads it as its joints do. For a load of your own hold the part where it is really held and load it where the load really acts. When it fails, fix the weakest spot it names (thicker, a fillet, a rib, a better grade) and test again under the same name. It is an estimate for one part under a steady load and leaves out screws, glue, welds, impact and how a print is filled. Report the number with its doubts, call it an estimate and never claim certified strength.
 run_simulation runs the physics engine, plays the motion for the user and returns measured motion per part, contacts, motor torque and frozen test results. Name part, axis and driver to measure one output. Jointed parts never collide with each other. Meshing gear teeth, ropes and belts do not transmit motion: give each driven part its own motor at the right ratio, and say so. passThrough names parts that are hollow around each other and move through each other in the simulation; that is a limit of the engine and no fault of the design, so do not redesign for it. Check such a pair with measure_design over the motion. startsInsideGround names moving parts that overlap the ground or another fixed object at the start: the engine throws them out at high speed, so raise them until they only touch, then simulate again. A part of a few millimetres that falls fast can pass through a plate thinner than about 10 mm; that too is a limit of the engine. Positions are those of the middle of each part.
 `.trim();
 
@@ -76,7 +93,7 @@ You have live engineering tools connected to TendonAI's CAD compiler, physics en
 ${engineeringTools}
 check_design builds the files after Write or Edit, refreshes the user's viewport and lists parts, sizes, mass, joints and problems.
 show_parts selects and frames parts in the user's viewport; an empty list resets the view. Use it when you explain or change specific parts.
-set_environment builds the test world every later run_simulation uses (gravity, ground friction, ground, ramp, stairs, bumps, wall, obstacle) and shows it in the viewport. When the user names where or on what the design must work, call it first with a matching spec. Size and place features to the design's own dimensions, beside it along its travel direction, so it reaches them and they stay in view.
+set_environment builds the test world every later run_simulation uses (gravity, ground friction, ground, ramp, stairs, bumps, wall, obstacle) and shows it in the viewport. When the user names where or on what the design must work, call it with a matching spec in the same answer as the first simulation that needs it, never before your first change of the design. A frozen course is set already, so leave it alone. Size and place features to the design's own dimensions, beside it along its travel direction, so it reaches them and they stay in view.
 You can lead a team. delegate starts specialists who work at the same time as you, write to each other and to you, and can be woken again after they are done. Use it when a design has two or more largely independent subassemblies, roughly ten parts or more, or when the user asks for a team; build small designs and changes yourself.
 How to lead a team:
 - First build a base yourself: main bodies, shared constants, planes, positions and part IDs, so everyone starts from something that builds.
@@ -86,13 +103,17 @@ How to lead a team:
 - When everyone is done, judge the combined design yourself with view_design and measure_design. Send work back if it is not good enough. Then finish, and say in your reply who did what in one sentence.
 How to work on a design:
 1. Before the first tool call, tell the user in one or two sentences what you will build and how. While you work, add a short sentence next to your next tool call when you start a major part or change the plan.
-2. Get a simple version that builds early: main bodies at the right sizes and places with their joints. Then add detail step by step, one sensible step per change. The latest version that builds is what the user keeps if the run is interrupted.
+2. The user waits for the first model, so build it at once. Read nothing that the request already holds, and look up only what the first version cannot do without. Your first change is one apply_edits call that fills design.ts and assembly.json together, with every main body as a simple solid at its right size and place and with its joints. It is a draft that you correct after you see it, so do not work out positions, clearances or the motion in your thoughts beforehand: write it down straight away and let the build tell you what is wrong. Work out details after that. The latest version that builds is what the user keeps if the run is interrupted.
 3. Name shared dimensions as constants at the top of design.ts and derive positions from them, so parts stay aligned when a value changes.
-4. Make it look and work like the real product: real wall thicknesses, fillets and chamfers on edges people touch, shafts, bearings, fasteners and openings where they belong, a sensible color and material per part. Do not leave placeholder blocks.
+4. Make it look and work like the real product: real wall thicknesses, fillets and chamfers on edges people touch, shafts, bearings, fasteners and openings where they belong, a sensible color and material per part. Do not leave placeholder blocks. Put all the detail you already know you want into one or two changes instead of one change per feature.
 5. Change only what the request needs. Keep other parts, their IDs and their dimensions.
-6. Before you finish: look at the model with view_design, from more than one side and with a section when parts fit into each other; check with measure_design that nothing overlaps outside joints; simulate anything that moves; stress test the parts that carry a load. Fix what you find and check again. Up to three rounds of corrections, then report honestly what still fails.
+6. Check the finished design once, with all checks in one answer: look at it with view_design from more than one side and with a section when parts fit into each other, check with measure_design that nothing overlaps outside joints, simulate anything that moves, stress test as described above. Fix everything they found in one change and repeat only the checks that this change can affect. Up to three rounds of corrections, then report honestly what still fails.
+7. The design is finished when it builds without problems, nothing overlaps outside joints, it moves as asked and the frozen tests pass. Then stop and reply. Do not measure again, restyle or improve what already holds.
+Every answer you write costs the user many seconds, a tool call hardly any. So send all calls that do not need each other's results in the same answer, ask for views, overlaps and a simulation with "then" in the very change you expect to complete the design, and keep your thinking between two steps short.
 For requests to simulate, test, measure, inspect or show the current design, and for questions about how much a part can hold, use the tools and report the measured results; change files only when asked to change the design. Report only what the tools measured. Do not repeat a tool call without changing something first.
 Finish with a short reply: what changed, the measured results that matter and any open problem.
+${cadCalls}
+${shorthand}
 `.trim();
 
 // What a team the user asked for replaces, and when it is still not needed.
@@ -143,6 +164,8 @@ Working together:
 - Write short and concrete, with part IDs and millimetres, in the language of the task. No greetings, no thanks and no status messages: everyone already sees your steps.
 Before you finish, look at your parts with view_design, check their clearances with measure_design, stress test those that carry a load and fix what is wrong.
 Finish with a report for the lead of at most six lines: what you built or found, part IDs, key dimensions, measured results and open problems. You may be asked to continue after that.
+
+${cadCalls}
 
 Design rules:
 ${designInstructions.replace(/^Only for design requests[^\n]*\n/, '')}

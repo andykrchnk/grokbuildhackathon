@@ -9,6 +9,7 @@ import {
     type StressField,
     type StressFigures,
     type StressTest,
+    type Vector3,
 } from '@repo/types';
 
 import { bodies, coarsen, createGrid, type Grid, pick } from './grid.ts';
@@ -82,6 +83,15 @@ const AROUND = 4;
 /** Share of the highest stress from which bending makes a thin wall move, and not what it stands on. */
 const BENDS = 0.02;
 
+/** How the refusal of a setup begins that leaves the part free to move. */
+const LOOSE = 'Nothing stops the part from ';
+
+/** How far off a point may be and still mean the nearest face: a share of the part's size, and at most this many millimetres. */
+const NEAR = { share: 1 / 8, mm: 8 };
+
+/** How many times farther away the next face has to be. Closer than that, either of the two could be meant. */
+const CLEARER = 1.5;
+
 /** About how many points the picture of a part gets, and how many more go where the stress changes quickly. */
 const POINTS = 7000,
     MORE_POINTS = 4000;
@@ -129,6 +139,73 @@ export function listFaces(mesh: MeshData): StressFace[] {
 
     return surface.faces.map((face, i) => showFace(face, pointOn(surface, i, members[i])));
 }
+
+/** Whether a test was refused because its holds leave the part free to move. An error from another process brings only its text along. */
+export const isLoose = (error: unknown): error is DesignFormatError => error instanceof DesignFormatError && error.message.startsWith(LOOSE);
+
+/** Where somebody pointed who did not quite hit the part. */
+export interface StressSpot {
+    /** Number of the face that is nearest. */
+    face: number;
+    /** Such as "top face". */
+    name: string;
+    distanceMm: number;
+    /** The nearest place on that face. Absent when the point is too far off, or when another face is about as near. */
+    at?: Vector3;
+}
+
+/** The faces that points are at. A point beside the part gets a place on it when it is clear which face was meant. */
+export function locatePoints(mesh: MeshData, points: Vector3[]): StressSpot[] {
+
+    const surface = readPart(mesh);
+
+    const size = sizeOf(surface);
+
+    const near = Math.max(reachOf(size), Math.min(NEAR.mm, size * NEAR.share));
+
+    return points.map((at) => {
+
+        const { face, distance, spot, next } = faceAt(surface, point(at));
+
+        const isClear = !next || next.distance >= distance * CLEARER || isInHole(surface, face, point(at));
+
+        return { face, name: nameFace(surface.faces[face]).toLowerCase(), distanceMm: short(distance), ...(distance <= near && isClear && { at: vector(spot) }) };
+    });
+}
+
+/** Whether a point lies in the empty space of a hole. However thin the plate is, its sides are not meant then. */
+function isInHole({ points, triangles, faceOf, faces }: Surface, face: number, at: Point) {
+
+    const { kind, axis, center, radius } = faces[face];
+
+    if (kind !== 'hole' || !axis || !radius) return false;
+
+    const along = (from: ArrayLike<number>, i = 0) => axis.reduce((sum, value, k) => sum + value * (from[i * 3 + k] - center[k]), 0);
+
+    const depth = along(at);
+
+    if (Math.hypot(...at.map((value, k) => value - center[k] - depth * axis[k])) >= radius) return false;
+
+    let low = Infinity,
+        high = -Infinity;
+
+    triangles.forEach((v, i) => {
+
+        if (faceOf[Math.floor(i / 3)] !== face) return;
+        low = Math.min(low, along(points, v));
+        high = Math.max(high, along(points, v));
+    });
+
+    // Right in its mouth, the face around the hole may be meant just as well.
+    const inside = (high - low) * 0.05;
+
+    return depth > low + inside && depth < high - inside;
+}
+
+const sizeOf = ({ low, high }: Surface) => Math.hypot(...high.map((v, k) => v - low[k]));
+
+/** How far a point may lie beside the part and still count as on it, in millimetres. */
+const reachOf = (size: number) => Math.max(1, 0.03 * size);
 
 function readPart(mesh: MeshData) {
 
@@ -510,7 +587,7 @@ function cut(surface: Surface, target: number) {
 
     if (!grid.cells.length) throw new DesignFormatError('This part has no volume to test.');
 
-    return { grid, used, reach: Math.max(1, 0.03 * Math.hypot(...surface.high.map((v, k) => v - surface.low[k]))) };
+    return { grid, used, reach: reachOf(sizeOf(surface)) };
 }
 
 function findFaces(surface: Surface, on: Hold['on'], reach: number, name: string) {
@@ -518,7 +595,12 @@ function findFaces(surface: Surface, on: Hold['on'], reach: number, name: string
     return new Set(
         on.map((at) => {
 
-            const { face, distance } = faceAt(surface, point(at));
+            const { face, distance, next } = faceAt(surface, point(at));
+
+            const show = (one: number) => 'its ' + nameFace(surface.faces[one]).toLowerCase() + ' at ' + spot(pointOn(surface, one));
+
+            // With both of them named, one more try is enough.
+            const isUnclear = next && next.distance < distance * CLEARER;
 
             if (distance > reach)
                 throw new DesignFormatError(
@@ -527,10 +609,8 @@ function findFaces(surface: Surface, on: Hold['on'], reach: number, name: string
                         spot(point(at)) +
                         ', which is ' +
                         short(distance) +
-                        ' mm away from the part. The nearest is its ' +
-                        nameFace(surface.faces[face]).toLowerCase() +
-                        ' at ' +
-                        spot(pointOn(surface, face)) +
+                        ' mm away from the part. The nearest ' +
+                        (isUnclear ? 'are ' + show(face) + ' and ' + show(next.face) : 'is ' + show(face)) +
                         '.',
                 );
 
@@ -750,7 +830,7 @@ function checkHeld(grid: Grid, surface: Surface, held: HeldFace[], pushed: Pushe
 
             const motion = free.length === 6 ? piece.force : [0, 1, 2, 3, 4, 5].map((k) => vectors[k * 6 + free[worst]]);
 
-            throw new DesignFormatError('Nothing stops the part from ' + nameMotion(motion) + ' under this load. Add a hold, or fix one that slides or rests.');
+            throw new DesignFormatError(LOOSE + nameMotion(motion) + ' under this load. Add a hold, or fix one that slides or rests.');
         }
 
         drift ||= free.length > 0;

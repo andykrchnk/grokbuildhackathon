@@ -859,7 +859,7 @@ async function edit(
     review?: (source: DesignSource, design: CompiledDesign) => Promise<{ id: string; publish: boolean } | undefined>,
     repair?: (path: string, reason: string) => Promise<void>,
     /** `unedited` is called when the run leaves the saved design as it is. True scores it anyway, because it has no verdict yet. */
-    early?: { draft?: InitialDraft; simulate?: (design: CompiledDesign) => void; unedited?: () => boolean },
+    early?: { draft?: InitialDraft; simulate?: (design: CompiledDesign) => void; unedited?: () => boolean | Promise<boolean> },
 ) {
 
     const dir = directory(workspace);
@@ -927,7 +927,7 @@ async function edit(
 
         const isEdited = !same(original, pair);
 
-        if (!isEdited && !early?.unedited?.()) return false;
+        if (!isEdited && !(await early?.unedited?.())) return false;
 
         let input: DesignSource;
 

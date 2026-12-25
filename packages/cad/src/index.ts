@@ -4,7 +4,7 @@ import { inspectDesign } from './inspection.ts';
 import { validateSource } from './source.ts';
 import { initialize, compileDesign, generateMesh, type CadRuntime, type StepPart } from './runtime.ts';
 
-export type { CadRuntime, StepPart } from './runtime.ts';
+export type { CadRuntime, KeptSolids, StepPart } from './runtime.ts';
 export { $$measure, type Clearance, type ClearanceOptions, type PartDistance } from './measure.ts';
 export { memoryOfServer } from './memory.ts';
 export { recipes, type Recipe } from './recipes.ts';

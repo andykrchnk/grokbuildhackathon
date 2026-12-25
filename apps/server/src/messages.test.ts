@@ -286,6 +286,8 @@ for (const backend of testBackends()) {
 
                     const released = Promise.withResolvers<void>();
 
+                    if (request.role === 'sketch') return;
+
                     if (request.role === 'planner') {
 
                         yield {

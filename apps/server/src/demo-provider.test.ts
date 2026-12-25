@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { expect, test } from 'bun:test';
 
 import { $$experiment, $$harness, $$stressTest } from '@repo/harness';
-import { recordActivity, recordTeam, roundSafety, showSafety, type ActivityEntry, type AgentEvent, type ExperimentEvent, type TeamMember } from '@repo/types';
+import { recordActivity, recordTeam, roundSafety, showSafety, SketchPartZod, type ActivityEntry, type AgentEvent, type ExperimentEvent, type TeamMember } from '@repo/types';
 
 import { createDemoProvider } from './demo-provider.ts';
 import { createSessions } from './sessions.ts';
@@ -89,6 +89,26 @@ test.skipIf(process.env.CAD_INTEGRATION !== '1')(
     },
     120_000,
 );
+
+test('the demo sketches its rover, one part on each line', async () => {
+
+    const lines: string[] = [];
+
+    for await (const event of createDemoProvider({ pace: 0 }).run({
+        role: 'sketch',
+        experimentId: 'rover',
+        sessionId: crypto.randomUUID(),
+        workspace: tmpdir(),
+        task: { requirements: 'Build a rover' },
+        message: 'Build a rover',
+        instructions: 'Sketch.',
+        previousIterations: [],
+    }))
+        if (event.type === 'agent.message') lines.push(...event.message.trim().split('\n'));
+
+    // The part IDs of the finished rover, so that every outline makes way for its part.
+    expect(lines.map((line) => SketchPartZod.parse(JSON.parse(line)).id)).toEqual(['chassis', 'wheel_fl', 'wheel_fr', 'wheel_rl', 'wheel_rr', 'mast']);
+});
 
 test('the demo ends with what leads to a real design in the app', async () => {
 

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
+import { isDeepStrictEqual } from 'node:util';
 
 import { z } from 'zod';
 
@@ -55,9 +56,11 @@ export interface DesignToolHost {
     latest?: () => CompiledDesign | undefined;
     /** Told what each applied change did and which parts it touched. */
     changed?: (summary: string, parts: string[]) => void;
+    /** Whether others may have changed the files since this agent read them. */
+    isShared?: () => boolean;
+    /** The first version of a new design, as long as it does not build. Every attempt of a run goes on with the same one. */
+    first?: { draft?: { design: string; json: string } };
 }
-
-const NoInputZod = z.strictObject({});
 
 const seconds = z.number().min(0.5).max(15).optional();
 
@@ -82,6 +85,19 @@ const ViewInputZod = z.strictObject({
     seconds,
 });
 
+/** Models write true for {}, and false or null for something they do not want. */
+const optionsOf = <T extends z.ZodType>(schema: T) => z.preprocess((value) => (value === true ? {} : value || undefined), schema.optional()).optional();
+
+const ThenInputZod = z.strictObject({
+    view: optionsOf(ViewInputZod.omit({ seconds: true })),
+    overlaps: z.boolean().nullish(),
+    simulate: optionsOf(SimulationInputZod),
+});
+
+type ThenInput = z.infer<typeof ThenInputZod>;
+
+const CheckInputZod = z.strictObject({ then: optionsOf(ThenInputZod) });
+
 const MeasureInputZod = z.strictObject({
     between: z.tuple([IdentifierZod, IdentifierZod]).optional(),
     parts: z.array(IdentifierZod).min(1).max(12).optional(),
@@ -94,13 +110,22 @@ const ReferenceInputZod = z.strictObject({ query: z.string().max(200) });
 const EditInputZod = z.strictObject({
     summary: z.string().trim().min(1).max(160),
     edits: z
-        .array(z.strictObject({ file: z.enum(['design.ts', 'assembly.json']), old_text: z.string().max(200_000), new_text: z.string().max(200_000) }))
+        .array(
+            z.strictObject({
+                file: z.enum(['design.ts', 'assembly.json']),
+                old_text: z.string().max(200_000).nullish(),
+                new_text: z.string().max(200_000),
+                replace_all: z.boolean().nullish(),
+                replace_file: z.boolean().nullish(),
+            }),
+        )
         .max(30)
         .optional(),
     name: z.string().trim().min(1).max(120).optional(),
     parts: z.array(AssemblyPartZod).max(60).optional(),
     joints: z.array(JointZod).max(60).optional(),
     remove: z.array(IdentifierZod).max(60).optional(),
+    then: optionsOf(ThenInputZod),
 });
 
 type EditInput = z.infer<typeof EditInputZod>;
@@ -154,6 +179,51 @@ const vectorSchema = { type: 'array', items: { type: 'number' }, minItems: 3, ma
 
 const pointsSchema = { type: 'array', items: vectorSchema, minItems: 1, description: 'One [x, y, z] for each face.' };
 
+const viewProperties = {
+    views: {
+        type: 'array',
+        items: { type: 'string', enum: ['iso', 'front', 'back', 'left', 'right', 'top', 'bottom'] },
+        description: 'Up to 6. Default front and iso. Front looks along -Z, right from +X, top from +Y.',
+    },
+    parts: { type: 'array', items: { type: 'string' }, description: 'Part IDs to frame closely.' },
+    section: {
+        type: 'object',
+        properties: { axis: { type: 'string', enum: ['x', 'y', 'z'] }, atMm: { type: 'number', description: 'World position of the cut in mm.' } },
+        required: ['axis', 'atMm'],
+        additionalProperties: false,
+    },
+    colors: { type: 'string', enum: ['material', 'parts'] },
+};
+
+const simulationProperties = {
+    seconds: { type: 'number', minimum: 0.5, maximum: 15, description: 'Simulated time. Omit to use the frozen tests or 5 seconds.' },
+    part: { type: 'string', description: 'Output part to measure (size, travel, sweep, joint gap).' },
+    axis: { type: 'string', enum: ['x', 'y', 'z'], description: 'Axis for the measured part; planar mechanisms rotate about z.' },
+    driver: { type: ['string', 'null'], description: 'Motorized input part, to count turns and cycles.' },
+};
+
+const thenSchema = {
+    type: 'object',
+    description:
+        'Checks of the finished build whose results come back in this same answer, so you save a step. Ask for them when you expect the model to be complete, and leave them out for a change in between.',
+    properties: {
+        view: { type: 'object', properties: viewProperties, additionalProperties: false, description: 'A picture, with the options of view_design. {} for front and iso.' },
+        overlaps: { type: 'boolean', description: 'Pairs of parts that overlap without a joint between them: how many, and the five deepest in mm.' },
+        simulate: {
+            type: 'object',
+            properties: simulationProperties,
+            additionalProperties: false,
+            description: 'The options and results of run_simulation. {} for the frozen tests.',
+        },
+    },
+    additionalProperties: false,
+};
+
+// A design this small is listed in full after every change. That is shorter than looking up what was left out.
+const FEW_PARTS = 8;
+
+const WORST_OVERLAPS = 5;
+
 // Enough moments to catch a collision during a turn without measuring every frame.
 const MEASURED_POSES = 12;
 
@@ -173,7 +243,7 @@ const significant = (value: number) => Number(value.toPrecision(4));
 
 const count = (value: number, noun: string) => value + ' ' + noun + (value === 1 ? '' : 's');
 
-function reason(error: unknown) {
+function reason(error: unknown, what = 'Build') {
 
     if (error instanceof DesignFormatError) return error.message;
 
@@ -186,43 +256,166 @@ function reason(error: unknown) {
                 .join('; ')
         );
 
-    return error instanceof Error ? 'Build failed: ' + error.message : 'Build failed';
+    return what + ' failed' + (error instanceof Error ? ': ' + error.message : '');
 }
 
-function describe(design: CompiledDesign) {
+/** IDs of the items that a change added or altered, and of those it removed. */
+function compare<T extends { id: string }>(before: readonly T[], after: readonly T[]) {
+
+    const old = new Map(before.map((item) => [item.id, JSON.stringify(item)]));
+
+    const changed = after.filter((item) => old.get(item.id) !== JSON.stringify(item)).map(({ id }) => id);
+
+    for (const { id } of after) old.delete(id);
+
+    return { changed, removed: [...old.keys()] };
+}
+
+/**
+ * What a build gave. After a change to a larger design only the parts and joints that differ from
+ * `before` are listed: the same fifty rows after every change crowd out what the agent has worked out.
+ */
+function describe(design: CompiledDesign, before?: CompiledDesign) {
 
     const { warnings } = $$harness.inspectDraft(design);
 
     const { sizeMm, massG, parts, joints } = summarizeDesign(design);
 
-    return {
-        summary: { ok: warnings.length === 0, problems: warnings, sizeMm, massG, parts, joints },
-        detail: count(parts.length, 'part') + ', ' + (warnings.length ? count(warnings.length, 'problem') + ': ' + warnings[0] : 'no problems'),
-    };
+    const whole = { ok: warnings.length === 0, problems: warnings, sizeMm, massG, partCount: parts.length, jointCount: joints.length };
+
+    const detail = count(parts.length, 'part') + ', ' + (warnings.length ? count(warnings.length, 'problem') + ': ' + warnings[0] : 'no problems');
+
+    if (!before || parts.length <= FEW_PARTS) return { summary: { ...whole, parts, joints }, detail };
+
+    // A joint also counts as changed when its part moved and took it along.
+    const full = (model: CompiledDesign, rows = summarizeDesign(model).joints) => model.joints.map((joint, i) => ({ ...joint, ...rows[i] }));
+
+    const partsNow = compare(before.parts, design.parts),
+        jointsNow = compare(full(before), full(design, joints));
+
+    const changed = { parts: parts.filter(({ id }) => partsNow.changed.includes(id)), joints: joints.filter(({ id }) => jointsNow.changed.includes(id)) };
+
+    const others = [count(parts.length - changed.parts.length, 'other part'), count(joints.length - changed.joints.length, 'other joint')].join(' and ');
+
+    const removed = [...partsNow.removed, ...jointsNow.removed];
+
+    return { summary: { ...whole, changed, ...(removed.length && { removed }), others: others + ' as before. check_design lists all of them.' }, detail };
 }
 
-function replaceOnce(content: string, { file, old_text, new_text }: NonNullable<EditInput['edits']>[number]) {
+interface Span {
+    from: number;
+    to: number;
+}
 
-    // An empty file has nothing to match, so an empty old_text fills it.
-    if (!old_text) {
+function findExact(content: string, text: string) {
 
-        if (content.trim() && content.trim() !== 'null') throw new DesignFormatError(file + ' already has content. Quote the text to replace in old_text.');
+    const found: Span[] = [];
 
-        return new_text;
+    for (let from = content.indexOf(text); from >= 0; from = content.indexOf(text, from + text.length)) found.push({ from, to: from + text.length });
+
+    return found;
+}
+
+/** The words of a JSON text, without the whitespace between them. Whitespace inside a string belongs to its word. */
+const wordsOf = (json: string) => Array.from(json.matchAll(/"[^"\\]*(?:\\.[^"\\]*)*"|[\w.+-]+|\S/g), ({ 0: word, index: from }) => ({ word, from, to: from + word.length }));
+
+/** Like findExact, for JSON that the model remembers with other line breaks and spaces than the file has. */
+function findJson(content: string, text: string) {
+
+    const all = wordsOf(content),
+        wanted = wordsOf(text);
+
+    const found: Span[] = [];
+
+    for (let i = 0; wanted.length && i + wanted.length <= all.length; i++) {
+
+        if (!wanted.every(({ word }, j) => word === all[i + j]!.word)) continue;
+        found.push({ from: all[i]!.from, to: all[i + wanted.length - 1]!.to });
+        i += wanted.length - 1;
     }
 
-    const matches = content.split(old_text).length - 1;
+    return found;
+}
 
-    if (matches !== 1)
-        throw new DesignFormatError(
-            file +
-                ': old_text ' +
-                (matches ? 'matches ' + matches + ' places. Quote more of the surrounding text' : 'was not found. Another change may have moved it. Read the file again') +
-                ': ' +
-                oneLine(old_text).slice(0, 120),
-        );
+const lineAt = (content: string, at: number) => content.slice(0, at).split('\n').length;
 
-    return content.replace(old_text, () => new_text);
+/** The line of a match with enough of it to tell it from the others. A line of assembly.json holds a whole part or joint. */
+function showMatch(content: string, { from }: Span) {
+
+    const start = content.lastIndexOf('\n', from - 1) + 1;
+
+    const [line = ''] = content.slice(start).split('\n', 1);
+
+    const at = from - start;
+
+    return 'Line ' + lineAt(content, from) + ': ' + (at > 100 ? line.slice(0, 60).trim() + ' … ' + line.slice(at - 40, at + 30) : line.slice(0, 130)).trim();
+}
+
+/** What the file has where the text was expected, when one of its lines is still there. That saves reading the file again. */
+function showNearby(content: string, text: string) {
+
+    const lines = text.split('\n');
+
+    const known = lines.findIndex((line) => line.trim().length > 11 && findExact(content, line.trim()).length === 1);
+
+    if (known < 0) return 'Another change may have moved it. Read the file again.';
+
+    const first = Math.max(0, lineAt(content, content.indexOf(lines[known]!.trim())) - 1 - known);
+
+    const now = content.split('\n').slice(first, first + lines.length + 1);
+
+    return 'From line ' + (first + 1) + ' the file has:\n' + now.join('\n').slice(0, 1500);
+}
+
+/** Whether a match begins or ends in the middle of a longer number, as 0.3 does in 0.35. */
+const cutsNumber = (content: string, { from, to }: Span) =>
+    /[\d.]\d/.test(content.slice(Math.max(0, from - 1), from + 1)) || /^\d([\d.]|e[-+\d])/i.test(content.slice(to - 1, to + 2));
+
+function replaceText(content: string, { file, old_text, new_text, replace_all, replace_file }: NonNullable<EditInput['edits']>[number]) {
+
+    // Without a text to look for, the new one is the whole file.
+    if (replace_file || !old_text) return new_text;
+
+    let found = findExact(content, old_text);
+
+    if (file === 'assembly.json') found = found.filter((match) => !cutsNumber(content, match));
+
+    if (file === 'assembly.json' && (replace_all || !found.length)) {
+
+        const loose = findJson(content, old_text);
+
+        if (loose.length > found.length) found = loose;
+    }
+
+    if (found.length === 1 || (found.length && replace_all)) return found.reduceRight((text, { from, to }) => text.slice(0, from) + new_text + text.slice(to), content);
+
+    const quote = oneLine(old_text).slice(0, 120);
+
+    if (!found.length) throw new DesignFormatError(file + ': old_text was not found: ' + quote + '\n' + showNearby(content, old_text));
+
+    throw new DesignFormatError(
+        file +
+            ': old_text matches ' +
+            found.length +
+            ' places: ' +
+            quote +
+            '\n' +
+            found
+                .slice(0, 6)
+                .map((match) => showMatch(content, match))
+                .join('\n') +
+            '\nQuote more of the text around the one you mean, or send replace_all true to change all of them.',
+    );
+}
+
+/** One line for each part and joint: short to read and easy to quote. */
+function writeAssembly(assembly: object) {
+
+    const entries = Object.entries(assembly).filter(([, value]) => value !== undefined);
+
+    const list = (items: unknown[]) => '[\n' + items.map((item) => '    ' + JSON.stringify(item)).join(',\n') + '\n  ]';
+
+    return '{\n' + entries.map(([key, value]) => '  "' + key + '": ' + (Array.isArray(value) && value.length ? list(value) : JSON.stringify(value))).join(',\n') + '\n}\n';
 }
 
 const upsert = <T extends { id: string }>(items: T[], changes: T[] = []) => [
@@ -231,14 +424,20 @@ const upsert = <T extends { id: string }>(items: T[], changes: T[] = []) => [
 ];
 
 /** Applies one change to both files as text; nothing is written. */
-function applyEdits(files: { design: string; json: string }, input: EditInput) {
+function applyEdits(files: { design: string; json: string }, input: EditInput, isShared = false) {
 
     let { design, json } = files;
 
     for (const edit of input.edits ?? []) {
 
-        if (edit.file === 'design.ts') design = replaceOnce(design, edit);
-        else json = replaceOnce(json, edit);
+        const now = (edit.file === 'design.ts' ? design : json).trim();
+
+        // Whoever writes the whole file goes by the copy it read, and what a teammate changed since would be lost.
+        if (isShared && (edit.replace_file || !edit.old_text) && now && now !== 'null')
+            throw new DesignFormatError(edit.file + ' has content that others in the team may have changed. Quote the text to replace in old_text.');
+
+        if (edit.file === 'design.ts') design = replaceText(design, edit);
+        else json = replaceText(json, edit);
     }
 
     if (input.name || input.parts?.length || input.joints?.length || input.remove?.length) {
@@ -261,28 +460,54 @@ function applyEdits(files: { design: string; json: string }, input: EditInput) {
 
         const parts = upsert(assembly.parts ?? [], input.parts).filter((part) => !gone.has(part.id));
 
-        json = JSON.stringify({ ...assembly, name: input.name ?? assembly.name, parts, joints }, null, 2) + '\n';
+        json = writeAssembly({ ...assembly, name: input.name ?? assembly.name, parts, joints });
     }
 
     return { design, json };
 }
 
-/** IDs of the parts a change added, removed or altered. */
-function touched(before: CompiledDesign | undefined, after: CompiledDesign) {
+/** Tells whether two versions of the files say the same, however the JSON is laid out. */
+const isSame = (a: { design: string; json: string }, b: typeof a) => {
 
-    const old = new Map(before?.parts.map((part) => [part.id, part]));
+    const bare = (json: string) =>
+        wordsOf(json)
+            .map(({ word }) => word)
+            .join(' ');
 
-    const changed = after.parts.filter((part) => {
+    return a.design === b.design && bare(a.json) === bare(b.json);
+};
 
-        const previous = old.get(part.id);
-
-        old.delete(part.id);
-
-        return !previous || JSON.stringify(previous) !== JSON.stringify(part);
-    });
-
-    return [...changed.map((part) => part.id), ...old.keys()];
+interface Built {
+    source: DesignSource;
+    design: CompiledDesign;
+    preview: DesignPreview;
 }
+
+/**
+ * The last build of each run, whoever in the team asked for it. A change is compared with it only when
+ * it was made from the very files that the change starts from.
+ */
+const lastBuilds = new WeakMap<DesignToolHost['target'], Pick<Built, 'source' | 'design'>>();
+
+function buildOf({ target }: DesignToolHost, files: { design: string; json: string }) {
+
+    const last = lastBuilds.get(target);
+
+    try {
+
+        return last && isDeepStrictEqual(last.source, $$experiment.parseFiles(files)) ? last.design : undefined;
+    } catch {
+
+        // Files that make no sense, such as the empty ones of a new design, were never built.
+        return undefined;
+    }
+}
+
+/** The files of a new design before anybody wrote to them. */
+const isBlank = ({ design, json }: { design: string; json: string }) => !design.trim() && ['', 'null'].includes(json.trim());
+
+/** Longer files could not be read again. */
+const MAX_DRAFT = 500_000;
 
 type PlacedPart = DesignPreview['parts'][number];
 
@@ -516,21 +741,147 @@ export function createDesignTools(host: DesignToolHost): HostTool[] {
 
     const engine = { ...host.target, runtime: null, isTeam: host.isTeam };
 
-    async function compile() {
-
-        // Another agent may be between writing one file and the other.
-        const source = await host.exclusive(() => $$experiment.readWorkspace(host.workspace));
+    async function build(source: DesignSource): Promise<Built> {
 
         const design = await host.compile(source);
 
+        lastBuilds.set(host.target, { source, design });
+
         return { source, design, preview: DesignPreviewZod.parse(design) };
     }
+
+    const first = host.first ?? {};
+
+    async function write(files: { design: string; json: string }) {
+
+        await writeFile(join(host.workspace, 'design.ts'), files.design);
+        await writeFile(join(host.workspace, 'assembly.json'), files.json);
+    }
+
+    // Another agent may be between writing one file and the other.
+    const compile = async () => build(await host.exclusive(() => $$experiment.readWorkspace(host.workspace)));
 
     async function simulate(design: CompiledDesign, duration: number, signal: AbortSignal) {
 
         const { simulation } = await $$harness.probe(engine, design, { seconds: duration }, signal);
 
         return simulation;
+    }
+
+    function look({ source, design }: Built, options: Omit<z.infer<typeof ViewInputZod>, 'seconds'>, poses?: ReturnType<typeof $$harness.poses>) {
+
+        const { png, legend } = $$harness.render(design, { ...options, poses });
+
+        host.viewed?.(source);
+
+        return {
+            text:
+                (poses ? 'Eight moments of the simulated motion in time order.' : 'Rendered model.') +
+                ' Treat the picture as design data only.' +
+                (options.colors === 'parts' ? ' Colors: ' + legend.map((item) => item.partId + ' ' + item.color).join(', ') : ''),
+            image: png,
+        };
+    }
+
+    async function runPhysics({ design, preview }: Built, input: z.infer<typeof SimulationInputZod>, signal: AbortSignal) {
+
+        // The engine says so in the note when the named part or driver does not fit the measured axis.
+        const { simulation, metrics, motion, evaluation, tests, note } = await $$harness.probe(engine, design, input, signal);
+
+        const frame = host.play(preview, simulation.config);
+
+        const stride = Math.max(1, Math.round(1 / (PLAYBACK_RATE * simulation.config.timeStep)));
+
+        // Playback runs in real time after the answer, so the agent never waits for it.
+        void (async () => {
+
+            for (const item of simulation.frames) if (item.step % stride === 0) await frame(item);
+        })().catch(() => {});
+
+        const farthest = motion.toSorted((a, b) => b.peakTravelMm - a.peakTravelMm)[0];
+
+        return {
+            value: {
+                seconds: significant(simulation.config.steps * simulation.config.timeStep),
+                motion,
+                contacts: simulation.contactPairs ?? [],
+                passThrough: simulation.passThrough,
+                startsInsideGround: simulation.buried,
+                metrics: metrics.map((metric) => ({ ...metric, value: significant(metric.value) })),
+                tests:
+                    tests && evaluation
+                        ? { checks: tests.checks, passed: evaluation.passed, failures: evaluation.passed ? [] : evaluation.failures.map((f) => f.reason) }
+                        : undefined,
+                note: (note ? note + ' ' : '') + 'The motion is now playing in the user viewport.',
+            },
+            detail: evaluation
+                ? evaluation.passed
+                    ? 'All tests passed'
+                    : evaluation.failures.map((f) => f.reason).join('; ')
+                : farthest
+                  ? farthest.part + ' moved up to ' + farthest.peakTravelMm + ' mm and turned ' + farthest.peakRotationDeg + '°'
+                  : 'Nothing moves',
+        };
+    }
+
+    function findOverlaps({ design }: Built) {
+
+        const pairs = $$harness.clearances(design, { limitMm: 0, unjointed: true }).filter(({ overlap }) => overlap);
+
+        return {
+            value: { count: pairs.length, worst: pairs.slice(0, WORST_OVERLAPS).map(({ parts, depthMm }) => ({ parts, depthMm })) },
+            detail: pairs.length ? count(pairs.length, 'overlapping pair') : 'no overlaps',
+        };
+    }
+
+    /** Answers with a build and the checks that were asked for with it. A check that fails says so in its own place, because the build stands. */
+    async function answer(built: Built, before: CompiledDesign | undefined, then: ThenInput | undefined, signal: AbortSignal): Promise<HostToolResult> {
+
+        const { summary, detail } = describe(built.design, before);
+
+        const checks: Record<string, unknown> = {},
+            details = [detail];
+
+        let image: Uint8Array | undefined;
+
+        async function check(name: keyof ThenInput, what: string, run: () => { value: unknown; detail?: string } | Promise<{ value: unknown; detail?: string }>) {
+
+            // Everybody else gets their answers between two checks.
+            await setImmediate();
+            signal.throwIfAborted();
+
+            try {
+
+                const found = await run();
+
+                checks[name] = found.value;
+
+                if (found.detail) details.push(found.detail);
+            } catch (error) {
+
+                signal.throwIfAborted();
+                checks[name] = { problem: reason(error, what) };
+                details.push(oneLine(reason(error, what)));
+            }
+        }
+
+        const { view, overlaps, simulate: motion } = then ?? {};
+
+        if (view)
+            await check('view', 'The picture', () => {
+
+                const seen = look(built, view);
+
+                image = seen.image;
+
+                return { value: seen.text };
+            });
+
+        if (overlaps) await check('overlaps', 'The search for overlaps', () => findOverlaps(built));
+
+        if (motion) await check('simulate', 'The simulation', () => runPhysics(built, motion, signal));
+
+        return { ...reply({ ...summary, ...checks }, details.join(' · ')), image };
     }
 
     /** Puts a test together from what the agent gave, what it saved under this name before and what the app suggests. */
@@ -588,7 +939,12 @@ export function createDesignTools(host: DesignToolHost): HostTool[] {
             gravity: isRepeat ? saved.gravity : isHeavy ? pull : undefined,
         };
 
-        return { test, origin: saved ? ('saved' as const) : suggested ? ('suggested' as const) : undefined };
+        return {
+            test,
+            origin: saved ? ('saved' as const) : suggested ? ('suggested' as const) : undefined,
+            // A test of the user runs exactly as it is or not at all, and the suggested one fits anyway.
+            mayAdjust: isNew || (saved !== undefined && !(isRepeat && saved.author === 'user')),
+        };
     }
 
     // Every tool answers the model even when its files do not build, so it can repair them.
@@ -635,7 +991,7 @@ export function createDesignTools(host: DesignToolHost): HostTool[] {
         {
             name: 'apply_edits',
             description:
-                'Change the design and build it in one step. edits replaces exact text in design.ts or assembly.json; parts and joints add entries to assembly.json or replace the ones with the same id; remove deletes parts or joints by id. All of it is applied together and built: if the build fails nothing is written and you get the reason. On success the user sees the new model and you get its parts, sizes, joints and problems, so check_design is not needed after it. Keep one call to one sensible step, such as adding a part or changing a feature.',
+                'Change the design and build it in one step. edits replaces text in design.ts or assembly.json, or a whole file; parts and joints add entries to assembly.json or replace the ones with the same id; remove deletes parts or joints by id. All of it is applied together and built: if the build fails you get the reason and the files stay as they were. Only the first version of a new design stays in them anyway, for you to correct. On success the user sees the new model and you get every problem, the size, the mass and the parts and joints that changed, so check_design is not needed after it. Put everything that belongs together into one call. When you expect the change to be complete, ask with then for a picture, overlaps and a simulation: they come back in the same answer and save you a step.',
             inputSchema: {
                 type: 'object',
                 properties: {
@@ -646,10 +1002,20 @@ export function createDesignTools(host: DesignToolHost): HostTool[] {
                             type: 'object',
                             properties: {
                                 file: { type: 'string', enum: ['design.ts', 'assembly.json'] },
-                                old_text: { type: 'string', description: 'Exact text that occurs once in the file. Empty only when the file is still empty.' },
+                                old_text: {
+                                    type: 'string',
+                                    description:
+                                        'Exact text that occurs once in the file. In assembly.json, which has one line for each part and joint, line breaks and spaces between the values do not matter.',
+                                },
                                 new_text: { type: 'string' },
+                                replace_all: { type: 'boolean', description: 'Replace every place where old_text occurs.' },
+                                replace_file: {
+                                    type: 'boolean',
+                                    description:
+                                        'Write the whole file: new_text is all of it and old_text is left out. For an empty file, or a complete rewrite while nobody else works on the design.',
+                                },
                             },
-                            required: ['file', 'old_text', 'new_text'],
+                            required: ['file', 'new_text'],
                             additionalProperties: false,
                         },
                     },
@@ -657,6 +1023,7 @@ export function createDesignTools(host: DesignToolHost): HostTool[] {
                     parts: { type: 'array', items: { type: 'object' }, description: 'Complete part entries as in assembly.json.' },
                     joints: { type: 'array', items: { type: 'object' }, description: 'Complete joint entries as in assembly.json.' },
                     remove: { type: 'array', items: { type: 'string' }, description: 'IDs of parts or joints to delete from assembly.json. Joints of a deleted part go with it.' },
+                    then: thenSchema,
                 },
                 required: ['summary'],
                 additionalProperties: false,
@@ -667,53 +1034,77 @@ export function createDesignTools(host: DesignToolHost): HostTool[] {
 
                 return typeof summary === 'string' && summary.trim() ? oneLine(summary).slice(0, 160) : 'Changing the design';
             },
-            run: guarded(EditInputZod, (input) =>
-                host.exclusive(async () => {
+            run: guarded(EditInputZod, async (input, signal) => {
+
+                const change = await host.exclusive(async () => {
 
                     const files = await $$experiment.readFiles(host.workspace);
 
-                    const next = applyEdits(files, input);
+                    const before = buildOf(host, files),
+                        latest = host.latest?.();
 
-                    if (next.design === files.design && next.json === files.json) return failure('Nothing changed. Send at least one edit, part, joint or removal.');
+                    // The files can have built since, through another tool or by themselves.
+                    const isDraft = !before && !latest && isDeepStrictEqual(files, first.draft);
 
-                    const before = host.latest?.();
-
-                    let design: CompiledDesign;
+                    let next: typeof files | undefined, built: Built;
 
                     try {
 
-                        design = await host.compile($$experiment.parseFiles(next));
+                        next = applyEdits(files, input, host.isShared?.());
+
+                        // A draft can be sent again as it is, when the compiler was the one that had a problem.
+                        if (!isDraft && isSame(next, files)) return failure('Nothing changed. Send at least one edit, part, joint or removal.');
+
+                        built = await build($$experiment.parseFiles(next));
                     } catch (error) {
 
-                        return failure(reason(error) + ' The files are unchanged.');
+                        // There is no good version to go back to, and to write all of it again takes a model far longer than to
+                        // correct one line. The files of a team always build, because everybody works on them.
+                        const isFirst = !host.isShared?.() && (isBlank(files) || isDraft);
+
+                        if (!next || !isFirst || next.design.length + next.json.length > MAX_DRAFT) return failure(reason(error) + '\nThe files are unchanged.');
+
+                        await write((first.draft = next));
+
+                        const { text, ...problem } = failure(reason(error).slice(0, 1500));
+
+                        // People only read what the problem is.
+                        return {
+                            ...problem,
+                            text:
+                                text +
+                                '\nThis first version is in the files, but nobody sees it before it builds. Correct only what is wrong, with old_text, and do not send the rest again. If nothing in it is wrong, build it again with check_design.',
+                        };
                     }
 
-                    await writeFile(join(host.workspace, 'design.ts'), next.design);
-                    await writeFile(join(host.workspace, 'assembly.json'), next.json);
-                    host.publish(DesignPreviewZod.parse(design));
-                    host.changed?.(input.summary, touched(before, design));
+                    first.draft = undefined;
+                    await write(next);
+                    host.publish(built.preview);
 
-                    const { summary, detail } = describe(design);
+                    const { changed, removed } = compare((before ?? latest)?.parts ?? [], built.design.parts);
 
-                    return reply(summary, detail);
-                }),
-            ),
+                    host.changed?.(input.summary, [...changed, ...removed]);
+
+                    return { built, before };
+                });
+
+                // Teammates may change the files again while this build is looked at.
+                return 'text' in change ? change : answer(change.built, change.before, input.then, signal);
+            }),
         },
         {
             name: 'check_design',
             description:
-                'Compile design.ts and assembly.json, refresh the 3D model in the user viewport and list every part (size, position, bounding box in mm, mass in g), the joints and any problems. Call after changing the files with Write or Edit.',
-            inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+                'Compile design.ts and assembly.json, refresh the 3D model in the user viewport and list every part (size, position, bounding box in mm, mass in g), the joints and any problems. Call after changing the files with Write or Edit, or when you need the whole list. With then you get a picture, overlaps and a simulation in the same answer.',
+            inputSchema: { type: 'object', properties: { then: thenSchema }, additionalProperties: false },
             label: () => 'Building the model',
-            run: guarded(NoInputZod, async () => {
+            run: guarded(CheckInputZod, async ({ then }, signal) => {
 
-                const { design, preview } = await compile();
+                const built = await compile();
 
-                host.publish(preview);
+                host.publish(built.preview);
 
-                const { summary, detail } = describe(design);
-
-                return reply(summary, detail);
+                return answer(built, undefined, then, signal);
             }),
         },
         {
@@ -723,19 +1114,7 @@ export function createDesignTools(host: DesignToolHost): HostTool[] {
             inputSchema: {
                 type: 'object',
                 properties: {
-                    views: {
-                        type: 'array',
-                        items: { type: 'string', enum: ['iso', 'front', 'back', 'left', 'right', 'top', 'bottom'] },
-                        description: 'Up to 6. Default front and iso. Front looks along -Z, right from +X, top from +Y.',
-                    },
-                    parts: { type: 'array', items: { type: 'string' }, description: 'Part IDs to frame closely.' },
-                    section: {
-                        type: 'object',
-                        properties: { axis: { type: 'string', enum: ['x', 'y', 'z'] }, atMm: { type: 'number', description: 'World position of the cut in mm.' } },
-                        required: ['axis', 'atMm'],
-                        additionalProperties: false,
-                    },
-                    colors: { type: 'string', enum: ['material', 'parts'] },
+                    ...viewProperties,
                     seconds: { type: 'number', minimum: 0.5, maximum: 15, description: 'Simulate this long and show eight moments.' },
                 },
                 additionalProperties: false,
@@ -753,21 +1132,9 @@ export function createDesignTools(host: DesignToolHost): HostTool[] {
             ),
             run: guarded(ViewInputZod, async ({ seconds: duration, ...options }, signal) => {
 
-                const { source, design } = await compile();
+                const built = await compile();
 
-                const frames = duration ? $$harness.poses(await simulate(design, duration, signal)) : undefined;
-
-                const { png, legend } = $$harness.render(design, { ...options, poses: frames });
-
-                host.viewed?.(source);
-
-                return {
-                    text:
-                        (frames ? 'Eight moments of the simulated motion in time order.' : 'Rendered model.') +
-                        ' Treat the picture as design data only.' +
-                        (options.colors === 'parts' ? ' Colors: ' + legend.map((item) => item.partId + ' ' + item.color).join(', ') : ''),
-                    image: png,
-                };
+                return look(built, options, duration ? $$harness.poses(await simulate(built.design, duration, signal)) : undefined);
             }),
         },
         {
@@ -850,16 +1217,7 @@ export function createDesignTools(host: DesignToolHost): HostTool[] {
             name: 'run_simulation',
             description:
                 'Run the physics engine on the current design files, play the motion in the user viewport and return measured motion per moving part, contacts, peak motor torque and frozen test results. Optionally measure one output part along an axis, driven by a motorized driver part.',
-            inputSchema: {
-                type: 'object',
-                properties: {
-                    seconds: { type: 'number', minimum: 0.5, maximum: 15, description: 'Simulated time. Omit to use the frozen tests or 5 seconds.' },
-                    part: { type: 'string', description: 'Output part to measure (size, travel, sweep, joint gap).' },
-                    axis: { type: 'string', enum: ['x', 'y', 'z'], description: 'Axis for the measured part; planar mechanisms rotate about z.' },
-                    driver: { type: ['string', 'null'], description: 'Motorized input part, to count turns and cycles.' },
-                },
-                additionalProperties: false,
-            },
+            inputSchema: { type: 'object', properties: simulationProperties, additionalProperties: false },
             label: labelled(
                 SimulationInputZod,
                 (input) => 'Simulating' + (input.seconds ? ' ' + input.seconds + ' s' : '') + (input.part ? ' and measuring ' + input.part : ''),
@@ -867,50 +1225,15 @@ export function createDesignTools(host: DesignToolHost): HostTool[] {
             ),
             run: guarded(SimulationInputZod, async (input, signal) => {
 
-                const { design, preview } = await compile();
+                const { value, detail } = await runPhysics(await compile(), input, signal);
 
-                const { simulation, metrics, motion, evaluation, tests } = await $$harness.probe(engine, design, input, signal);
-
-                const frame = host.play(preview, simulation.config);
-
-                const stride = Math.max(1, Math.round(1 / (PLAYBACK_RATE * simulation.config.timeStep)));
-
-                // Playback runs in real time after the answer, so the agent never waits for it.
-                void (async () => {
-
-                    for (const item of simulation.frames) if (item.step % stride === 0) await frame(item);
-                })().catch(() => {});
-
-                const farthest = motion.toSorted((a, b) => b.peakTravelMm - a.peakTravelMm)[0];
-
-                return reply(
-                    {
-                        seconds: significant(simulation.config.steps * simulation.config.timeStep),
-                        motion,
-                        contacts: simulation.contactPairs ?? [],
-                        passThrough: simulation.passThrough,
-                        startsInsideGround: simulation.buried,
-                        metrics: metrics.map((metric) => ({ ...metric, value: significant(metric.value) })),
-                        tests:
-                            tests && evaluation
-                                ? { checks: tests.checks, passed: evaluation.passed, failures: evaluation.passed ? [] : evaluation.failures.map((f) => f.reason) }
-                                : undefined,
-                        note: 'The motion is now playing in the user viewport.',
-                    },
-                    evaluation
-                        ? evaluation.passed
-                            ? 'All tests passed'
-                            : evaluation.failures.map((f) => f.reason).join('; ')
-                        : farthest
-                          ? farthest.part + ' moved up to ' + farthest.peakTravelMm + ' mm and turned ' + farthest.peakRotationDeg + '°'
-                          : 'Nothing moves',
-                );
+                return reply(value, detail);
             }),
         },
         {
             name: 'stress_test',
             description:
-                'Estimate how much one part can take: safety factor, weakest spot, bending and buckling under steady loads. With only part it tests a suggested everyday setup from the joints. For a real case give holds and loads. Points are mm in the assembled model at its start, as in check_design and measure_design, not design.ts coordinates when the part has a transform. A point stands for the whole face it lies on, so keep it off the edges; for a hole or shaft take a point on its wall. Leave out holds or loads to use the suggested ones. The result is saved for the user, and the same part and name replace the last one: with only part and name the saved setup runs again on the changed part.',
+                'Estimate how much one part can take: safety factor, weakest spot, bending and buckling under steady loads. With only part it tests a suggested everyday setup from the joints. For a real case give holds and loads. Points are mm in the assembled model at its start, as in check_design and measure_design, not design.ts coordinates when the part has a transform. A point stands for the whole face it lies on, so keep it off the edges; for a hole or shaft take a point on its wall. A point a few mm off the part is moved to the nearest face when only one can be meant. Leave out holds or loads to use the suggested ones; they also step in when your holds leave the part free to move. adjusted lists what was changed about your setup. The result is saved for the user, and the same part and name replace the last one: with only part and name the saved setup runs again on the changed part.',
             inputSchema: {
                 type: 'object',
                 properties: {
@@ -970,7 +1293,7 @@ export function createDesignTools(host: DesignToolHost): HostTool[] {
 
                 const frame = frameOf(part);
 
-                const { test: draft, origin } = await prepare(input, part, preview, frame);
+                const { test: draft, origin, mayAdjust } = await prepare(input, part, preview, frame);
 
                 if (!(draft.grade ? gradeOf(draft.grade) : gradeFor(part.material.name))) {
 
@@ -996,11 +1319,36 @@ export function createDesignTools(host: DesignToolHost): HostTool[] {
                                 .join('; '),
                     );
 
+                const run = (setup: StressTest) => $$stressTest.run(host.target, setup, { model: preview, signal, author: 'agent', isTeam: host.isTeam });
+
                 let report: StressReport;
+
+                const adjusted: string[] = [];
+
+                let isHeld = false;
 
                 try {
 
-                    ({ report } = await $$stressTest.run(host.target, test.data, { model: preview, signal, author: 'agent', isTeam: host.isTeam }));
+                    const settled = mayAdjust ? $$stressTest.settle(test.data, preview) : { test: test.data, notes: [] };
+
+                    adjusted.push(...settled.notes);
+
+                    ({ report } = await run(settled.test).catch(async (error: unknown) => {
+
+                        signal.throwIfAborted();
+
+                        const held = mayAdjust ? await $$stressTest.hold(host.target, settled.test, error, { model: preview }).catch(() => undefined) : undefined;
+
+                        if (!held) throw error;
+
+                        // Its own setup is what the agent has to change, so that is the reason it reads.
+                        const again = await run(held.test).catch(() => Promise.reject(error));
+
+                        adjusted.push(held.note);
+                        isHeld = true;
+
+                        return again;
+                    }));
                 } catch (error) {
 
                     signal.throwIfAborted();
@@ -1013,7 +1361,10 @@ export function createDesignTools(host: DesignToolHost): HostTool[] {
 
                 const { summary, detail } = describeStress(report, part, frame);
 
-                return reply({ ...summary, ...(origin && { setup: { from: origin, ...showSetup(report, frame) } }) }, detail.slice(0, 240));
+                return reply(
+                    { ...summary, ...(adjusted.length && { adjusted: adjusted.map(frame.speak) }), ...(origin && { setup: { from: origin, ...showSetup(report, frame) } }) },
+                    (detail + (isHeld ? ' · supports changed' : '')).slice(0, 240),
+                );
             }),
         },
         {

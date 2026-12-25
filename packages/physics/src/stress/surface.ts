@@ -12,6 +12,8 @@ export interface Face {
     normal?: Point;
     /** Direction of a round face. */
     axis?: Point;
+    /** A point on the axis of a face that goes only part of the way round. */
+    pivot?: Point;
     radius?: number;
     /** Whether it curves inwards, as a hole or a rounded inside corner does. */
     isInside?: boolean;
@@ -341,7 +343,10 @@ function isSameFace(a: Face, b: Face, size: number) {
 
     if (!a.axis || !b.axis || !a.radius || !b.radius || a.kind !== b.kind) return false;
 
-    const offset = [0, 1, 2].map((k) => b.center[k] - a.center[k]);
+    // A hole that was drawn as a circle comes in two halves, whose middles lie on either side of the axis.
+    const [from, to] = [a.pivot ?? a.center, b.pivot ?? b.center];
+
+    const offset = [0, 1, 2].map((k) => to[k] - from[k]);
 
     const along = dot(offset, 0, a.axis, 0);
 
@@ -424,7 +429,7 @@ function describeFace(points: Float64Array, triangles: Uint32Array, flats: Float
 
     const isInside = facing < 0;
 
-    if (!isWhole) return { ...base, kind: 'curved', axis, radius: circle.radius, isInside, center: mean };
+    if (!isWhole) return { ...base, kind: 'curved', axis, pivot: center, radius: circle.radius, isInside, center: mean };
 
     return { ...base, kind: isInside ? 'hole' : 'round', axis, radius: circle.radius, isInside, center };
 }
@@ -549,28 +554,40 @@ function turnRows(a: Float64Array, n: number, p: number, q: number, c: number, s
     }
 }
 
-/** The face at a point: the one whose surface is nearest. */
-export function faceAt({ points, triangles, faceOf }: Surface, at: Point) {
+/** The face at a point: the one whose surface is nearest, the spot on it that is, and the face that comes next. */
+export function faceAt({ points, triangles, faceOf, faces }: Surface, at: Point) {
 
-    let best = Infinity,
-        face = 0;
+    const nearest = new Float64Array(faces.length).fill(Infinity);
+
+    let best = { squared: Infinity, s: 0, t: 0 },
+        triangle = 0;
 
     for (let t = 0; t < faceOf.length; t++) {
 
-        const d = distanceToTriangle(points, triangles[t * 3] * 3, triangles[t * 3 + 1] * 3, triangles[t * 3 + 2] * 3, at);
+        const found = nearestIn(points, triangles[t * 3] * 3, triangles[t * 3 + 1] * 3, triangles[t * 3 + 2] * 3, at);
 
-        if (d < best) {
+        nearest[faceOf[t]] = Math.min(nearest[faceOf[t]], found.squared);
 
-            best = d;
-            face = faceOf[t];
+        if (found.squared < best.squared) {
+
+            best = found;
+            triangle = t;
         }
     }
 
-    return { face, distance: Math.sqrt(best) };
+    const face = faceOf[triangle];
+
+    const next = nearest.reduce((closest, squared, i) => (i !== face && (closest < 0 || squared < nearest[closest]) ? i : closest), -1);
+
+    const [a, b, c] = [0, 1, 2].map((e) => triangles[triangle * 3 + e] * 3);
+
+    const spot = [0, 1, 2].map((k) => points[a + k] + best.s * (points[b + k] - points[a + k]) + best.t * (points[c + k] - points[a + k])) as Point;
+
+    return { face, distance: Math.sqrt(best.squared), spot, ...(next >= 0 && { next: { face: next, distance: Math.sqrt(nearest[next]) } }) };
 }
 
-/** Squared distance from a point to a triangle. */
-function distanceToTriangle(points: Float64Array, a: number, b: number, c: number, [px, py, pz]: Point) {
+/** Where a triangle is nearest to a point, in shares of its first two sides, and the squared distance between them. */
+function nearestIn(points: Float64Array, a: number, b: number, c: number, [px, py, pz]: Point) {
 
     const ax = points[a] - px,
         ay = points[a + 1] - py,
@@ -591,7 +608,7 @@ function distanceToTriangle(points: Float64Array, a: number, b: number, c: numbe
         va = vx * ax + vy * ay + vz * az,
         aa = ax * ax + ay * ay + az * az;
 
-    const at = (s: number, t: number) => Math.max(0, aa + s * s * uu + t * t * vv + 2 * (s * t * uv + s * ua + t * va));
+    const at = (s: number, t: number) => ({ squared: Math.max(0, aa + s * s * uu + t * t * vv + 2 * (s * t * uv + s * ua + t * va)), s, t });
 
     const det = uu * vv - uv * uv;
 
@@ -606,7 +623,7 @@ function distanceToTriangle(points: Float64Array, a: number, b: number, c: numbe
         onV = clamp(-va / vv),
         onW = clamp((uu - uv + ua - va) / (uu + vv - 2 * uv));
 
-    return Math.min(at(onU, 0), at(0, onV), at(1 - onW, onW));
+    return [at(onU, 0), at(0, onV), at(1 - onW, onW)].reduce((best, edge) => (edge.squared < best.squared ? edge : best));
 }
 
 /** Points spread over part of the skin, each with the area it stands for. */
@@ -700,7 +717,7 @@ export function sampleFaces(surface: Surface, faces: Set<number>, { origin, step
 
         const corners = [0, 1, 2].map((e) => triangles[t * 3 + e] * 3);
 
-        if (near && distanceToTriangle(points, corners[0], corners[1], corners[2], near.at) > (near.radius * 1.5) ** 2) continue;
+        if (near && nearestIn(points, corners[0], corners[1], corners[2], near.at).squared > (near.radius * 1.5) ** 2) continue;
 
         slice(
             corners.flatMap((v) => [points[v], points[v + 1], points[v + 2]]),

@@ -3,7 +3,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 import { ModelIdZod, type AgentEvent, type AgentModel, type AgentProblemCode, type AgentRequest } from '@repo/types';
 
-import { CUT_OFF, STEP_LIMIT, equip, leadWith, notesAfter, openingMessage, systemPrompt, useTool, writingStatus, type ToolDefinition } from './files.ts';
+import { CUT_OFF, STEP_LIMIT, designNow, equip, leadWith, notesAfter, openingMessage, systemPrompt, useTool, writingStatus, type ToolDefinition } from './files.ts';
 import { AgentError, type AgentProvider, type AskInput, type HostTool, type RunOptions } from './index.ts';
 
 export type OpenAiOptions = {
@@ -1159,7 +1159,7 @@ function create({
 
             const { definitions, lent, readOnly } = equip(request, hostTools);
 
-            const turns: Turn[] = [{ results: [], parts: [openingMessage(request)] }];
+            const turns: Turn[] = [{ results: [], parts: [openingMessage(request) + (await designNow(root, request))] }];
 
             let cutOff = 0;
 
@@ -1184,7 +1184,7 @@ function create({
                 }
 
                 const { items, texts, calls, end } = yield* watched(
-                    respond({ model: chosen, system: systemPrompt(request), turns, tools: definitions, effort, session: sessionId }, signal),
+                    respond({ model: chosen, system: systemPrompt(request, lent), turns, tools: definitions, effort, session: sessionId }, signal),
                 );
 
                 if (end === 'refused') throw new AgentError(name + ' declined this request.');

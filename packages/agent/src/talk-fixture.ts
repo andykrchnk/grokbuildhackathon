@@ -159,7 +159,16 @@ export async function play(kind: Kind, part: Part, offline = false) {
                     tool.keep('offered', _meta.agentProfile.tools);
 
                     if (!offline) await connect(server);
-                    write({ jsonrpc: '2.0', id, result: { sessionId: 's1' } });
+                    write({ jsonrpc: '2.0', id, result: { sessionId: 's1', configOptions: [{ id: 'reasoning_effort', currentValue: 'high' }] } });
+                }
+
+                if (method === 'session/set_config_option') {
+
+                    tool.keep('option', params);
+
+                    // Like a CLI that does not know the value.
+                    if ((params as unknown as { value: string }).value === 'xhigh') write({ jsonrpc: '2.0', id, error: { code: -32602, message: 'Invalid params' } });
+                    else write({ jsonrpc: '2.0', id, result: { configOptions: [] } });
                 }
 
                 if (method === 'session/prompt') {

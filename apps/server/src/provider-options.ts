@@ -95,6 +95,8 @@ export const APIS: Record<ApiId, Api> = {
         name: 'Gemini',
         baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
         wire: 'chat',
+        // Its own default thinks longest.
+        effort: 'medium',
         models: [
             { id: 'gemini-4-neon', label: 'Gemini 4 Neon', detail: 'New designs and most changes', recommended: true },
             { id: 'gemini-4-carbon', label: 'Gemini 4 Carbon', detail: 'The hardest problems', highUsage: true },
