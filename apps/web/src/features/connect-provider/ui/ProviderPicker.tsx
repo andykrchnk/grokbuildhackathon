@@ -5,40 +5,32 @@ import type { ConnectionStatus, ProviderId, ProviderOption } from '@repo/types';
 import { FluidHoverHighlight } from '@/shared/components/fluid-hover-highlight';
 import { env } from '@/shared/config/env';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/shared/hooks/use-fluid-hover';
-import { fontWeights } from '@/shared/lib/font-weight';
 import { typeClass } from '@/shared/lib/size-context';
 import { cn } from '@/shared/lib/utils';
-import { Badge, type BadgeColor } from '@/shared/ui/badge';
+import { Badge } from '@/shared/ui/badge';
 import { Button } from '@/shared/ui/button';
 import { FieldError } from '@/shared/ui/field';
 
 import { useConnect } from '../model/connection';
-import { groupProviders } from '../model/groups';
-import { leadTool, toolBadge, toolState } from '../model/problems';
+import { groupProviders, teamOptions } from '../model/groups';
+import { leadTool, otherFor, placeOfLead, providerBadge, type StateBadge } from '../model/problems';
 
 import { ProviderProblem } from './ProviderProblem';
 import { ToolPanel } from './ToolPanel';
 
 const TRY_IT = 'https://github.com/andykrchnk/grokbuildhackathon#try-it';
 
-function badgeFor(status: ConnectionStatus, option: ProviderOption): { label: string; color: BadgeColor } | undefined {
-
-    if (status.provider === option.id && status.source === 'own') return status.ready ? { label: 'In use', color: 'green' } : { label: 'Needs attention', color: 'amber' };
-
-    if (option.needs === 'sign-in') return toolBadge(toolState(status, option));
-
-    return option.recommended ? { label: 'Recommended', color: 'gray' } : undefined;
-}
-
 interface RowProps {
     option: ProviderOption;
-    badge?: { label: string; color: BadgeColor };
+    badge?: StateBadge;
+    /** A press chooses it, and there is nothing more to see. */
+    final: boolean;
     index: number;
     registerItem: ReturnType<typeof useFluidHover>['registerItem'];
     onOpen: () => void;
 }
 
-function Row({ option, badge, index, registerItem, onOpen }: RowProps) {
+function Row({ option, badge, final, index, registerItem, onOpen }: RowProps) {
 
     const ref = useRef<HTMLButtonElement>(null);
 
@@ -65,7 +57,8 @@ function Row({ option, badge, index, registerItem, onOpen }: RowProps) {
                     </span>
                     <span className={cn('text-pretty text-muted-foreground', typeClass('caption'))}>{option.detail}</span>
                 </span>
-                <ChevronRight size={16} strokeWidth={1.5} aria-hidden className="shrink-0 text-muted-foreground" />
+                {/* Keeps its room, so the states of all rows stand in one line. */}
+                <ChevronRight size={16} strokeWidth={1.5} aria-hidden className={cn('shrink-0 text-muted-foreground', final && 'invisible')} />
             </button>
         </li>
     );
@@ -74,10 +67,13 @@ function Row({ option, badge, index, registerItem, onOpen }: RowProps) {
 interface ListProps {
     options: readonly ProviderOption[];
     status: ConnectionStatus;
+    /** For agents of a team, so one that is connected and works is chosen right here. The others show what they need. */
+    team: boolean;
     onOpen: (id: ProviderId) => void;
+    onConnected: (id: ProviderId) => void;
 }
 
-function ProviderList({ options, status, onOpen }: ListProps) {
+function ProviderList({ options, status, team, onOpen, onConnected }: ListProps) {
 
     const list = useRef<HTMLUListElement>(null);
 
@@ -87,9 +83,22 @@ function ProviderList({ options, status, onOpen }: ListProps) {
         // The names stand in line with the heading, the highlight reaches past them.
         <ul ref={list} className="relative -mx-3 flex flex-col" {...hover.handlers}>
             <FluidHoverHighlight hover={hover} className="rounded-lg" />
-            {options.map((option, index) => (
-                <Row key={option.id} option={option} badge={badgeFor(status, option)} index={index} registerItem={hover.registerItem} onOpen={() => onOpen(option.id)} />
-            ))}
+            {options.map((option, index) => {
+
+                const joined = team && otherFor(status, option.id, { team })?.ready === true;
+
+                return (
+                    <Row
+                        key={option.id}
+                        option={option}
+                        badge={providerBadge(status, option, { team })}
+                        final={joined}
+                        index={index}
+                        registerItem={hover.registerItem}
+                        onOpen={() => (joined ? onConnected : onOpen)(option.id)}
+                    />
+                );
+            })}
         </ul>
     );
 }
@@ -100,15 +109,15 @@ interface GroupProps extends ListProps {
     children?: ReactNode;
 }
 
-function Group({ title, options, status, onOpen, children }: GroupProps) {
+function Group({ title, children, ...list }: GroupProps) {
 
     const heading = useId();
 
-    if (!children && !options.length) return null;
+    if (!children && !list.options.length) return null;
 
-    const list = options.length > 0 && <ProviderList options={options} status={status} onOpen={onOpen} />;
+    const rows = list.options.length > 0 && <ProviderList {...list} />;
 
-    if (!title) return list;
+    if (!title) return rows;
 
     return (
         <section aria-labelledby={heading} className="flex min-w-0 flex-col gap-1">
@@ -116,13 +125,13 @@ function Group({ title, options, status, onOpen, children }: GroupProps) {
                 {title}
             </h2>
             {children}
-            {list}
+            {rows}
         </section>
     );
 }
 
 /** The way in without any AI. Apart from the others, because it only plays a script. */
-function DemoLine({ status, option, onConnected }: { status: ConnectionStatus; option: ProviderOption; onConnected?: () => void }) {
+function DemoLine({ status, option, onConnected }: { status: ConnectionStatus; option: ProviderOption; onConnected: () => void }) {
 
     const { connect, connecting, problem, failure } = useConnect(onConnected);
 
@@ -137,7 +146,7 @@ function DemoLine({ status, option, onConnected }: { status: ConnectionStatus; o
                         : 'No account or key at hand? The demo plays a script, so you can see how it works without any AI.'}
                 </p>
                 {!current && (
-                    <Button variant="secondary" loading={connecting} onClick={() => connect('demo')}>
+                    <Button variant="secondary" loading={connecting} onClick={() => connect({ provider: 'demo' })}>
                         Look around first
                     </Button>
                 )}
@@ -150,14 +159,16 @@ function DemoLine({ status, option, onConnected }: { status: ConnectionStatus; o
 
 interface ProviderPickerProps {
     status: ConnectionStatus;
+    /** Offers only what agents of a team can run on beside the provider in use, which stays. */
+    team?: boolean;
     /** The provider somebody came back from, which gets the focus. */
     from?: ProviderId;
     onOpen: (id: ProviderId) => void;
-    onConnected?: () => void;
+    onConnected?: (id: ProviderId) => void;
 }
 
 /** All providers by what they need: command line tools with the recommended one first and in full, API keys, an own server, and the demo apart from them. */
-export function ProviderPicker({ status, from, onOpen, onConnected }: ProviderPickerProps) {
+export function ProviderPicker({ status, team = false, from, onOpen, onConnected = () => undefined }: ProviderPickerProps) {
 
     const root = useRef<HTMLDivElement>(null);
 
@@ -166,27 +177,33 @@ export function ProviderPicker({ status, from, onOpen, onConnected }: ProviderPi
         if (from) root.current?.querySelector<HTMLElement>(`[data-provider="${from}"]`)?.focus();
     }, [from]);
 
-    const lead = leadTool(status.options);
+    const options = team ? teamOptions(status) : status.options;
 
-    // Once it is in use and well, what stands above the list says the same.
-    const settled = lead && status.source === 'own' && status.provider === lead.id && toolState(status, lead).state === 'ready';
+    const lead = leadTool(options);
 
-    const { tools, keys, servers, hasToolsElsewhere } = groupProviders(status);
+    const place = lead && placeOfLead(status, lead, { team });
 
-    const demo = status.options.find((option) => option.id === 'demo');
+    const { tools, keys, servers, hasToolsElsewhere } = groupProviders({ place: status.place, options });
+
+    const demo = options.find((option) => option.id === 'demo');
+
+    const list = { status, team, onOpen, onConnected };
+
+    if (!options.length) return <p className={cn('text-pretty text-muted-foreground', typeClass('body'))}>No other AI can join a team here.</p>;
 
     return (
         <div ref={root} className="@container flex min-w-0 flex-col gap-6">
             <div className="grid min-w-0 gap-x-10 gap-y-6 @2xl:grid-cols-2">
                 <div className="flex min-w-0 flex-col gap-3">
-                    <Group title={tools.title} options={tools.options.filter((option) => option !== lead)} status={status} onOpen={onOpen}>
-                        {lead && !settled && (
+                    <Group title={tools.title} options={tools.options.filter((option) => option !== lead || place === 'row')} {...list}>
+                        {lead && place === 'panel' && (
                             <div className="my-1 rounded-xl p-4 shadow-[0_0_0_1px_var(--border)]">
-                                <ToolPanel status={status} option={lead} onConnected={onConnected} />
+                                <ToolPanel status={status} option={lead} team={team} onConnected={() => onConnected(lead.id)} />
                             </div>
                         )}
                     </Group>
-                    {hasToolsElsewhere && (
+                    {/* Not all of them can join a team, and whoever is here has an AI already. */}
+                    {hasToolsElsewhere && !team && (
                         <p className={cn('text-pretty text-muted-foreground', typeClass('caption'))}>
                             Claude Code, Codex and Antigravity work when you{' '}
                             <a
@@ -202,11 +219,11 @@ export function ProviderPicker({ status, from, onOpen, onConnected }: ProviderPi
                     )}
                 </div>
                 <div className="flex min-w-0 flex-col gap-6">
-                    <Group {...keys} status={status} onOpen={onOpen} />
-                    <Group {...servers} status={status} onOpen={onOpen} />
+                    <Group {...keys} {...list} />
+                    <Group {...servers} {...list} />
                 </div>
             </div>
-            {demo && <DemoLine status={status} option={demo} onConnected={onConnected} />}
+            {demo && <DemoLine status={status} option={demo} onConnected={() => onConnected(demo.id)} />}
         </div>
     );
 }

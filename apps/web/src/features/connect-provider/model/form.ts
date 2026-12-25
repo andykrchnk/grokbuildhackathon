@@ -7,9 +7,12 @@ import {
     type ConnectionCheck,
     type ConnectionInput,
     type ConnectionStatus,
+    type OtherConnection,
     type ProviderId,
     type ProviderOption,
 } from '@repo/types';
+
+import { connectionOf, hasForm } from './problems.ts';
 
 // The form of a provider with a key or an address, as plain state: enter, check, pick a
 // model, connect. The key lives here and nowhere else, and only until it is connected.
@@ -67,20 +70,35 @@ export function pickModel(models: readonly AgentModel[], suggested?: string, bef
 }
 
 /** Whether the server still has a key of this user for the provider, so the field may stay empty. */
-export function hasStoredKey({ provider, source, keyEnding }: ConnectionStatus, id: ProviderId) {
+export function hasStoredKey(status: ConnectionStatus, id: ProviderId) {
 
-    return source === 'own' && provider === id && Boolean(keyEnding);
+    return Boolean(connectionOf(status, id)?.keyEnding);
+}
+
+/**
+ * What to send to use a connected provider as it is. The server has its key. It also remembers the model of a
+ * command line tool, and takes another one when the tool has lost it, which nobody could change here.
+ */
+export function reconnect({ provider, model, baseUrl }: OtherConnection, option: ProviderOption): Omit<ConnectionInput, 'apiKey'> {
+
+    return hasForm(option) ? { provider, model, baseUrl } : { provider };
+}
+
+/** Whether the form has nothing to ask first, because its key or address is stored. */
+export function canResume(status: ConnectionStatus, { id, needs }: Pick<ProviderOption, 'id' | 'needs'>) {
+
+    return hasStoredKey(status, id) || (needs === 'address' && connectionOf(status, id) !== undefined);
 }
 
 export function startForm(id: ProviderId, status: ConnectionStatus): FormState {
 
-    const current = status.source === 'own' && status.provider === id;
+    const stored = connectionOf(status, id);
 
     return {
         provider: id,
         apiKey: '',
-        baseUrl: id === 'custom' ? (current && status.baseUrl) || LOCAL_SERVERS[0].baseUrl : '',
-        model: (current && status.model) || '',
+        baseUrl: id === 'custom' ? stored?.baseUrl || LOCAL_SERVERS[0].baseUrl : '',
+        model: stored?.model ?? '',
         stage: 'edit',
         models: [],
         unlisted: false,
@@ -152,8 +170,16 @@ export function formReducer(state: FormState, event: FormEvent): FormState {
     }
 }
 
+interface FormContext {
+    option: ProviderOption;
+    /** The server has a key, so the field may stay empty. */
+    stored: boolean;
+    /** Connects it for agents of a team, so the provider in use stays. */
+    team?: boolean;
+}
+
 /** The request for what was entered, or the field that is wrong and why. */
-export function readForm(state: FormState, { option, stored }: { option: ProviderOption; stored: boolean }): { input: ConnectionInput } | { field: FormField; message: string } {
+export function readForm(state: FormState, { option, stored, team }: FormContext): { input: ConnectionInput } | { field: FormField; message: string } {
 
     const apiKey = state.apiKey.trim();
 
@@ -163,7 +189,7 @@ export function readForm(state: FormState, { option, stored }: { option: Provide
         provider: state.provider,
         ...(apiKey ? { apiKey } : {}),
         ...(option.needs === 'address' ? { baseUrl: state.baseUrl.trim() } : {}),
-        ...(state.stage === 'checked' ? { model: state.model.trim() } : {}),
+        ...(state.stage === 'checked' ? { model: state.model.trim(), ...(team ? { team } : {}) } : {}),
     };
 
     if (state.stage === 'checked' && !ModelIdZod.safeParse(state.model.trim()).success)

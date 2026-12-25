@@ -42,13 +42,40 @@ interface DialogProps {
 
 type DialogActions = DialogPrimitive.Root.Actions;
 
+// Open dialogs, the one on top last. Base UI knows only which dialog is inside
+// another in React. One that is mounted elsewhere, such as a window of the whole
+// app, can open over another dialog just the same.
+const openDialogs: object[] = [];
+
+/** How many dialogs lie below this one, and whether another lies on top of it. */
+function useDialogLevel(open: boolean) {
+
+    const [self] = useState(() => ({}));
+
+    const [level, setLevel] = useState(0);
+
+    useLayoutEffect(() => {
+
+        if (!open) return;
+
+        setLevel(openDialogs.push(self) - 1);
+
+        return () => {
+
+            openDialogs.splice(openDialogs.indexOf(self), 1);
+        };
+    }, [open, self]);
+
+    return { level, isCovered: () => openDialogs.includes(self) && openDialogs.at(-1) !== self };
+}
+
 // Base UI unmounts a closing popup once the animations it can detect on the
 // popup element end. It misses the Motion exit spring, which it cuts.
 // A close that calls preventUnmountOnClose() in onOpenChange stays mounted
 // until the content calls actionsRef.unmount(). A close made by setting
 // `open` never reaches onOpenChange, so the root stays open until that close
 // is replayed through actionsRef.close(), which does.
-function usePopupExit(open: boolean, setOpen: (open: boolean) => void) {
+function usePopupExit(open: boolean, setOpen: (open: boolean) => void, isCovered: () => boolean) {
 
     const actionsRef = useRef<DialogActions | null>(null);
 
@@ -65,7 +92,10 @@ function usePopupExit(open: boolean, setOpen: (open: boolean) => void) {
         else setRootOpen(false);
     }, [open, rootOpen]);
 
-    const onOpenChange = (next: boolean, details: { preventUnmountOnClose: () => void }) => {
+    const onOpenChange = (next: boolean, details: { reason: string; cancel: () => void; preventUnmountOnClose: () => void }) => {
+
+        // While the focus is in none of them, Escape reaches every open dialog.
+        if (!next && details.reason === 'escape-key' && isCovered()) return details.cancel();
 
         if (!next) {
 
@@ -83,6 +113,7 @@ function usePopupExit(open: boolean, setOpen: (open: boolean) => void) {
 // Lets DialogContent release the held unmount once its exit spring ends.
 const DialogExitContext = createContext<{
     open: boolean;
+    level: number;
     actionsRef: React.RefObject<DialogActions | null>;
 } | null>(null);
 
@@ -98,9 +129,11 @@ function Dialog({ children, open: openProp, defaultOpen = false, onOpenChange, m
         onOpenChange?.(next);
     };
 
-    const { actionsRef, rootOpen, onOpenChange: handleOpenChange } = usePopupExit(open, setOpen);
+    const { level, isCovered } = useDialogLevel(open);
 
-    const exit = useMemo(() => ({ open, actionsRef }), [open, actionsRef]);
+    const { actionsRef, rootOpen, onOpenChange: handleOpenChange } = usePopupExit(open, setOpen, isCovered);
+
+    const exit = useMemo(() => ({ open, level, actionsRef }), [open, level, actionsRef]);
 
     return (
         <DialogExitContext.Provider value={exit}>
@@ -214,6 +247,12 @@ const DialogContent = forwardRef<HTMLDivElement, DialogContentProps>(
 
         const exitActionsRef = exit?.actionsRef;
 
+        // Over another dialog, the backdrop has to cover its panel too. All of it
+        // stays below the popovers, which are ten layers further up.
+        const level = exit?.level ?? 0;
+
+        const above = (layers: number) => (level ? { zIndex: `calc(var(--z-modal, 50) + ${layers})` } : undefined);
+
         useEffect(() => {
 
             if (exitOpen) return;
@@ -244,6 +283,7 @@ const DialogContent = forwardRef<HTMLDivElement, DialogContentProps>(
                             <motion.div
                                 {...rest}
                                 className={cn(container ? 'absolute' : 'fixed', 'inset-0 z-[var(--z-overlay,40)] bg-black/40 dark:bg-black/80')}
+                                style={above(level * 2 - 1)}
                                 initial={{ opacity: 0 }}
                                 animate={{ opacity: exiting ? 0 : 1 }}
                                 transition={exiting ? spring.slow.exit : spring.slow}
@@ -286,6 +326,7 @@ const DialogContent = forwardRef<HTMLDivElement, DialogContentProps>(
                                 )}
                                 style={{
                                     ...(baseStyle as React.CSSProperties | undefined),
+                                    ...above(level * 2),
                                     ...(props.style as React.CSSProperties | undefined),
                                 }}
                                 initial={{ opacity: 0, scale: 0.97, x: '-50%', y: position === 'top' ? 0 : '-50%' }}

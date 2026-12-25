@@ -22,6 +22,25 @@ export function connectionIdentity({ provider, source, model, baseUrl, keyEnding
     return JSON.stringify([provider, source, model, baseUrl, keyEnding]);
 }
 
+/** The same for what is connected beside it. */
+function othersIdentity({ others }: ConnectionStatus) {
+
+    return JSON.stringify(others.map(({ provider, source, model, baseUrl, keyEnding }) => [provider, source, model, baseUrl, keyEnding]));
+}
+
+/**
+ * What a new status means for the models on offer: `reset` drops the old ones, because the next run uses something
+ * else. `refresh` reads them again while they stay on show, because only agents of a team can use what changed.
+ */
+export function modelsAfter(before: ConnectionStatus | undefined, now: ConnectionStatus): 'reset' | 'refresh' | undefined {
+
+    if (!before) return undefined;
+
+    if (connectionIdentity(before) !== connectionIdentity(now)) return 'reset';
+
+    return othersIdentity(before) !== othersIdentity(now) ? 'refresh' : undefined;
+}
+
 /** How long to wait before asking for the status again, or false to wait for a reason. */
 export function pollEvery({ status, failed }: { status?: ConnectionStatus; failed: boolean }) {
 

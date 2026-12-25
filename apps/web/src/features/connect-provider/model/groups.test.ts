@@ -3,7 +3,7 @@ import { test } from 'node:test';
 
 import type { ProviderOption } from '@repo/types';
 
-import { groupProviders } from './groups.ts';
+import { groupProviders, teamOptions } from './groups.ts';
 
 const option = (id: ProviderOption['id'], needs: ProviderOption['needs'], change: Partial<ProviderOption> = {}): ProviderOption => ({
     id,
@@ -50,4 +50,17 @@ test('a server that offers only Grok Build says where the other tools work', () 
     assert.equal(groupProviders({ place: 'server', options }).hasToolsElsewhere, false);
     assert.equal(groupProviders({ place: 'server', options: [...hosted, option('claude-code', 'sign-in', { canSignIn: true })] }).hasToolsElsewhere, false);
     assert.equal(groupProviders({ place: 'computer', options: hosted }).hasToolsElsewhere, false);
+});
+
+test('a team is offered only what can build with others, without the one in use and the demo', () => {
+
+    const able = options.map((entry) => ({ ...entry, teams: entry.id !== 'codex' }));
+
+    const offered = (provider?: ProviderOption['id']) => teamOptions({ provider, options: able }).map(({ id }) => id);
+
+    assert.deepEqual(offered('grok-build'), ['claude-code', 'xai', 'openai', 'custom']);
+    assert.deepEqual(offered('openai'), ['grok-build', 'claude-code', 'xai', 'custom']);
+    assert.deepEqual(offered(), ['grok-build', 'claude-code', 'xai', 'openai', 'custom']);
+    // An older server does not say which ones can.
+    assert.deepEqual(teamOptions({ provider: 'xai', options }), []);
 });

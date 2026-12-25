@@ -1,9 +1,26 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { AgentProblemCodeZod, type AgentProblem, type AgentProblemCode, type ConnectionStatus, type ProviderOption } from '@repo/types';
+import { AgentProblemCodeZod, type AgentProblem, type AgentProblemCode, type ConnectionStatus, type OtherConnection, type ProviderOption } from '@repo/types';
 
-import { actionsFor, canTalk, causedRun, codeProblem, isInUse, placeholderFor, problemOf, signInTool, tellsProblem, toolBadge, toolState } from './problems.ts';
+import {
+    actionsFor,
+    canTalk,
+    causedRun,
+    codeProblem,
+    connectionOf,
+    isInUse,
+    otherFor,
+    ownOthers,
+    placeholderFor,
+    placeOfLead,
+    problemOf,
+    providerBadge,
+    signInTool,
+    tellsProblem,
+    toolBadge,
+    toolState,
+} from './problems.ts';
 
 const problem = (code: AgentProblemCode): AgentProblem => ({ code, title: 'Title', detail: 'Detail', steps: [] });
 
@@ -19,7 +36,7 @@ const options: ProviderOption[] = [
     { id: 'demo', name: 'Demo', detail: '', needs: 'nothing', available: true },
 ];
 
-const status: ConnectionStatus = { place: 'computer', chosen: true, ready: true, options };
+const status: ConnectionStatus = { place: 'computer', chosen: true, ready: true, others: [], options };
 
 const kinds = (code: AgentProblemCode, provider: ConnectionStatus['provider'], source: ConnectionStatus['source'] = 'own') =>
     actionsFor(problem(code), { provider, source, options }).map(({ kind }) => kind);
@@ -225,4 +242,61 @@ test('a tool shows where it stands', () => {
     // The failure is told on the status, while the option only knows that nobody is signed in.
     assert.equal(label({ ready: false, problem: problem('sign_in_failed') }, signedOut), 'Sign-in failed');
     assert.equal(label({ ready: false, problem: problem('sign_in_failed') }, { ...signedOut, canSignIn: false }), 'Signed out');
+});
+
+const mine: OtherConnection = { provider: 'openai', source: 'own', model: 'gpt-6.2-sol', keyEnding: 'abcd', ready: true };
+
+const theirs: OtherConnection = { provider: 'xai', source: 'server', model: 'grok-4.7', ready: true };
+
+test('a connection of the user is found in use and beside it, and what the server brings is not theirs', () => {
+
+    const now: ConnectionStatus = { ...status, provider: 'grok-build', source: 'own', model: 'default', others: [mine, theirs] };
+
+    assert.equal(connectionOf(now, 'grok-build')?.model, 'default');
+    assert.equal(connectionOf(now, 'openai')?.keyEnding, 'abcd');
+    assert.equal(connectionOf(now, 'xai'), undefined);
+    assert.equal(connectionOf(now, 'openrouter'), undefined);
+    assert.equal(connectionOf({ ...now, source: 'server' }, 'grok-build'), undefined);
+    assert.deepEqual(ownOthers(now), [mine]);
+    // Agents of a team can run on the one of the server too.
+    assert.equal(otherFor(now, 'xai', { team: true }), theirs);
+    assert.equal(otherFor(now, 'xai'), undefined);
+});
+
+test('the list marks what else is connected, and says what a tool of them is missing', () => {
+
+    const now: ConnectionStatus = { ...status, provider: 'grok-build', source: 'own', others: [mine, theirs, { provider: 'codex', source: 'own', ready: false }] };
+
+    const label = (id: ProviderOption['id'], { team = false, change = {} }: { team?: boolean; change?: Partial<ProviderOption> } = {}) =>
+        providerBadge(now, { ...options.find((option) => option.id === id)!, ...change }, { team })?.label;
+
+    assert.equal(label('grok-build'), 'In use');
+    assert.equal(label('openai'), 'Connected');
+    assert.equal(label('openrouter'), undefined);
+    assert.equal(label('xai'), undefined);
+    assert.equal(label('xai', { team: true }), 'Connected');
+    assert.equal(label('codex', { change: { problem: problem('not_signed_in') } }), 'Signed out');
+    assert.equal(label('codex'), 'Needs attention');
+    assert.equal(providerBadge({ ...now, others: [{ ...mine, ready: false }] }, options[2])?.label, 'Needs attention');
+    assert.equal(providerBadge({ ...now, ready: false }, grok)?.label, 'Needs attention');
+});
+
+test('the recommended tool is a row once it is connected and well', () => {
+
+    const lead = { ...grok, recommended: true };
+
+    const beside = (change: Partial<OtherConnection> = {}): ConnectionStatus => ({
+        ...status,
+        provider: 'openai',
+        source: 'own',
+        others: [{ provider: 'grok-build', source: 'own', ready: true, ...change }],
+    });
+
+    assert.equal(placeOfLead({ ...status, provider: 'grok-build', source: 'own' }, lead), 'above');
+    assert.equal(placeOfLead(status, lead), 'panel');
+    assert.equal(placeOfLead(beside(), lead), 'row');
+    assert.equal(placeOfLead(beside({ ready: false }), lead), 'panel');
+    // The one of the server can be picked for an agent, also by whoever has no sign-in of their own.
+    assert.equal(placeOfLead(beside({ source: 'server' }), { ...lead, problem: problem('not_signed_in') }, { team: true }), 'row');
+    assert.equal(placeOfLead(beside({ source: 'server' }), lead), 'panel');
 });

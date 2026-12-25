@@ -1,6 +1,6 @@
-import type { ConnectionStatus, ProviderOption, SignIn } from '@repo/types';
+import type { AgentProblem, ConnectionStatus, OtherConnection, ProviderOption, SignIn } from '@repo/types';
 
-import { optionOf } from './problems.ts';
+import { optionOf, ownOthers } from './problems.ts';
 
 /** Where a key is kept, said before somebody enters one. */
 export function keyPlace(place: ConnectionStatus['place']) {
@@ -14,21 +14,59 @@ export function formTitle({ needs, name }: Pick<ProviderOption, 'needs' | 'name'
     return needs === 'address' ? 'Connect a local or other server' : 'Connect ' + name;
 }
 
-/** Who gets to see the work, and what the two steps of the form cost. */
-export function beforeConnecting({ needs, name }: ProviderOption) {
+/** What a provider is called inside a sentence. */
+function inSentence(option: Pick<ProviderOption, 'id' | 'needs' | 'name'>) {
 
-    const target = needs === 'address' ? 'your server' : name;
+    if (option.needs === 'address') return 'your server';
+
+    return option.id === 'demo' ? 'the demo' : option.name;
+}
+
+/** Whether it is connected for everything, or only for agents of a team. */
+interface Purpose {
+    team?: boolean;
+}
+
+/** Who gets to see the work, and what the two steps of the form cost. */
+export function beforeConnecting(option: Pick<ProviderOption, 'id' | 'needs' | 'name'>, { team }: Purpose = {}) {
+
+    const target = inSentence(option);
 
     return {
         cost: 'Checking only lists the models. Connecting sends one tiny test request to ' + target + '.',
-        data: 'From then on your prompts and designs go to ' + target + '.',
+        data: team ? 'Agents that run on it send your prompts and designs to ' + target + '.' : 'From then on your prompts and designs go to ' + target + '.',
     };
 }
 
 /** What using a command line tool means, where its name and what it is stand above already. */
-export function beforeUsing({ name }: Pick<ProviderOption, 'name'>) {
+export function beforeUsing({ name }: Pick<ProviderOption, 'name'>, { team }: Purpose = {}) {
 
-    return 'Installed and signed in. Once you use it, your prompts and designs go to ' + name + ', and each run counts toward the limits of your account.';
+    return team
+        ? 'Installed and signed in. Agents that run on it send your prompts and designs to ' + name + ', and their work counts toward the limits of your account.'
+        : 'Installed and signed in. Once you use it, your prompts and designs go to ' + name + ', and each run counts toward the limits of your account.';
+}
+
+/** What connecting one more AI for a team is about, and that it changes nothing else. */
+export function beforeJoining({ provider, options }: Pick<ConnectionStatus, 'provider' | 'options'>) {
+
+    const lead = optionOf(options, provider);
+
+    return 'Agents of your team can run on it.' + (lead ? ' The lead stays on ' + inSentence(lead) + '.' : '');
+}
+
+/** What the connections beside the one in use are for. Not every provider can build in a team, or lead one. */
+export function aboutOthers({ provider: lead, others, options }: Pick<ConnectionStatus, 'provider' | 'others' | 'options'>) {
+
+    // An agent on the provider of the lead runs on the same connection as the lead.
+    return optionOf(options, lead)?.teams && others.some(({ provider }) => provider !== lead && optionOf(options, provider)?.teams)
+        ? 'Agents of your team can run on these. You can also switch to one at any time.'
+        : 'Still connected, so you can switch back at any time.';
+}
+
+/** The button that makes a connected provider the one in use. */
+export function switchLabel(option: Pick<ProviderOption, 'id' | 'needs' | 'name'>) {
+
+    return 'Switch to ' + inSentence(option);
 }
 
 /** Where the commands that fix a tool have to run. */
@@ -65,12 +103,42 @@ export function ownership({ provider, source, place, keyEnding, options }: Pick<
     return optionOf(options, provider)?.needs === 'sign-in' ? 'Your account, signed in on this ' + place : 'Your server, without a key';
 }
 
+/** Whose the connection beside the one in use is, and what it cannot do. */
+export function otherOwnership({ provider, source, keyEnding }: OtherConnection, { place, options }: Pick<ConnectionStatus, 'place' | 'options'>) {
+
+    const whose = ownership({ provider, source, keyEnding, place, options });
+
+    return optionOf(options, provider)?.teams ? whose : whose + '. It cannot join a team.';
+}
+
+/** A problem as one text, where there is no room for a notice. */
+export function problemText({ title, detail, hint }: Pick<AgentProblem, 'title' | 'detail' | 'hint'>) {
+
+    return [title, detail, hint].filter(Boolean).join('. ').replaceAll('..', '.');
+}
+
+/** The button that removes a connection for good. */
+export function removeLabel({ keyEnding }: Pick<ConnectionStatus, 'keyEnding'>) {
+
+    return keyEnding ? 'Remove the key' : 'Stop using it';
+}
+
 /** What removing the own provider leads to. */
-export function afterRemoving({ fallback, place, options }: Pick<ConnectionStatus, 'fallback' | 'place' | 'options'>) {
+export function afterRemoving({ fallback, place, options, others }: Pick<ConnectionStatus, 'fallback' | 'place' | 'options' | 'others'>) {
+
+    const next = optionOf(options, ownOthers({ others })[0]?.provider);
+
+    if (next) return 'The next run uses ' + inSentence(next) + ', which is connected too.';
 
     if (fallback) return 'The next run uses ' + (optionOf(options, fallback)?.name ?? 'the provider of this server') + ' again, set up by this server.';
 
     return place === 'computer' ? 'You then choose a provider again.' : 'No run can start until you connect another one.';
+}
+
+/** What removing a connection beside the one in use leads to. */
+export function afterRemovingOther({ teams }: Pick<ProviderOption, 'teams'>) {
+
+    return teams ? 'Agents of your team that run on it then use the AI of the lead.' : 'You can connect it again at any time.';
 }
 
 /** What to do on the page of a sign-in. One of them asks to compare a code with a terminal, which nobody has open here, so the code is told instead. */

@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { ExternalLink } from 'lucide-react';
 
 import { CliIdZod, type ConnectionStatus, type ProviderOption } from '@repo/types';
@@ -10,8 +10,9 @@ import { Button } from '@/shared/ui/button';
 import { FieldError } from '@/shared/ui/field';
 
 import { useConnect, useConnection, useToolSignIn } from '../model/connection';
-import { codeProblem, docsLabel, isInUse, toolBadge, toolState } from '../model/problems';
-import { beforeUsing, ownership, terminalTitle, whileSigningIn } from '../model/words';
+import { rememberSignIn } from '../model/dialog';
+import { codeProblem, currentBadge, docsLabel, isInUse, otherBadge, otherFor, toolBadge, toolState } from '../model/problems';
+import { beforeUsing, ownership, problemText, terminalTitle, whileSigningIn } from '../model/words';
 
 import { ProblemSteps, useCheckAgain } from './ProviderProblem';
 import { CodeToBring, CodeToEnter } from './SignInCode';
@@ -19,6 +20,8 @@ import { CodeToBring, CodeToEnter } from './SignInCode';
 interface ToolPanelProps {
     status: ConnectionStatus;
     option: ProviderOption;
+    /** Connects it for agents of a team, so the provider in use stays. */
+    team?: boolean;
     /** Off where the name stands above it already. */
     titled?: boolean;
     /** Takes the focus when the panel opens. */
@@ -31,7 +34,7 @@ interface ToolPanelProps {
  * A command line tool: where it stands, and the one thing to do next. The text and the
  * buttons keep their height, so signing in moves nothing below.
  */
-export function ToolPanel({ status, option, titled = true, focus = false, onConnected, children }: ToolPanelProps) {
+export function ToolPanel({ status, option, team, titled = true, focus = false, onConnected, children }: ToolPanelProps) {
 
     const { refresh, recheck } = useConnection();
 
@@ -48,11 +51,16 @@ export function ToolPanel({ status, option, titled = true, focus = false, onConn
 
     const current = isInUse(status, option);
 
+    const other = otherFor(status, option.id, { team });
+
+    // Left out when it is for no team: a server from before teams had several AIs refuses the field.
+    const use = useCallback(() => connect({ provider: option.id, ...(team ? { team } : {}) }), [connect, option.id, team]);
+
     // Whoever signs in from here wants to use it, so that is not asked again.
     const wanted = useRef(false);
 
-    // The one in use works until it says otherwise.
-    const shown = refused ?? (current && state === 'checking' ? undefined : problem);
+    // The one in use works until it says otherwise. A tool that is fine may have met a problem all the same, such as a limit.
+    const shown = refused ?? (current && state === 'checking' ? undefined : (problem ?? (state === 'ready' ? other?.problem : undefined)));
 
     // The app can sign in by itself, so the commands are only another way to the same end.
     // They stay through the whole sign-in: nothing below should move.
@@ -63,6 +71,7 @@ export function ToolPanel({ status, option, titled = true, focus = false, onConn
     const start = () => {
 
         wanted.current = true;
+        rememberSignIn(option.id, team === true);
         reset();
         signIn.start();
     };
@@ -78,7 +87,7 @@ export function ToolPanel({ status, option, titled = true, focus = false, onConn
     /** Of the part of the panel that is about the code. */
     const codeId = useId();
 
-    const badge = current ? { label: 'In use', color: 'green' as const } : toolBadge({ state, problem });
+    const badge = current ? currentBadge(status) : other && state === 'ready' ? otherBadge(other) : toolBadge({ state, problem });
 
     const action = useRef<HTMLButtonElement>(null);
 
@@ -105,8 +114,8 @@ export function ToolPanel({ status, option, titled = true, focus = false, onConn
         if (current) return;
         // What had the focus while the sign-in waited is gone. Whoever went on to something else stays there.
         held.current = document.activeElement === document.body || document.activeElement === action.current;
-        connect(option.id);
-    }, [connect, current, option.id, state]);
+        use();
+    }, [current, state, use]);
 
     const press = (work: () => void) => () => {
 
@@ -115,15 +124,9 @@ export function ToolPanel({ status, option, titled = true, focus = false, onConn
     };
 
     // Where the name stands above, so does what the tool is.
-    const intro = titled ? option.detail : current ? ownership(status) + '.' : beforeUsing(option);
+    const intro = titled ? option.detail : current ? ownership(status) + '.' : beforeUsing(option, { team });
 
-    const text = open
-        ? whileSigningIn(open)
-        : asksForCode
-          ? 'This sign-in is over. Try again to get a new code.'
-          : shown
-            ? [shown.title, shown.detail, shown.hint].filter(Boolean).join('. ').replaceAll('..', '.')
-            : intro;
+    const text = open ? whileSigningIn(open) : asksForCode ? 'This sign-in is over. Try again to get a new code.' : shown ? problemText(shown) : intro;
 
     const error = signIn.failure ?? failure;
 
@@ -200,8 +203,8 @@ export function ToolPanel({ status, option, titled = true, focus = false, onConn
                         </Button>
                     </>
                 ) : current ? null : state === 'ready' ? (
-                    <Button ref={action} autoFocus={focus} loading={connecting} onClick={press(() => connect(option.id))}>
-                        {refused ? 'Try again' : 'Use ' + option.name}
+                    <Button ref={action} autoFocus={focus} loading={connecting} onClick={press(use)}>
+                        {refused ? 'Try again' : (team ? 'Connect ' : 'Use ') + option.name}
                     </Button>
                 ) : option.canSignIn && (state === 'sign-in' || state === 'failed') ? (
                     <Button ref={action} autoFocus={focus} loading={signIn.starting || connecting} onClick={press(start)}>

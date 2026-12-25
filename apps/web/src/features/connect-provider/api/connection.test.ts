@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 
-import { checkConnection, ConnectionError, fetchConnection, finishSignIn, startSignIn } from './connection.ts';
+import { checkConnection, ConnectionError, fetchConnection, finishSignIn, removeConnection, startSignIn } from './connection.ts';
 
 const key = 'sk-secret-1234567890';
 
@@ -98,4 +98,27 @@ test('the code of a sign-in goes out in the body only, and no error repeats it',
 
     assert.equal(url, '/trpc/connection.finishSignIn');
     assert.deepEqual(JSON.parse(String(init.body)), { code });
+});
+
+test('one of several providers is removed by its name, and the one in use without one', async (t) => {
+
+    const status = { place: 'computer', chosen: false, ready: false, others: [], options: [] };
+
+    const mock = answer(t, () => Response.json({ result: { data: status } }));
+
+    await removeConnection('openai');
+    await removeConnection();
+
+    const sent = mock.calls.map(({ arguments: [url, init] }) => [url, JSON.parse(String((init as RequestInit).body))] as unknown);
+
+    assert.deepEqual(sent, [
+        ['/trpc/connection.remove', { provider: 'openai' }],
+        ['/trpc/connection.remove', {}],
+    ]);
+});
+
+test('a server from before several providers has no others', async (t) => {
+
+    answer(t, () => Response.json({ result: { data: { place: 'computer', chosen: true, provider: 'openai', source: 'own', ready: true, options: [] } } }));
+    assert.deepEqual((await fetchConnection()).others, []);
 });
