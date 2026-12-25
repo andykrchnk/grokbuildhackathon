@@ -6,13 +6,16 @@ import { join } from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 
 import { $$agent, AgentError, type AgentProvider } from '@repo/agent';
-import { ConnectionCheckZod, ConnectionStatusZod, type AgentRequest, type ConnectionInput } from '@repo/types';
+import { ConnectionCheckZod, ConnectionStatusZod, TeamProviderZod, type AgentRequest, type ConnectionInput } from '@repo/types';
 
+import { isCli, OWN_TOOLS } from './cli-tools.ts';
+import { createChecker } from './connection-check.ts';
 import { createMemoryStore, createServerStore, type ConnectionStore } from './connection-store.ts';
 import { createConnections, type ConnectionsOptions } from './connections.ts';
 import { createDemoProvider } from './demo-provider.ts';
 import { createComputerGrok, createServerGrok, type GrokHost } from './grok-host.ts';
 import { CHECKS_PER_MINUTE, MAX_SIGN_INS } from './limits.ts';
+import { optionsFor } from './provider-options.ts';
 import { createFakeDb } from './test-db.ts';
 import { createFakeApis, signInFakeGrok, writeFakeGrok } from './test-providers.ts';
 
@@ -284,7 +287,7 @@ describe('an own key', () => {
 
     test('never comes back: not in an answer, an error or the log', async () => {
 
-        const leaky: ConnectionStore = { ...createMemoryStore(), save: (owner, { apiKey }) => Promise.reject(new Error(owner + ' ' + apiKey)) };
+        const leaky: ConnectionStore = { ...createMemoryStore(), save: (owner, stored) => Promise.reject(new Error(owner + ' ' + JSON.stringify(stored))) };
 
         const answers: unknown[] = [];
 
@@ -631,6 +634,609 @@ describe('failures', () => {
     });
 });
 
+describe('several providers of one user', () => {
+
+    const anthropic: ConnectionInput = { provider: 'anthropic', apiKey: 'good-api.anthropic.com' };
+
+    const inTeam = (input: ConnectionInput): ConnectionInput => ({ ...input, team: true });
+
+    const refusedKey = () => Response.json({ error: { message: 'Incorrect API key provided', code: 'invalid_api_key' } }, { status: 401 });
+
+    /** What a status says about who is connected, the one in use first. */
+    const connectedIn = ({ provider, source, others }: { provider?: string; source?: string; others: { provider: string; source: string }[] }) =>
+        [{ provider, source }, ...others].map((one) => one.provider + ' ' + one.source);
+
+    test('stay connected when another one is chosen, and one can go back without its key', async () => {
+
+        const store = createMemoryStore();
+
+        const { save, status, provider } = setup({ store });
+
+        await save(undefined, openai);
+
+        const before = (await provider())!;
+
+        expect(await save(undefined, { ...xai, model: 'grok-4.6' })).toMatchObject({ ok: true });
+
+        const after = await status();
+
+        expect(after).toMatchObject({ provider: 'xai', source: 'own', ready: true });
+        expect(after.others).toEqual([{ provider: 'openai', source: 'own', model: 'gpt-6.2-sol', keyEnding: '.com', ready: true }]);
+
+        // A run that already works and a member of the next team share one.
+        expect(await provider(undefined, 'openai')).toBe(before);
+        expect(await provider(undefined, 'xai')).toBe((await provider())!);
+        expect(await provider(undefined, 'google')).toBeUndefined();
+        expect(await runOf((await provider(undefined, 'openai'))!)).toBe('Answer of gpt-6.2-sol for ' + openai.apiKey);
+        expect(await runOf((await provider())!)).toBe('Answer of grok-4.6 for ' + xai.apiKey);
+
+        // An older server, which knows one provider only, still finds the one in use.
+        expect(await store.load('*')).toMatchObject({ provider: 'xai', apiKey: xai.apiKey, others: [{ provider: 'openai', apiKey: openai.apiKey }] });
+
+        expect(await save(undefined, { provider: 'openai' })).toMatchObject({ ok: true });
+        expect(connectedIn(await status())).toEqual(['openai own', 'xai own']);
+        expect((await status()).others[0]?.model).toBe('grok-4.6');
+    });
+
+    test('can be connected for a team, and the one in use stays', async () => {
+
+        const { save, status, provider } = setup();
+
+        // Somebody has to lead first.
+        await save(undefined, inTeam(openai));
+        expect(connectedIn(await status())).toEqual(['openai own']);
+
+        const lead = (await provider())!;
+
+        await save(undefined, inTeam(xai));
+        await save(undefined, inTeam(anthropic));
+        expect(connectedIn(await status())).toEqual(['openai own', 'xai own', 'anthropic own']);
+        expect(await provider()).toBe(lead);
+
+        // Each of them keeps its place when only its model changes.
+        await save(undefined, { provider: 'xai', model: 'grok-4.6', team: true });
+        await save(undefined, { provider: 'openai', model: 'gpt-6.3-astra', team: true });
+
+        const after = await status();
+
+        expect(connectedIn(after)).toEqual(['openai own', 'xai own', 'anthropic own']);
+        expect(after.model).toBe('gpt-6.3-astra');
+        expect(after.others[0]?.model).toBe('grok-4.6');
+        expect((await provider(undefined, 'xai'))!.models![0]!.id).toBe('grok-4.6');
+    });
+
+    test('leave the lead to the provider of the server until one is chosen', async () => {
+
+        const store = createMemoryStore();
+
+        const server = { id: 'anthropic' as const, provider: createDemoProvider(), model: 'claude-opus-5-6' };
+
+        const { save, status, provider, crew, remove } = setup({ place: 'server', demo: undefined, store, server });
+
+        await save('ana', inTeam(openai));
+        expect(connectedIn(await status('ana'))).toEqual(['anthropic server', 'openai own']);
+        expect(await store.load('ana')).toEqual({ others: [expect.objectContaining({ provider: 'openai' })] });
+        expect(await provider('ana')).toBe((await provider('ana', 'anthropic'))!);
+        expect(await runOf((await provider('ana', 'openai'))!)).toContain('for ' + openai.apiKey);
+        expect(await crew('ana')).toMatchObject({ provider: 'anthropic', crew: [{ provider: 'anthropic', name: 'Claude' }, { provider: 'openai' }] });
+
+        // Nothing of their own is in use, so there is nothing to take away.
+        expect(connectedIn(await remove('ana'))).toEqual(['anthropic server', 'openai own']);
+
+        await save('ana', { provider: 'openai' });
+
+        const after = await status('ana');
+
+        expect(connectedIn(after)).toEqual(['openai own', 'anthropic server']);
+        expect(after.others[0]).toEqual({ provider: 'anthropic', source: 'server', model: 'claude-opus-5-6', ready: true });
+
+        // An own one goes before the one of the server, which is still there when it is gone.
+        const shared = await provider('ana', 'anthropic');
+
+        await save('ana', inTeam(anthropic));
+        expect(connectedIn(await status('ana'))).toEqual(['openai own', 'anthropic own']);
+        expect(await (await provider('ana', 'anthropic'))!.ask!(question)).toContain('for ' + anthropic.apiKey);
+        expect((await crew('ana')).crew.map((one) => one.provider)).toEqual(['openai', 'anthropic']);
+        expect(connectedIn(await remove('ana', 'anthropic'))).toEqual(['openai own', 'anthropic server']);
+        expect(await provider('ana', 'anthropic')).toBe(shared!);
+        expect(connectedIn(await remove('ana'))).toEqual(['anthropic server']);
+    });
+
+    test('let whoever may use the provider of the server go back to it and keep their own', async () => {
+
+        const store = createMemoryStore();
+
+        const server = { id: 'anthropic' as const, provider: createDemoProvider(), model: 'claude-opus-5-6' };
+
+        const { save, status, provider, useServer } = setup({ place: 'server', demo: undefined, store, server, mayUseServer: (owner) => owner === 'ana' });
+
+        await save('ana', openai);
+        await save('ana', inTeam(xai));
+
+        const own = await provider('ana');
+
+        expect(connectedIn(await useServer('ana'))).toEqual(['anthropic server', 'openai own', 'xai own']);
+        expect(await provider('ana', 'openai')).toBe(own!);
+        expect(await provider('ana')).toBe((await provider('ana', 'anthropic'))!);
+
+        // Once more changes nothing.
+        expect(connectedIn(await useServer('ana'))).toEqual(['anthropic server', 'openai own', 'xai own']);
+
+        // Others do not even hear that there is one.
+        await save('eva', openai);
+        await expect(useServer('eva')).rejects.toMatchObject({ code: 'PRECONDITION_FAILED', message: expect.not.stringContaining('server') as string });
+        expect(connectedIn(await status('eva'))).toEqual(['openai own']);
+    });
+
+    test('take no provider into a team whose agents cannot build together', async () => {
+
+        const store = createMemoryStore();
+
+        const reached = Promise.withResolvers<void>();
+
+        const go = Promise.withResolvers<undefined>();
+
+        const { save, status, calls } = setup(
+            { store },
+            {
+                'api.grok.com': () => {
+
+                    reached.resolve();
+
+                    return go.promise;
+                },
+            },
+        );
+
+        await save(undefined, openai);
+
+        const asked = calls.length;
+
+        // What is refused before anything happens must not stop the save beside it either.
+        const slow = save(undefined, xai);
+
+        await reached.promise;
+
+        for (const [id, title] of [
+            ['codex', 'Codex cannot join a team'],
+            ['antigravity', 'Antigravity cannot join a team'],
+            ['demo', 'Scripted demo cannot join a team'],
+        ] as const)
+            expect(await save(undefined, { provider: id, team: true })).toMatchObject({ ok: false, problem: { code: 'not_allowed', title } });
+
+        expect(calls).toHaveLength(asked + 1);
+        go.resolve(undefined);
+        expect(await slow).toMatchObject({ ok: true });
+        expect(connectedIn(await status())).toEqual(['xai own', 'openai own']);
+    });
+
+    test('never have the scripted demo beside them, but it can lead', async () => {
+
+        const { save, status, crew } = setup({ server: { id: 'demo', provider: createDemoProvider() } });
+
+        expect((await crew()).crew.map((one) => one.provider)).toEqual(['demo']);
+
+        await save(undefined, { provider: 'demo' });
+        await save(undefined, openai);
+        expect(connectedIn(await status())).toEqual(['openai own']);
+        expect((await crew()).crew.map((one) => one.provider)).toEqual(['openai']);
+
+        // A look around costs nobody their key.
+        await save(undefined, { provider: 'demo' });
+        expect(connectedIn(await status())).toEqual(['demo own', 'openai own']);
+        expect((await crew()).crew.map((one) => one.provider)).toEqual(['demo', 'openai']);
+    });
+
+    test('to the provider of the server stay apart from it while it leads', async () => {
+
+        const server = { id: 'anthropic' as const, provider: createDemoProvider(), model: 'claude-opus-5-6' };
+
+        const { save, status, provider, crew, useServer } = setup({ place: 'server', demo: undefined, server, mayUseServer: () => true });
+
+        await save('ana', anthropic);
+
+        const own = await provider('ana', 'anthropic');
+
+        const models = (await crew('ana')).crew[0]!.models;
+
+        expect(connectedIn(await useServer('ana'))).toEqual(['anthropic server', 'anthropic own']);
+
+        // Whoever puts an agent on the AI of the lead gets that one, and not their own key.
+        const lead = await provider('ana');
+
+        expect(lead).not.toBe(own!);
+        expect(await provider('ana', 'anthropic')).toBe(lead!);
+        expect((await crew('ana')).crew).toEqual([{ provider: 'anthropic', name: 'Claude', models: [...(server.provider.models ?? [])] }]);
+        expect(models).not.toEqual([...(server.provider.models ?? [])]);
+
+        // Their own is still there to go back to.
+        await save('ana', { provider: 'anthropic' });
+        expect(connectedIn(await status('ana'))).toEqual(['anthropic own']);
+        expect(await (await provider('ana'))!.ask!(question)).toContain('for ' + anthropic.apiKey);
+    });
+
+    test('of a team lead once the server brings nothing any more, and only until it does again', async () => {
+
+        const server = { id: 'anthropic' as const, provider: createDemoProvider(), model: 'claude-opus-5-6' };
+
+        let isAdmin = true;
+
+        const { save, status, provider, crew, remove } = setup({ place: 'server', demo: undefined, server, mayUseServer: () => isAdmin });
+
+        await save('ana', inTeam(openai));
+        await save('ana', inTeam(xai));
+        isAdmin = false;
+
+        expect(connectedIn(await status('ana'))).toEqual(['openai own', 'xai own']);
+        expect(await provider('ana')).toBe((await provider('ana', 'openai'))!);
+        expect((await crew('ana')).provider).toBe('openai');
+
+        isAdmin = true;
+        expect(connectedIn(await status('ana'))).toEqual(['anthropic server', 'openai own', 'xai own']);
+
+        // One more for the team does not take the lead from the one that has it by then.
+        isAdmin = false;
+        await save('ana', inTeam(anthropic));
+        expect(connectedIn(await status('ana'))).toEqual(['openai own', 'xai own', 'anthropic own']);
+        expect(connectedIn(await remove('ana', 'openai'))).toEqual(['xai own', 'anthropic own']);
+    });
+
+    test('are removed one by one, and the next one takes the place of the one in use', async () => {
+
+        const store = createMemoryStore();
+
+        const server = { id: 'google' as const, provider: createDemoProvider() };
+
+        const { save, remove, status, provider } = setup({ store, server });
+
+        for (const input of [anthropic, openai, xai]) await save(undefined, input);
+        expect(connectedIn(await status())).toEqual(['xai own', 'openai own', 'anthropic own', 'google server']);
+
+        const lead = (await provider())!;
+
+        expect(connectedIn(await remove(undefined, 'openai'))).toEqual(['xai own', 'anthropic own', 'google server']);
+        expect(await provider()).toBe(lead);
+        expect(await provider(undefined, 'openai')).toBeUndefined();
+        expect(JSON.stringify(await store.load('*'))).not.toContain(openai.apiKey!);
+
+        // Twice is as good as once.
+        expect(connectedIn(await remove(undefined, 'openai'))).toEqual(['xai own', 'anthropic own', 'google server']);
+
+        const next = await provider(undefined, 'anthropic');
+
+        expect(connectedIn(await remove(undefined))).toEqual(['anthropic own', 'google server']);
+        expect(await provider()).toBe(next!);
+        expect(connectedIn(await remove(undefined, 'anthropic'))).toEqual(['google server']);
+        expect(await store.load('*')).toBeUndefined();
+    });
+
+    test('meet their problems apart from each other', async () => {
+
+        let refused = '';
+
+        const answer = ({ path, host }: { path: string; host: string }) => (path !== '/v1/models' && host === refused ? refusedKey() : undefined);
+
+        const { save, check, status, provider } = setup({}, { 'api.openai.com': answer, 'api.grok.com': answer });
+
+        await save(undefined, openai);
+        await save(undefined, inTeam(xai));
+        refused = 'api.grok.com';
+        await expect(runOf((await provider(undefined, 'xai'))!)).rejects.toMatchObject({ code: 'key_refused' });
+
+        const first = await status();
+
+        expect(first).toMatchObject({ provider: 'openai', ready: true, others: [{ provider: 'xai', ready: false, problem: { code: 'key_refused' } }] });
+        expect(first.problem).toBeUndefined();
+
+        // A run of the one in use says nothing about the other one, and a check of the other one does.
+        await runOf((await provider())!);
+        expect((await status()).others[0]?.ready).toBe(false);
+        expect(await check(undefined, { provider: 'xai' })).toMatchObject({ ok: true });
+        expect((await status()).others[0]).toMatchObject({ ready: true });
+        expect((await status()).others[0]?.problem).toBeUndefined();
+
+        refused = 'api.openai.com';
+        await expect(runOf((await provider())!)).rejects.toMatchObject({ code: 'key_refused' });
+
+        const second = await status();
+
+        expect(second).toMatchObject({ ready: false, problem: { code: 'key_refused' }, others: [{ provider: 'xai', ready: true }] });
+        expect(second.others[0]?.problem).toBeUndefined();
+
+        // The problem goes where its connection goes.
+        expect(await save(undefined, { provider: 'xai' })).toMatchObject({ ok: true });
+        expect(await status()).toMatchObject({ provider: 'xai', ready: true, others: [{ provider: 'openai', ready: false, problem: { code: 'key_refused' } }] });
+        expect((await status()).problem).toBeUndefined();
+    });
+
+    test('and the server keep their problems apart when both have the same provider', async () => {
+
+        const server = { id: 'anthropic' as const, provider: failing(new AgentError('None left', 'no_credit')) };
+
+        const { save, status, provider } = setup({ place: 'server', demo: undefined, server });
+
+        await expect(runOf((await provider('ana'))!)).rejects.toMatchObject({ code: 'no_credit' });
+        await save('ana', inTeam(anthropic));
+
+        const after = await status('ana');
+
+        expect(after).toMatchObject({ source: 'server', ready: true, problem: { code: 'no_credit' }, others: [{ provider: 'anthropic', source: 'own', ready: true }] });
+        expect(after.others[0]?.problem).toBeUndefined();
+
+        await save('ana', { provider: 'anthropic' });
+        expect((await status('ana')).problem).toBeUndefined();
+    });
+
+    test('hear nothing of a run that began before the connection was replaced or removed', async () => {
+
+        let hold: { reached: () => void; go: Promise<void> } | undefined;
+
+        const { save, status, provider, remove } = setup(
+            {},
+            {
+                'api.grok.com': async ({ path }) => {
+
+                    if (path === '/v1/models' || !hold) return undefined;
+
+                    const { reached, go } = hold;
+
+                    reached();
+                    await go;
+
+                    return refusedKey();
+                },
+            },
+        );
+
+        await save(undefined, openai);
+
+        for (const change of [() => save(undefined, inTeam(xai)), () => remove(undefined, 'xai').then(() => save(undefined, inTeam(xai)))]) {
+
+            await save(undefined, inTeam(xai));
+
+            const reached = Promise.withResolvers<void>();
+
+            const go = Promise.withResolvers<void>();
+
+            hold = { reached: reached.resolve, go: go.promise };
+
+            const run = runOf((await provider(undefined, 'xai'))!).catch((error: unknown) => error);
+
+            await reached.promise;
+            hold = undefined;
+            await change();
+            go.resolve();
+            expect(await run).toMatchObject({ code: 'key_refused' });
+            expect(await status()).toMatchObject({ provider: 'openai', ready: true, others: [{ provider: 'xai', ready: true }] });
+            expect((await status()).others[0]?.problem).toBeUndefined();
+        }
+    });
+
+    test('of one person are nothing to another one', async () => {
+
+        const { save, status, provider, crew, remove } = setup({ place: 'server', demo: undefined });
+
+        await Promise.all([save('ana', openai), save('ben', xai)]);
+        await Promise.all([save('ana', inTeam(xai)), save('ben', inTeam(anthropic))]);
+
+        expect(connectedIn(await status('ana'))).toEqual(['openai own', 'xai own']);
+        expect(connectedIn(await status('ben'))).toEqual(['xai own', 'anthropic own']);
+        expect(await provider('ana', 'anthropic')).toBeUndefined();
+        expect(await provider('ben', 'openai')).toBeUndefined();
+        expect(await provider('ana', 'xai')).not.toBe((await provider('ben', 'xai'))!);
+
+        await remove('ana', 'xai');
+        expect(connectedIn(await status('ben'))).toEqual(['xai own', 'anthropic own']);
+        expect((await crew('eve')).crew).toEqual([]);
+        expect((await crew('ana')).crew.map((one) => one.provider)).toEqual(['openai']);
+    });
+
+    test('are all kept when two changes come at the same time, and a removal stays one', async () => {
+
+        const records = createMemoryStore();
+
+        let slow: { reached: () => void; go: Promise<void> } | undefined;
+
+        // The database can take its time with a record.
+        const store: ConnectionStore = {
+            ...records,
+            async save(owner, stored) {
+
+                const wait = slow;
+
+                slow = undefined;
+                wait?.reached();
+                await wait?.go;
+                await records.save(owner, stored);
+            },
+        };
+
+        const { save, remove, status } = setup({ store });
+
+        /** Starts a second change while the record of the first one is on its way. */
+        async function meanwhile(first: () => Promise<unknown>, second: () => Promise<unknown>) {
+
+            const reached = Promise.withResolvers<void>();
+
+            const go = Promise.withResolvers<void>();
+
+            slow = { reached: reached.resolve, go: go.promise };
+
+            const changes = [first()];
+
+            await reached.promise;
+            changes.push(second());
+            // Long enough for the second one to get to the store too.
+            await Bun.sleep(30);
+            go.resolve();
+
+            return Promise.all(changes);
+        }
+
+        expect(
+            await meanwhile(
+                () => save(undefined, openai),
+                () => save(undefined, inTeam(xai)),
+            ),
+        ).toMatchObject([{ ok: true }, { ok: true }]);
+        expect(connectedIn(await status())).toEqual(['openai own', 'xai own']);
+
+        await meanwhile(
+            () => save(undefined, anthropic),
+            () => remove(undefined, 'openai'),
+        );
+        expect(connectedIn(await status())).toEqual(['anthropic own', 'xai own']);
+
+        await meanwhile(
+            () => save(undefined, { provider: 'xai', model: 'grok-4.6', team: true }),
+            () => remove(undefined, 'xai'),
+        );
+        expect(connectedIn(await status())).toEqual(['anthropic own']);
+
+        // Of two that are proved at the same time the later one counts, and the user hears it of the other one.
+        expect(await Promise.all([save(undefined, inTeam(openai)), save(undefined, inTeam(xai))])).toMatchObject([{ ok: false, problem: { code: 'not_allowed' } }, { ok: true }]);
+        expect(connectedIn(await status())).toEqual(['anthropic own', 'xai own']);
+        await remove(undefined, 'xai');
+
+        // One that fails holds up none after it.
+        store.remove = () => Promise.reject(new Error('Busy'));
+        await expect(remove(undefined)).rejects.toThrow('Busy');
+        expect(await save(undefined, openai)).toMatchObject({ ok: true });
+        expect(connectedIn(await status())).toEqual(['openai own', 'anthropic own']);
+    });
+
+    test('do not hold up the status when one beside the one in use gives no answer', async () => {
+
+        let answer: 'good' | 'off' | 'none' = 'good';
+
+        const { save, status, provider } = setup(
+            { limits: { lookAtOthersMs: 50, lookAgainMs: 0 } },
+            {
+                'localhost:11434': () => {
+
+                    if (answer === 'off') throw new TypeError('Unable to connect');
+
+                    return answer === 'none' ? new Promise<undefined>(() => {}) : undefined;
+                },
+            },
+        );
+
+        await save(undefined, openai);
+        await save(undefined, { provider: 'custom', baseUrl: 'http://localhost:11434', team: true });
+        answer = 'off';
+        await expect((await provider(undefined, 'custom'))!.ask!(question)).rejects.toMatchObject({ code: 'unreachable' });
+        answer = 'none';
+
+        const start = Date.now();
+
+        expect(await status()).toMatchObject({ ready: true, others: [{ provider: 'custom', baseUrl: 'http://localhost:11434/v1', problem: { code: 'unreachable' } }] });
+        // The limit for the one in use is 5 seconds.
+        expect(Date.now() - start).toBeLessThan(2000);
+
+        answer = 'good';
+        expect((await status()).others[0]?.problem).toBeUndefined();
+    });
+
+    test('never show a key, wherever they are listed', async () => {
+
+        const server = { id: 'google' as const, provider: createDemoProvider() };
+
+        const { save, status, crew, provider, remove } = setup(
+            { server },
+            { 'api.grok.com': ({ path, key }) => (path === '/v1/models' ? undefined : new Response('No: ' + key, { status: 418 })) },
+        );
+
+        const answers: unknown[] = [];
+
+        for (const input of [openai, inTeam(anthropic), inTeam(xai), { ...inTeam(xai), apiKey: 'wrong-secret-key' }]) answers.push(await save(undefined, input));
+        answers.push(await status(), await crew());
+
+        for (const id of ['openai', 'anthropic', 'google'] as const) answers.push(await provider(undefined, id));
+        answers.push(await remove(undefined, 'openai'));
+
+        const seen = Bun.inspect([answers, log], { depth: 10 });
+
+        for (const key of [openai.apiKey!, anthropic.apiKey!, xai.apiKey!, 'wrong-secret-key']) expect(seen).not.toContain(key);
+        expect(seen).toContain('keyEnding: ".com"');
+    });
+
+    test('are offered to a team with the models that each of them can use, the chosen one first', async () => {
+
+        const { save, crew, provider, calls } = setup({}, { 'localhost:11434': ({ path }) => (path === '/v1/models' ? new Response('No', { status: 404 }) : undefined) });
+
+        await save(undefined, { ...openai, model: 'gpt-6.3-astra' });
+        // This one is stored without a list.
+        await save(undefined, { ...inTeam(anthropic), model: 'claude-sonnet-5-6' });
+        // And this server has none.
+        await save(undefined, { provider: 'custom', baseUrl: 'http://localhost:11434', model: 'qwen3:8b', team: true });
+
+        const asked = calls.length;
+
+        const { provider: lead, crew: members } = await crew();
+
+        expect(lead).toBe('openai');
+        expect(members.map((member) => TeamProviderZod.parse(member))).toEqual(members);
+        expect(members.map(({ provider: id, name, models }) => [id, name, models[0]?.id])).toEqual([
+            ['openai', 'OpenAI', 'gpt-6.3-astra'],
+            ['anthropic', 'Claude', 'claude-sonnet-5-6'],
+            ['custom', 'Local or other server', 'qwen3:8b'],
+        ]);
+
+        // What a member may ask for is what its provider takes.
+        for (const { provider: id, models } of members) expect((await provider(undefined, id))!.models).toEqual(models);
+        expect(calls).toHaveLength(asked);
+    });
+
+    test('have the names that people know them by, also the one of the server and one that does not work', async () => {
+
+        const shared = createDemoProvider();
+
+        const store = createMemoryStore();
+
+        await store.save('ana', {
+            provider: 'grok-build',
+            model: 'grok-4.7',
+            models: [{ id: 'grok-4.7', label: 'Grok 4.7', detail: '' }],
+            others: [{ provider: 'xai', apiKey: 'key' }],
+        });
+
+        const { provider, crew } = setup({ place: 'server', demo: undefined, store, server: { id: 'anthropic', provider: shared } });
+
+        expect((await provider('ben'))!.name).toBe('Claude');
+        expect(shared).not.toHaveProperty('name');
+
+        const broken = (await provider('ana'))!;
+
+        expect(broken).toMatchObject({ name: 'Grok Build', models: [{ id: 'grok-4.7' }] });
+        expect(broken.hostTools).toBeUndefined();
+        await expect(runOf(broken)).rejects.toMatchObject({ code: 'cli_missing' });
+        // An agent that names the provider of the lead runs on the same one.
+        expect(await provider('ana', 'grok-build')).toBe(broken);
+        // A record that is not complete takes nothing from the others.
+        expect((await crew('ana')).crew.map((one) => [one.name, one.models.length])).toEqual([
+            ['Grok Build', 1],
+            ['Grok API', 0],
+            ['Claude', shared.models?.length ?? 0],
+        ]);
+    });
+});
+
+test('a provider is offered to teams exactly when its agents get the tools of the host', () => {
+
+    const { create } = createChecker({ place: 'computer', offeredTo: () => [], grok: NO_GROK, demo: () => createDemoProvider() });
+
+    const options = optionsFor({ place: 'computer', demo: true, tools: OWN_TOOLS });
+
+    expect(options).toHaveLength(11);
+
+    for (const { id, teams } of options) {
+
+        const provider = create({ provider: id, apiKey: 'key', baseUrl: 'http://localhost:11434/v1', model: 'model' }, isCli(id) ? { executable, loginHome: folder } : undefined);
+
+        expect([id, teams ?? false]).toEqual([id, provider.hostTools ?? false]);
+    }
+});
+
 test('one user can run only a few checks at a time and per minute', async () => {
 
     const go = Promise.withResolvers<undefined>();
@@ -936,6 +1542,35 @@ describe('an account that anybody can create', () => {
         expect(await status('ana')).toMatchObject({ source: 'server', fallback: 'anthropic', ready: true });
     });
 
+    test('hears nothing of the provider of the server either when it has several of its own', async () => {
+
+        const { status, provider, crew, save, remove } = await hosted();
+
+        const owner = newOwner();
+
+        // Nothing leads yet, and nobody tells that something could.
+        await save(owner, { ...openai, team: true });
+        await save(owner, { ...xai, team: true });
+
+        const answers = [await status(owner), await crew(owner)];
+
+        expect(answers).toMatchObject([
+            { provider: 'openai', source: 'own', others: [{ provider: 'xai', source: 'own' }] },
+            { provider: 'openai', crew: [{ provider: 'openai' }, { provider: 'xai' }] },
+        ]);
+        expect((answers[0] as { others: unknown[] }).others).toHaveLength(1);
+        expect(await provider(owner, 'anthropic')).toBeUndefined();
+
+        // Somebody who may use it has it for a team as well.
+        await save('ana', openai);
+        expect((await status('ana')).others).toMatchObject([{ provider: 'anthropic', source: 'server' }]);
+        expect((await crew('ana')).crew.map((one) => one.provider)).toEqual(['openai', 'anthropic']);
+
+        await remove(owner);
+        expect(await remove(owner)).toMatchObject({ chosen: false, others: [] });
+        expect(await crew(owner)).toEqual({ crew: [] });
+    });
+
     test('may do so as an admin, and only as long as it is one', async () => {
 
         const admins = new Set([newOwner()]);
@@ -1016,6 +1651,35 @@ describe('an account that anybody can create', () => {
 
         // Asking for the version needs only the small program.
         expect(new Set(lines)).toEqual(new Set(['login /shared', '--version ', 'models /shared', '--prompt-file /shared']));
+    }, 30_000);
+
+    test('goes on with a sign-in while another provider is removed', async () => {
+
+        const { homes, status, signIn, save, remove } = await hosted();
+
+        const owner = newOwner();
+
+        await save(owner, xai);
+        await save(owner, openai);
+
+        const { url } = await signIn(owner, 'grok-build');
+
+        await writeFile(join(folderOf(homes, owner), 'half'), '');
+
+        for (const [id, left] of [
+            ['xai', 'openai'],
+            ['openai', undefined],
+        ] as const) {
+
+            const after = await remove(owner, id);
+
+            expect([after.provider, after.others]).toEqual([left, []]);
+            // Whoever removes the last one wants nothing here any more.
+            expect(after.signIn).toEqual(left ? { provider: 'grok-build', url } : undefined);
+        }
+
+        await until(async () => (await readdir(folderOf(homes, owner))).length === 0);
+        expect((await status(owner)).problem?.code).not.toBe('sign_in_failed');
     }, 30_000);
 
     test('leaves nothing behind after a sign-in that came to nothing', async () => {

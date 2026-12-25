@@ -1,7 +1,7 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 
-import { ConnectionRecordZod, type ConnectionStore } from './connection-store.ts';
+import { readConnections, type ConnectionStore } from './connection-store.ts';
 
 function read(file: string): Record<string, unknown> {
 
@@ -43,10 +43,10 @@ export function openConnectionFile(file: string): ConnectionStore {
     }
 
     return {
-        load: async (owner) => ConnectionRecordZod.safeParse(records.get(owner)).data,
-        async save(owner, record) {
+        load: async (owner) => readConnections(records.get(owner)),
+        async save(owner, stored) {
 
-            commit(new Map(records).set(owner, record));
+            commit(new Map(records).set(owner, stored));
         },
         async remove(owner) {
 

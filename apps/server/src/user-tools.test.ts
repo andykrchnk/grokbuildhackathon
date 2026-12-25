@@ -108,15 +108,21 @@ const filesIn = async (home: string) =>
         .map((entry) => entry.name)
         .sort();
 
-/** Signs a user in to a tool and connects it. */
-async function connect({ signIn, finishSignIn, status, save, home }: Hosted, owner: string, tool: HomeToolId) {
+/** Signs a user in to a tool, which connects nothing yet. */
+async function signInTo({ signIn, finishSignIn, status, home }: Hosted, owner: string, tool: HomeToolId) {
 
     await signIn(owner, tool);
 
     if (tool === 'claude-code') await finishSignIn(owner, GOOD_CODE);
     else await writeFile(join(home(owner, tool), 'finish'), '');
     await until(async () => !(await status(owner)).signIn);
-    expect(await save(owner, tool)).toMatchObject({ ok: true });
+}
+
+/** Signs a user in to a tool and connects it. */
+async function connect(server: Hosted, owner: string, tool: HomeToolId) {
+
+    await signInTo(server, owner, tool);
+    expect(await server.save(owner, tool)).toMatchObject({ ok: true });
 }
 
 function runOf(provider: AgentProvider) {
@@ -673,10 +679,12 @@ echo '{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_t
 
 describe('removing', () => {
 
-    /** Signs in to all three tools. */
+    /** Signs in to all three tools and connects the last one. */
     async function signInToAll(server: Hosted, owner: string) {
 
-        for (const tool of ['grok-build', 'claude-code', 'codex'] as const) await connect(server, owner, tool);
+        for (const tool of ['grok-build', 'claude-code'] as const) await signInTo(server, owner, tool);
+
+        await connect(server, owner, 'codex');
 
         return (['grok-build', 'claude-code', 'codex'] as const).map((tool) => server.home(owner, tool));
     }
@@ -707,6 +715,48 @@ describe('removing', () => {
         isBroken = false;
         await server.tidy();
         expect(await readdir(claude)).toEqual([]);
+    }, 30_000);
+
+    test('one of several erases the sign-ins that nothing uses any more, and no other', async () => {
+
+        const server = await hosted();
+
+        const { status, remove, provider, home, starts, connections } = server;
+
+        for (const tool of ['grok-build', 'claude-code'] as const) await connect(server, 'ana', tool);
+
+        // Signed in, but not connected.
+        await signInTo(server, 'ana', 'codex');
+        expect(await connections.save('ana', { provider: 'openai', apiKey: 'no-key' })).toMatchObject({ ok: false });
+        expect(await status('ana')).toMatchObject({ provider: 'claude-code', others: [{ provider: 'grok-build', source: 'own', ready: true }] });
+
+        const [grok, claude, codex] = [home('ana', 'grok-build'), home('ana', 'claude-code'), home('ana', 'codex')];
+
+        // A sign-in to the tool that stays goes on.
+        await server.signIn('ana', 'claude-code');
+
+        const after = await remove('ana', 'grok-build');
+
+        expect(after).toMatchObject({ provider: 'claude-code', ready: true, others: [], signIn: { provider: 'claude-code' } });
+        await server.cancelSignIn('ana');
+        expect(await Promise.all([grok, codex].map((path) => readdir(path)))).toEqual([[], []]);
+        await until(async () => (await filesIn(claude)).join() === '.credentials.json');
+        expect(await runOf((await provider('ana'))!)).toBe('From Claude');
+
+        await connect(server, 'ana', 'grok-build');
+
+        // The one in use goes, and the next one still has its sign-in. That also ends the sign-in to a tool that goes.
+        await server.signIn('ana', 'grok-build');
+        expect(await remove('ana')).toMatchObject({ provider: 'claude-code', ready: true, others: [] });
+        expect((await status('ana')).signIn).toBeUndefined();
+        expect(await filesIn(claude)).toEqual(['.credentials.json']);
+        await until(async () => !(await filesIn(grok)).length);
+
+        const before = await starts();
+
+        expect(await remove('ana')).toMatchObject({ chosen: false });
+        expect(await readdir(claude)).toEqual([]);
+        expect(await starts()).toEqual(before);
     }, 30_000);
 
     test('an account erases them too, also while it signs in and while a run works', async () => {
@@ -746,6 +796,102 @@ echo '{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_t
         await expect(server.signIn(owner, 'claude-code')).rejects.toMatchObject({ code: 'FORBIDDEN' });
         await expect(server.finishSignIn(owner, GOOD_CODE)).rejects.toMatchObject({ code: 'FORBIDDEN' });
         expect((await optionOf(server, other, 'codex'))?.problem).toBeUndefined();
+    }, 30_000);
+});
+
+describe('several tools of one user', () => {
+
+    test('are listed for a team without starting one of them, each with its own models', async () => {
+
+        let looks = 0;
+
+        const server = await hosted({ change: (grok) => ({ ...grok, find: (owner, options) => (looks++, grok.find(owner, options)) }) });
+
+        const { crew, starts, provider, connections } = server;
+
+        await connect(server, 'ana', 'codex');
+        await signInTo(server, 'ana', 'claude-code');
+        expect(await connections.save('ana', { provider: 'claude-code', model: 'sonnet', team: true })).toMatchObject({ ok: true, model: 'sonnet' });
+        await signInTo(server, 'ana', 'grok-build');
+        expect(await connections.save('ana', { provider: 'grok-build', team: true })).toMatchObject({ ok: true });
+
+        const [before, looked] = [await starts(), looks];
+
+        const { provider: lead, crew: members } = await crew('ana');
+
+        // Codex leads, but its agents cannot build together.
+        expect(lead).toBe('codex');
+        expect(members.map((member) => [member.provider, member.name, member.models[0]?.id])).toEqual([
+            ['claude-code', 'Claude Code', 'sonnet'],
+            ['grok-build', 'Grok Build', 'grok-4.7'],
+        ]);
+        expect(await starts()).toEqual(before);
+        expect(looks).toBe(looked);
+
+        for (const { provider: id, name, models } of members) expect(await provider('ana', id)).toMatchObject({ name, models, hostTools: true, ownProcess: true });
+        expect(await provider('ana', 'codex')).toBe((await provider('ana'))!);
+        expect(await runOf((await provider('ana', 'claude-code'))!)).toBe('From Claude');
+        expect((await crew('ben')).crew).toEqual([]);
+    }, 30_000);
+
+    test('say apart from each other that one is signed out', async () => {
+
+        const server = await hosted();
+
+        const { status, provider, home } = server;
+
+        await connect(server, 'ana', 'claude-code');
+        await connect(server, 'ana', 'grok-build');
+        await rm(join(home('ana', 'claude-code'), '.claude/.credentials.json'));
+
+        const now = await status('ana');
+
+        expect(now).toMatchObject({ provider: 'grok-build', ready: true, others: [{ provider: 'claude-code', ready: false, problem: { code: 'not_signed_in' } }] });
+        expect(now.problem).toBeUndefined();
+
+        // Its models are known all the same, so a team can start and the lead can take over.
+        const signedOut = (await provider('ana', 'claude-code'))!;
+
+        expect(signedOut.hostTools).toBeUndefined();
+        expect(signedOut.models?.length).toBeGreaterThan(0);
+        await expect(runOf(signedOut)).rejects.toMatchObject({ code: 'not_signed_in' });
+        expect((await status('ana')).problem).toBeUndefined();
+
+        await signInTo(server, 'ana', 'claude-code');
+        expect((await status('ana')).others).toMatchObject([{ provider: 'claude-code', ready: true }]);
+    }, 30_000);
+
+    test('count only while the operator offers them, and are back when that is so again', async () => {
+
+        const store = createMemoryStore();
+
+        const both = await hosted({ store });
+
+        await connect(both, 'ana', 'claude-code');
+        await connect(both, 'ana', 'codex');
+
+        // The same users on a server that offers less.
+        const less = (ids: readonly UserToolId[]) => hosted({ store, ids });
+
+        const [codexOnly, claudeOnly] = [await less(['codex']), await less(['claude-code'])];
+
+        expect((await codexOnly.status('ana')).others).toEqual([]);
+        expect(await codexOnly.provider('ana', 'claude-code')).toBeUndefined();
+        expect(await codexOnly.crew('ana')).toEqual({ provider: 'codex', crew: [] });
+
+        // The user chose Codex, so nothing else runs in its place without being chosen.
+        const without = await claudeOnly.status('ana');
+
+        expect(without).toMatchObject({ chosen: false, problem: { title: 'Codex is switched off here' }, others: [{ provider: 'claude-code', source: 'own' }] });
+        expect(await claudeOnly.provider('ana')).toBeUndefined();
+        expect((await claudeOnly.crew('ana')).crew.map((member) => member.provider)).toEqual(['claude-code']);
+
+        expect(await both.status('ana')).toMatchObject({ provider: 'codex', others: [{ provider: 'claude-code' }] });
+
+        // What nobody can see goes with the next removal, and the one that is left leads.
+        expect(await claudeOnly.remove('ana')).toMatchObject({ chosen: true, provider: 'claude-code', others: [] });
+        expect(await store.load('ana')).toMatchObject({ provider: 'claude-code' });
+        expect(JSON.stringify(await store.load('ana'))).not.toContain('codex');
     }, 30_000);
 });
 

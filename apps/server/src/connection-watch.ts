@@ -4,6 +4,8 @@ import type { AgentModel, AgentProblem } from '@repo/types';
 import { hideKey, sentence } from './connection-problems.ts';
 
 export interface WatchOptions {
+    /** What people call the provider. */
+    name?: string;
     key?: string;
     /** Puts an error into other words for the person who reads it. */
     reword?(error: AgentError): AgentError;
@@ -14,7 +16,7 @@ export interface WatchOptions {
 }
 
 /** The same provider, but somebody hears how its requests end, and its errors never carry the key. */
-export function watchProvider(provider: AgentProvider, { key, reword, failed, worked, hold }: WatchOptions): AgentProvider {
+export function watchProvider(provider: AgentProvider, { name, key, reword, failed, worked, hold }: WatchOptions): AgentProvider {
 
     function report(error: unknown, from: 'run' | 'ask') {
 
@@ -34,6 +36,7 @@ export function watchProvider(provider: AgentProvider, { key, reword, failed, wo
     const { hostTools, ownProcess, models, quickModel } = provider;
 
     return {
+        name,
         hostTools,
         ownProcess,
         models,
@@ -74,11 +77,12 @@ export function watchProvider(provider: AgentProvider, { key, reword, failed, wo
 }
 
 /** Fails like the real provider would, with the reason why there is no real one. */
-export function brokenProvider(reason: AgentProblem, models?: readonly AgentModel[]): AgentProvider {
+export function brokenProvider(reason: AgentProblem, models?: readonly AgentModel[], name?: string): AgentProvider {
 
     const fail = () => new AgentError(sentence(reason), reason.code);
 
     return {
+        name,
         models,
         run: () => ({ [Symbol.asyncIterator]: () => ({ next: () => Promise.reject(fail()) }) }),
         ask: () => Promise.reject(fail()),

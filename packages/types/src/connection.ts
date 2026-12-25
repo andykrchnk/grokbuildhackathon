@@ -57,6 +57,8 @@ export const ProviderOptionZod = z.object({
     /** How a key of this provider starts, such as `xai-`. */
     keyHint: z.string().max(20).optional(),
     recommended: z.boolean().optional(),
+    /** Its agents can build together: it can lead a team and join the team of another provider. */
+    teams: z.boolean().optional(),
     /** The app itself can start the sign-in with `connection.signIn`; otherwise the user signs in with the tool, as `problem.steps` says. */
     canSignIn: z.boolean().optional(),
     /** False when it cannot work here until `problem` is solved. */
@@ -83,6 +85,8 @@ export const ConnectionInputZod = z
             .max(300)
             .optional(),
         model: ModelIdZod.optional(),
+        /** Connects it for agents of a team only, so the provider in use stays. */
+        team: z.boolean().optional(),
     })
     .strict();
 export type ConnectionInput = z.infer<typeof ConnectionInputZod>;
@@ -113,6 +117,19 @@ export const SignInCodeZod = z
     .max(4000)
     .regex(/^[\x21-\x7e]+$/);
 
+/** A provider that is connected beside the one in use, for agents of a team or to change to. */
+export const OtherConnectionZod = z.object({
+    provider: ProviderIdZod,
+    /** `server`: the server's operator set it up, so the user cannot remove it. */
+    source: z.enum(['own', 'server']),
+    model: ModelIdZod.optional(),
+    keyEnding: z.string().max(4).optional(),
+    baseUrl: z.string().max(300).optional(),
+    ready: z.boolean(),
+    problem: AgentProblemZod.optional(),
+});
+export type OtherConnection = z.infer<typeof OtherConnectionZod>;
+
 /** What the design agent of one user runs on. Never carries a key, only its last characters. */
 export const ConnectionStatusZod = z.object({
     /** `computer`: TendonAI runs on the user's own computer. `server`: others host it. */
@@ -133,6 +150,8 @@ export const ConnectionStatusZod = z.object({
     problem: AgentProblemZod.optional(),
     /** A sign-in to a command line tool that waits for the user in the browser. */
     signIn: SignInZod.optional(),
+    /** What else is connected, one per provider. The user's own come first; removing the one in use goes on with the first of them. */
+    others: z.array(OtherConnectionZod).default([]),
     options: z.array(ProviderOptionZod),
 });
 export type ConnectionStatus = z.infer<typeof ConnectionStatusZod>;
