@@ -45,9 +45,19 @@ Grok Build and Claude Code reach these tools through a [small server](../package
 
 Codex and Antigravity work with files only, and the Team switch stays hidden. Antigravity can only refuse MCP servers all together, and it starts your own ones too. Codex was not available to try it. Both build a design in one go, and TendonAI tests it afterwards.
 
-You can leave it to the lead who joins, or choose yourself with the button beside the **Team** switch: up to six agents, each with a name, what it does, a note such as "aluminum profiles, no welding" and a model. All agents of a team run on the provider you are connected to, so a team cannot mix, for example, Grok and Claude. An agent whose model belongs to another provider works with the model of the lead.
+You can leave it to the lead who joins, or choose yourself with the button beside the **Team** switch: up to six agents, each with a name, what it does, a note such as "aluminum profiles, no welding" and the AI it runs on.
 
 Each member of a team is a run of its own, so a team uses more of your plan than a single agent. With Grok Build and Claude Code it is also a program of its own, so a server with little memory [starts fewer of them](engineering.md#what-a-server-needs).
+
+### Several AIs in one team
+
+An agent runs on the AI of the lead unless you choose another one for it, so one team can mix, for example, Grok Build and Claude Code. In the window of the team, open the list of an agent and pick a model of any AI you have connected. **Connect another AI** at the end of that list adds one more. The lead, suggestions and the voice stay on the provider in use.
+
+- Every provider that can build with a team can also join the team of another one. Codex and Antigravity cannot, and the scripted demo joins nobody.
+- When the AI of an agent stops working during a run, because you are signed out, a limit is used up or it cannot be reached, the AI of the lead goes on with that task. The chat says so, and what was built stays.
+- When you disconnect an AI, its agents run on the AI of the lead. The choice is back as soon as you connect it again.
+- The prompt, the design and what the team writes to each other go to every AI that has an agent in the team. Each run counts toward the plan or key of the AI it used.
+- Agents on Grok Build and Claude Code are programs on the computer that runs TendonAI, and a small server has room for only a few. Agents with an API key need none of that room.
 
 ### What to expect
 
@@ -58,6 +68,8 @@ The tool can know the name and e-mail address of your account. TendonAI tells it
 Every run counts against the plan or key you signed the tool in with, and its terms apply. For an app that other people use, connect an API key instead.
 
 ## Where your key is kept
+
+TendonAI keeps one connection for each provider you connect. One of them is in use, and the others wait for agents of a team or until you change to them. The window of the AI provider lists them all, and you can remove each one there. When you remove the one in use, the next one takes its place. Admins can also go back to the AI of the server there and keep their own for the team.
 
 - **On your computer** in `connections.json` inside the git-ignored `.local/` folder, readable by your user only.
 - **On a hosted server** encrypted with `SESSION_SECRET` and tied to your account, so a copied record is useless for anybody else. It is deleted when you remove the connection or delete your account.
