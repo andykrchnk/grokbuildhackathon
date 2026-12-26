@@ -17,6 +17,7 @@ import {
     type TeamProvider,
 } from '@repo/types';
 
+import { EVERYBODY } from './access.ts';
 import { HOME_TOOLS, isCli, TOOLS, type HomeToolId } from './cli-tools.ts';
 import { createChecker, Refusal, type CheckOptions } from './connection-check.ts';
 import { NOT_CONNECTED, notOfferedAnyMore, problem, sentence } from './connection-problems.ts';
@@ -82,9 +83,6 @@ const LIMITS = {
 
 /** The page asks every other second whether a sign-in is done, and the tools beside it did not change. */
 const SIGN_IN_MS = 30_000;
-
-/** What a user is filed under while nobody signs in. No user name can look like it. */
-const EVERYBODY = '*';
 
 const LOCKED = 'Nobody signs in to this server, so everybody shares the AI provider its operator set up.';
 

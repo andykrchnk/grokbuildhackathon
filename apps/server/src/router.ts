@@ -18,6 +18,8 @@ import {
     type SignIn,
     SignInCodeZod,
     SendMessageInputZod,
+    SaveTeamInputZod,
+    type SavedTeam,
     AddToRunInputZod,
     type AddToRunResult,
     NotImplementedError,
@@ -34,6 +36,7 @@ import { assertReach, type Workspace } from './access.ts';
 import { $$chat } from './chat.ts';
 import { $$designs, requireDb } from './designs.ts';
 import { locate } from './locate.ts';
+import { $$savedTeams } from './saved-teams.ts';
 
 import type { Db } from 'mongodb';
 import type { Snapshots } from './snapshots.ts';
@@ -314,6 +317,11 @@ export const appRouter = t.router({
             .input(z.object({ code: SignInCodeZod }))
             .mutation(({ ctx, input }): Promise<ConnectionStatus> => ctx.connections.finishSignIn(ctx.user, input.code)),
         cancelSignIn: connected.mutation(({ ctx }): Promise<ConnectionStatus> => ctx.connections.cancelSignIn(ctx.user)),
+    },
+    /** The agents this user keeps for every run with a team. Everybody has their own, also where the designs are shared. */
+    team: {
+        get: unbound.query(({ ctx }): Promise<SavedTeam> => $$savedTeams.get({ db: requireDb(ctx), user: ctx.user })),
+        save: unbound.input(SaveTeamInputZod).mutation(({ ctx, input }): Promise<SavedTeam> => $$savedTeams.save({ db: requireDb(ctx), user: ctx.user, agents: input.agents })),
     },
     agent: {
         preview: wholeModel

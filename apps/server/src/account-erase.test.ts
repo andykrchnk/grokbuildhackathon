@@ -17,6 +17,7 @@ import { appRouter, createApp, createContext, type ServerContext } from './index
 import { KEEP_REMOVED_MS } from './limits.ts';
 import { MESSAGES_COLLECTION } from './messages.ts';
 import { createRoom, type Space } from './room.ts';
+import { TEAMS_COLLECTION } from './saved-teams.ts';
 import { createSigner } from './signed-cookies.ts';
 import { createSnapshots } from './snapshots.ts';
 import { testBackends, type TestDatabase } from './test-db.ts';
@@ -25,7 +26,7 @@ import type { Workspace } from './access.ts';
 import type { Connections } from './connections.ts';
 
 /** Every collection that can hold something of an account, besides its provider and key, which the connections forget. */
-const COLLECTIONS = [ACCOUNTS_COLLECTION, DESIGNS_COLLECTION, MESSAGES_COLLECTION, 'experimentHeads', 'experimentSnapshots.files', 'experimentSnapshots.chunks'];
+const COLLECTIONS = [ACCOUNTS_COLLECTION, DESIGNS_COLLECTION, MESSAGES_COLLECTION, TEAMS_COLLECTION, 'experimentHeads', 'experimentSnapshots.files', 'experimentSnapshots.chunks'];
 
 const SESSION_SECRET = 's'.repeat(40);
 
@@ -166,11 +167,14 @@ for (const backend of testBackends()) {
             await as('team').design.remove({ designId: (await project('team')).designId });
             await project(ben);
 
+            for (const workspace of ['team', ben] as const) await as(workspace).team.save({ agents: [{ name: 'Builder', role: 'modeler' }] });
+
             const before = await everything();
 
             const ana = await signUp(accounts, 'ana');
 
             await project(ana);
+            await as(ana).team.save({ agents: [{ name: 'Critic', role: 'reviewer' }] });
             await create(ana, 'Never used');
             await as(ana).design.remove({ designId: (await project(ana)).designId });
 
