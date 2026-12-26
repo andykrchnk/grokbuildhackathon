@@ -7,12 +7,14 @@ import {
     DesignPreviewZod,
     ExperimentEventZod,
     ProviderIdZod,
+    SavedTeamZod,
     SendMessageResultZod,
     SuggestionZod,
     TeamProviderZod,
     type AddToRunInput,
     type ExperimentEvent,
     type SendMessageInput,
+    type TeamAgent,
 } from '@repo/types';
 import type { AppRouter } from '@/shared/api/router';
 
@@ -149,6 +151,31 @@ export function loadModels() {
         cache: 'no-store',
         signal: AbortSignal.timeout(15000),
     });
+}
+
+/** The team this person saved. Without `agents` there never was one. */
+export function loadTeam() {
+
+    return call('team.get', SavedTeamZod, { cache: 'no-store', signal: AbortSignal.timeout(15000) }).catch(() => {
+
+        throw new ChatError('Could not load your team. Try again.');
+    });
+}
+
+/** Replaces the saved team and returns it as it was kept. */
+export async function saveTeam(agents: readonly TeamAgent[]) {
+
+    const saved = await call('team.save', SavedTeamZod, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ agents }),
+        signal: AbortSignal.timeout(15000),
+    }).catch(() => {
+
+        throw new ChatError('Could not save your team. Try again.');
+    });
+
+    return saved.agents ?? [];
 }
 
 /** Rewrites a draft into a clearer prompt for the whole design; nothing is stored. */

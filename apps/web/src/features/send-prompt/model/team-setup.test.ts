@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 
 import { MAX_SPECIALISTS, type ProviderId, type TeamAgent, type TeamProvider } from '@repo/types';
 
-import { checkAgents, currentAgents, keepOffered, parseAgents, saveAgents, suggestAgent, useTeamSetup, withRole, type TeamOffers } from './team-setup.ts';
+import { ableToRun, checkAgents, keepOffered, suggestAgent, useTeamOffers, withRole, type TeamOffers } from './team-setup.ts';
 
 const frame: TeamAgent = { name: 'Frame', role: 'modeler' };
 
@@ -15,19 +15,6 @@ const claude = connected('claude-code', 'opus', 'sonnet');
 
 /** What the server says when the lead runs on the first of them. */
 const offering = (lead: TeamProvider, ...others: TeamProvider[]): TeamOffers => ({ models: lead.models, provider: lead.provider, crew: [lead, ...others] });
-
-test('what was kept is read back, and anything else counts as no team', () => {
-
-    const agents: TeamAgent[] = [{ ...frame, note: 'Aluminum', model: 'grok-4.7' }];
-
-    assert.deepEqual(parseAgents(JSON.stringify(agents)), agents);
-
-    const mixed: TeamAgent[] = [{ ...frame, provider: 'claude-code', model: 'opus' }];
-
-    assert.deepEqual(parseAgents(JSON.stringify(mixed)), mixed);
-
-    for (const kept of [undefined, '', '{', '"Frame"', '[{"name":"Frame","role":"lead"}]', JSON.stringify([frame, frame])]) assert.deepEqual(parseAgents(kept), []);
-});
 
 test('every new agent brings a role the team does not have yet, and a name of its own', () => {
 
@@ -145,20 +132,17 @@ test('an AI that is not connected is left out of a run but kept for when it is b
 
     const critic: TeamAgent = { name: 'Critic', role: 'reviewer' };
 
-    const offer = (offers: TeamOffers) => useTeamSetup.setState({ offers });
+    const offer = (offers: TeamOffers) => useTeamOffers.setState({ offers });
 
-    saveAgents(chosen);
     // Before the server has answered nothing is taken away.
-    assert.deepEqual(currentAgents(), chosen);
+    assert.deepEqual(ableToRun(chosen), chosen);
 
     offer(offering(grok));
-    assert.deepEqual(currentAgents(), [chosen[0], critic]);
+    assert.deepEqual(ableToRun(chosen), [chosen[0], critic]);
 
     offer({ models: [], crew: [] });
-    assert.deepEqual(currentAgents(), [frame, critic]);
-
-    assert.deepEqual(useTeamSetup.getState().agents, chosen);
+    assert.deepEqual(ableToRun(chosen), [frame, critic]);
 
     offer(offering(grok, claude));
-    assert.deepEqual(currentAgents(), chosen);
+    assert.deepEqual(ableToRun(chosen), chosen);
 });

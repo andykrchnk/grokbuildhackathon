@@ -7,6 +7,7 @@ export * from './model/enhance';
 export * from './model/models';
 export * from './model/markdown';
 export type { Review } from './model/progress';
+export { useSaveTeam, useTeam, useTeamToEdit } from './model/saved-team';
 export * from './model/suggest';
 export * from './model/suggestions';
 export * from './model/team-ai';

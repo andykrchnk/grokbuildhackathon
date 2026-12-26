@@ -1,4 +1,4 @@
-import { useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { motion } from 'motion/react';
 import { Plus, UserCog, X } from 'lucide-react';
 
@@ -8,26 +8,28 @@ import { useConnection } from '@/features/connect-provider';
 import {
     aiGroups,
     checkAgents,
-    chooseTeam,
     hasRoom,
     paceOf,
-    saveAgents,
     suggestAgent,
     useAgentModels,
-    useTeamSetup,
+    useSaveTeam,
+    useTeamToEdit,
     withRole,
     type AgentProblems,
     type AiGroup,
 } from '@/features/send-prompt';
+import { useAccount } from '@/features/sign-in';
 import { Tool } from '@/shared/components/tool';
 import { typeClass } from '@/shared/lib/size-context';
 import { spring } from '@/shared/lib/springs';
 import { cn } from '@/shared/lib/utils';
+import { Banner, BannerAction, BannerActions, BannerDescription, BannerTitle } from '@/shared/ui/banner';
 import { Button } from '@/shared/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/shared/ui/dialog';
 import { Field, FieldError } from '@/shared/ui/field';
 import { Input } from '@/shared/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger } from '@/shared/ui/select';
+import { Skeleton } from '@/shared/ui/skeleton';
 import { Textarea } from '@/shared/ui/textarea';
 
 import { AgentAi } from './TeamAi';
@@ -47,8 +49,6 @@ const caption = cn('text-muted-foreground', typeClass('caption'));
 
 /** One row of the form. The key stays while the name is typed. */
 type Draft = TeamAgent & { key: string };
-
-const draftOf = (agent: TeamAgent): Draft => ({ ...agent, key: crypto.randomUUID() });
 
 interface AgentCardProps {
     agent: Draft;
@@ -128,14 +128,44 @@ function AgentCard({ agent, place, others, groups, problem, fresh, onChange, onR
     );
 }
 
-function TeamForm({ onClose }: { onClose: () => void }) {
+function TeamHeader() {
+
+    const offers = useAgentModels();
+
+    const account = useAccount();
+
+    return (
+        <DialogHeader className="mb-0 shrink-0 px-6 pt-6 pr-14 pb-4">
+            <DialogTitle>Your team</DialogTitle>
+            <DialogDescription className="text-pretty">
+                Who builds with the lead while Team is on, in all your projects. Each agent can run on another AI. {paceOf(offers)}
+                {account && ' The team is saved with your account.'}
+            </DialogDescription>
+        </DialogHeader>
+    );
+}
+
+interface TeamFormProps {
+    saved: readonly TeamAgent[];
+    /** A newer team may still arrive, so nothing can be changed yet. */
+    waiting: boolean;
+    save: ReturnType<typeof useSaveTeam>;
+    onClose: () => void;
+}
+
+function TeamForm({ saved, waiting, save, onClose }: TeamFormProps) {
 
     const { selected, ...offers } = useAgentModels();
 
     const { status } = useConnection();
 
-    // As they were saved. An agent whose AI is not connected shows as one that runs like the lead, and saving does not forget its AI.
-    const [agents, setAgents] = useState(() => useTeamSetup.getState().agents.map(draftOf));
+    // An agent whose AI is not connected shows as one that runs like the lead, and saving does not forget its AI.
+    const asSaved = saved.map((agent, index): Draft => ({ ...agent, key: 'saved ' + index }));
+
+    /** Undefined until something changes, so a team that was saved on another device meanwhile shows up here. */
+    const [edited, setEdited] = useState<Draft[]>();
+
+    const agents = edited ?? asSaved;
 
     const [fresh, setFresh] = useState<string>();
 
@@ -145,6 +175,17 @@ function TeamForm({ onClose }: { onClose: () => void }) {
     const form = useRef<HTMLFormElement>(null);
 
     const adding = useRef<HTMLButtonElement>(null);
+
+    const saving = useRef<HTMLButtonElement>(null);
+
+    // The window closes with what was sent, so a change in the meantime would be lost.
+    const locked = waiting || save.isPending;
+
+    // The lock took the focus away. This runs once the lock is gone, so the button can take it.
+    useEffect(() => {
+
+        if (save.isError) saving.current?.focus();
+    }, [save.isError]);
 
     const check = checkAgents(agents);
 
@@ -162,11 +203,18 @@ function TeamForm({ onClose }: { onClose: () => void }) {
     // The button that was pressed is gone, and in a full team this one can only take the focus after the change.
     const focusAdding = () => requestAnimationFrame(() => adding.current?.focus());
 
+    function change(next: (now: Draft[]) => Draft[]) {
+
+        setEdited((now) => next(now ?? asSaved));
+
+        if (save.isError) save.reset();
+    }
+
     function add() {
 
-        const agent = draftOf(suggestAgent(agents));
+        const agent = { ...suggestAgent(agents), key: crypto.randomUUID() };
 
-        setAgents([...agents, agent]);
+        change((now) => [...now, agent]);
         setFresh(agent.key);
     }
 
@@ -182,22 +230,13 @@ function TeamForm({ onClose }: { onClose: () => void }) {
             return;
         }
 
-        saveAgents(check.agents);
-
-        // Whoever puts a team together wants to see it work.
-        if (check.agents.length) chooseTeam(true);
-        onClose();
+        if (!locked) save.mutate(check.agents, { onSuccess: onClose });
     }
 
     return (
         <form ref={form} noValidate onSubmit={submit} className="flex min-h-0 flex-1 flex-col">
-            <DialogHeader className="mb-0 shrink-0 px-6 pt-6 pr-14 pb-4">
-                <DialogTitle>Your team</DialogTitle>
-                <DialogDescription className="text-pretty">
-                    Who builds with the lead while Team is on, in all your projects. Each agent can run on another AI. {paceOf(offers)} The team is kept in this browser.
-                </DialogDescription>
-            </DialogHeader>
-            <div className="scroll-fade flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-6 pt-1 pb-2">
+            <TeamHeader />
+            <div inert={locked} className="scroll-fade flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-6 pt-1 pb-2">
                 <div className="flex items-center gap-2 rounded-xl bg-hover p-3">
                     <LeadIcon aria-hidden size={16} strokeWidth={1.75} className="mx-1 shrink-0 text-muted-foreground" />
                     <div className="flex min-w-0 flex-1 flex-col">
@@ -222,10 +261,10 @@ function TeamForm({ onClose }: { onClose: () => void }) {
                                 groups={groups}
                                 problem={problems[index]}
                                 fresh={agent.key === fresh}
-                                onChange={(next) => setAgents((now) => now.map((other) => (other.key === next.key ? next : other)))}
+                                onChange={(next) => change((now) => now.map((other) => (other.key === next.key ? next : other)))}
                                 onRemove={() => {
 
-                                    setAgents(agents.filter((other) => other !== agent));
+                                    change((now) => now.filter((other) => other.key !== agent.key));
                                     focusAdding();
                                 }}
                             />
@@ -241,7 +280,14 @@ function TeamForm({ onClose }: { onClose: () => void }) {
                     {full && <span className={caption}>A team has at most {MAX_SPECIALISTS} agents beside the lead.</span>}
                 </div>
             </div>
-            <DialogFooter className="mt-0 shrink-0 px-6 pt-4 pb-6">
+            {save.isError && (
+                <div className="shrink-0 px-6 pt-2">
+                    <Banner status="error" size="compact" role="alert">
+                        <BannerTitle>{save.error.message}</BannerTitle>
+                    </Banner>
+                </div>
+            )}
+            <DialogFooter inert={locked} className="mt-0 shrink-0 px-6 pt-4 pb-6">
                 {agents.length > 0 && (
                     <Button
                         type="button"
@@ -249,16 +295,45 @@ function TeamForm({ onClose }: { onClose: () => void }) {
                         className="mr-auto"
                         onClick={() => {
 
-                            setAgents([]);
+                            change(() => []);
                             focusAdding();
                         }}
                     >
                         Let the lead choose
                     </Button>
                 )}
-                <Button type="submit">Save</Button>
+                <Button ref={saving} type="submit" loading={save.isPending}>
+                    Save
+                </Button>
             </DialogFooter>
         </form>
+    );
+}
+
+/** Shows the team that is here at once, and lets it be changed when it is the one on the server now. */
+function TeamContent({ save, onClose }: Pick<TeamFormProps, 'save' | 'onClose'>) {
+
+    const team = useTeamToEdit();
+
+    if (team.data && (team.isCurrent || team.isFetching)) return <TeamForm saved={team.data} waiting={!team.isCurrent} save={save} onClose={onClose} />;
+
+    return (
+        <>
+            <TeamHeader />
+            <div className="px-6 pb-6">
+                {team.isError ? (
+                    <Banner status="error" size="compact" role="alert">
+                        <BannerTitle>Could not load your team</BannerTitle>
+                        <BannerDescription>Check your connection and try again.</BannerDescription>
+                        <BannerActions>
+                            <BannerAction onClick={() => void team.refetch()}>Try again</BannerAction>
+                        </BannerActions>
+                    </Banner>
+                ) : (
+                    <Skeleton aria-label="Loading your team" className="h-14 rounded-xl" />
+                )}
+            </div>
+        </>
     );
 }
 
@@ -279,11 +354,19 @@ export function TeamSetupButton({ disabled, onOpen }: { disabled: boolean; onOpe
 /** Belongs outside the message bar, which would otherwise take the keys and clicks in here for its own. */
 export function TeamSetupDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
 
+    const save = useSaveTeam();
+
+    function close() {
+
+        save.reset();
+        onOpenChange(false);
+    }
+
     return (
-        <Dialog open={open} onOpenChange={onOpenChange}>
+        <Dialog open={open} onOpenChange={(next) => !next && !save.isPending && close()}>
             {/* At a fixed distance from the top, so the title stays while agents come and go. */}
             <DialogContent size="lg" position="top" className="flex max-h-[calc(88dvh-1rem)] flex-col overflow-hidden p-0">
-                <TeamForm onClose={() => onOpenChange(false)} />
+                <TeamContent save={save} onClose={close} />
             </DialogContent>
         </Dialog>
     );
