@@ -135,7 +135,7 @@ export function ownTeamInstructions(agents: readonly TeamAgent[]) {
     return `
 The user put together the team for this request and wants to watch these agents work:
 ${list.join('\n')}
-If the request changes the design, do not do all of it alone, however small it is: once your base builds, call delegate for these agents, by exactly these names. For a new design bring in every one of them. Those who build start first, and testers and reviewers once there is something to judge. Three can work at the same time, so start the next one when somebody is done. If the server has no room for one, do its work yourself. For a change bring in those whose role it needs, at least one. Give each a task that fits its role and what the user told it. Start nobody else. ${teamScope}
+If the request changes the design, do not do all of it alone, however small it is: once your base builds, call delegate for these agents, by exactly these names. For a new design bring in every one of them. Those who build start first, and testers and reviewers once there is something to judge. Three can work at the same time, or fewer where delegate says so. Start the next one when somebody is done, who then makes room. Do the work of one yourself only if delegate says that there is no other way. For a change bring in those whose role it needs, at least one. Give each a task that fits its role and what the user told it. Start nobody else. ${teamScope}
 `.trim();
 }
 

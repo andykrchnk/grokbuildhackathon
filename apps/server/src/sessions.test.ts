@@ -1071,6 +1071,18 @@ test('the lead is told to bring in a team only when the user asked for one', asy
         }
     }
 
+    // The places for programs, of which the lead takes one where it is a program itself.
+    for (const [maxTools, ownProcess, programs] of [
+        [2, true, 1],
+        [2, false, 2],
+        [5, true, 3],
+    ] as const) {
+
+        const provider: AgentProvider = { hostTools: true, ownProcess, async *run() {}, async cancel() {} };
+
+        expect(await createSessions({ root: tmpdir() }, provider, { compile: fakeCompile }, { maxTools }).offers()).toMatchObject({ teams: true, programs });
+    }
+
     // An agent without the host's tools cannot start anyone, so nothing offers it.
     expect(await createSessions({ root: tmpdir() }, { async *run() {}, async cancel() {} }, { compile: fakeCompile }).offers()).toEqual({
         models: [],
@@ -1169,7 +1181,7 @@ test('the team is asked for once in a run, also when the lead corrects alone in 
     }
 });
 
-test('specialists that are programs of their own only start while the server has room for them, and another run waits for its place', async () => {
+test('specialists that are programs of their own take turns while the server has room for one, and another run waits for its place', async () => {
 
     const isFull = (ownProcess: boolean) => run.sessions.isFull({ ownProcess });
 
@@ -1189,13 +1201,18 @@ test('specialists that are programs of their own only start while the server has
             const task = (name: string) => ({ name, role: 'modeler', title: 'Build', goal: 'Build' });
 
             await call(tools, 'apply_edits', firstVersion);
-            expect((await call(tools, 'delegate', { tasks: [task('Wheel'), task('Axle')] })).text).toContain('room for 1 more specialist right now');
+            expect(tools.find((tool) => tool.name === 'delegate')!.description).toContain('This server has room for 1 of them at a time.');
+            expect((await call(tools, 'delegate', { tasks: [task('Wheel'), task('Axle')] })).text).toContain('This server has no room for Axle right now.');
             expect(isFull(true)).toBe(false);
             expect((await call(tools, 'delegate', { tasks: [task('Wheel')] })).text).toContain('Wheel started');
             // A provider without a program needs no place of this kind.
             expect([isFull(true), isFull(false)]).toEqual([true, false]);
             yield { type: 'agent.progress', message: 'Waiting', kind: 'thought' };
-            expect(await standby!(signal)).toContain('Built it.');
+            expect(await standby!(signal)).toContain('Wheel is done. Report: Built it.');
+            // Wheel is done, so its place is for the next one.
+            expect((await call(tools, 'delegate', { tasks: [task('Axle')] })).text).toContain('Axle started');
+            expect(isFull(true)).toBe(true);
+            expect(await standby!(signal)).toContain('Axle is done. Report: Built it.');
         },
         undefined,
         undefined,

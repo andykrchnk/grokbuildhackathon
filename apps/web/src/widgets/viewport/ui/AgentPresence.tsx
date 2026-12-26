@@ -828,7 +828,7 @@ function useTags() {
             .map(({ name, status, focus, doing, waitingFor }): Tag => ({
                 member: who(name),
                 parts: focus,
-                doing: status === 'waiting' ? (waitingFor ? 'Waiting for ' + waitingFor : 'Waiting for an answer') : (doing ?? ''),
+                doing: status === 'waiting' ? (waitingFor ? 'Waiting for ' + waitingFor : (doing ?? 'Waiting')) : (doing ?? ''),
             }));
     }, [team]);
 }

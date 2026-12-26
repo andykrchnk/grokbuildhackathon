@@ -19,7 +19,6 @@ import {
     useTeamView,
     waitsFor,
     type Identity,
-    type Note,
     type TeamView,
 } from '@/entities/team';
 import { FluidHoverHighlight } from '@/shared/components/fluid-hover-highlight';
@@ -40,23 +39,23 @@ import { caption, Conversation, focusRing, PartLink, plural, quietButton, Reader
 const PARTS = 8;
 
 /** What a member's line says after its name. */
-function lineOf(member: TeamMember, notes: readonly Note[], who: Who, running: boolean): { key: string; content: ReactNode } {
+function lineOf(member: TeamMember, who: Who, running: boolean): { key: string; content: ReactNode } {
 
     const { status, doing, task } = member;
 
     if (status === 'waiting') {
 
-        const name = waitsFor(member, notes);
+        const name = waitsFor(member);
 
         return {
-            key: 'waiting-' + (name ?? ''),
+            key: 'waiting-' + (name ?? doing ?? ''),
             content: name ? (
                 <span className="flex min-w-0 items-center gap-1.5">
                     <span className="shrink-0">Waiting for</span>
                     <Reader member={who(name)} />
                 </span>
             ) : (
-                states.waiting
+                (doing ?? states.waiting)
             ),
         };
     }
@@ -171,13 +170,12 @@ function MemberDetails({ member, line }: Pick<MemberRowProps, 'member' | 'line'>
 
 interface MembersProps {
     team: readonly TeamMember[];
-    notes: readonly Note[];
     who: Who;
     running: boolean;
     panel: string;
 }
 
-function Members({ team, notes, who, running, panel }: MembersProps) {
+function Members({ team, who, running, panel }: MembersProps) {
 
     const ref = useRef<HTMLUListElement>(null);
 
@@ -212,7 +210,7 @@ function Members({ team, notes, who, running, panel }: MembersProps) {
                     key={item.name}
                     member={item}
                     identity={who(item.name)}
-                    line={lineOf(item, notes, who, running)}
+                    line={lineOf(item, who, running)}
                     picked={item.name === picked}
                     index={index}
                     register={hover.registerItem}
@@ -250,7 +248,7 @@ export function TeamPanel({ team, activity, running }: TeamPanelProps) {
 
     const notes = useMemo(() => notesOf(activity), [activity]);
 
-    const due = useMemo(() => (running ? answersDue(team, notes) : []), [running, team, notes]);
+    const due = useMemo(() => (running ? answersDue(team) : []), [running, team]);
 
     // The chat keeps its end in view until the reader moves. Opening the panel by hand is
     // reading, so this moves by a pixel, the way the activity log does.
@@ -268,7 +266,7 @@ export function TeamPanel({ team, activity, running }: TeamPanelProps) {
 
     const facts = ['Team of ' + team.length, running ? '' : notes.length > 0 ? plural(notes.length, 'note') : '', summary].filter(Boolean).join(' · ');
 
-    const members = <Members team={team} notes={notes} who={who} running={running} panel={panel} />;
+    const members = <Members team={team} who={who} running={running} panel={panel} />;
 
     const start = activity[0]?.at ?? '';
 

@@ -45,7 +45,7 @@ import { $$cad } from '@repo/cad';
 const files = ['design.ts', 'assembly.json'] as const;
 
 // The targets are read from the checks themselves, which never change.
-const IterationMetadataZod = IterationZod.omit({ evaluation: true, objectives: true, unmeasured: true });
+const IterationMetadataZod = IterationZod.omit({ evaluation: true, objectives: true, measured: true, unmeasured: true });
 
 // The newest version of an unfinished edit that builds. It lives beside the saved design until
 // the edit ends, so neither a failed run nor a server restart loses what the user already saw.
@@ -459,7 +459,7 @@ async function getIterations(workspace: Workspace): Promise<Iteration[]> {
 
     const results: Iteration[] = [];
 
-    const sets = new Map<number, Pick<Iteration, 'objectives' | 'unmeasured'>>();
+    const sets = new Map<number, Pick<Iteration, 'objectives' | 'measured' | 'unmeasured'>>();
 
     for (const entry of entries) {
 
@@ -483,7 +483,11 @@ async function getIterations(workspace: Workspace): Promise<Iteration[]> {
 
             const { objectives, tests } = await get(workspace, checkSet);
 
-            judged = { objectives, ...(tests?.unsupported.length && { unmeasured: true }) };
+            judged = {
+                objectives,
+                ...(tests?.checks.length && { measured: { part: tests.part, driver: tests.driver } }),
+                ...(tests?.unsupported.length && { unmeasured: true }),
+            };
             sets.set(checkSet, judged);
         }
 

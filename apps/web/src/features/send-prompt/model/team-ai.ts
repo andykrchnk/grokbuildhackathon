@@ -1,4 +1,4 @@
-import type { AgentProblemCode, ConnectionStatus, ProviderId, TeamAgent, TeamProvider } from '@repo/types';
+import { MAX_WORKING, type AgentProblemCode, type ConnectionStatus, type ProviderId, type TeamAgent, type TeamProvider } from '@repo/types';
 
 import type { TeamOffers } from './team-setup.ts';
 
@@ -125,6 +125,21 @@ export function aiOf({ provider, model }: Pick<TeamAgent, 'provider' | 'model'>,
 
     // An agent on an AI of its own has the default of that one, which comes first. On the AI of the lead it has the model of the lead.
     return (picked ?? (group?.leads ? undefined : group?.options[0]))?.id ?? AS_LEAD;
+}
+
+const either = new Intl.ListFormat('en', { type: 'disjunction' });
+
+/** How many agents of a team work at the same time, in words. A small server has room for only one or two that are programs. */
+export function paceOf({ crew, programs = MAX_WORKING }: { crew: readonly TeamProvider[]; programs?: number }) {
+
+    const tools = crew.filter((ai) => ai.program);
+
+    if (!tools.length || programs >= MAX_WORKING) return 'Up to three agents work at the same time.';
+
+    if (tools.length < crew.length)
+        return 'Up to three agents work at the same time, but only ' + (programs > 1 ? 'two' : 'one') + ' of them on ' + either.format(tools.map(({ name }) => name)) + '.';
+
+    return programs > 1 ? 'Up to two agents work at the same time.' : 'This server has room for one agent at a time, so they take turns.';
 }
 
 /** Whether every word of a query is in the text, so "opus code" finds "Opus 5.6 · Claude Code". */

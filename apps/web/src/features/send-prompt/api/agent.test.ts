@@ -66,11 +66,11 @@ test('the models come with every AI that a team can run on', async (t) => {
 
     const crew = [
         { provider: 'grok-build', name: 'Grok Build', models },
-        { provider: 'claude-code', name: 'Claude Code', models: [] },
+        { provider: 'claude-code', name: 'Claude Code', models: [], program: true },
     ];
 
-    answer(t, { result: { data: { models, teams: true, additions: true, provider: 'grok-build', crew } } });
-    assert.deepEqual(await loadModels(), { models, teams: true, additions: true, provider: 'grok-build', crew });
+    answer(t, { result: { data: { models, teams: true, additions: true, provider: 'grok-build', crew, programs: 1 } } });
+    assert.deepEqual(await loadModels(), { models, teams: true, additions: true, provider: 'grok-build', crew, programs: 1 });
 
     // A server that knows nothing of teams with several of them.
     answer(t, { result: { data: { models } } });

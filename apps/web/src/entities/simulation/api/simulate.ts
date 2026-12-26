@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-import { ExperimentZod, IterationZod, VersionZod, DesignPreviewZod, SimulationResultZod } from '@repo/types';
+import { ExperimentZod, IterationZod, MeasuredPartsZod, VersionZod, DesignPreviewZod, SimulationResultZod } from '@repo/types';
 import { apiFetch } from '@/shared/api/http';
 import type { AppRouter } from '@/shared/api/router';
 
@@ -41,7 +41,10 @@ export async function replay(experimentId: string, iterationId: string, signal: 
 /** The start of the key under which every list of `history` is cached. */
 export const DESIGN_HISTORY_KEY = ['iterations'] as const;
 
-/** The designs a project went through: `items` were tested, `versions` were saved without a check. */
+/**
+ * The designs a project went through: `items` were tested, `versions` were saved without a check. `objectives` are the
+ * targets that count now, and `measured` says what they are about.
+ */
 export async function history(experimentId: string, signal: AbortSignal) {
 
     const [iterations, versions, experiment] = await Promise.all([
@@ -50,9 +53,9 @@ export async function history(experimentId: string, signal: AbortSignal) {
         read('get', { experimentId }, signal),
     ]);
 
-    const { objectives } = ExperimentZod.pick({ objectives: true }).parse(experiment);
+    const { objectives, tests: measured } = ExperimentZod.pick({ objectives: true }).extend({ tests: MeasuredPartsZod.optional() }).parse(experiment);
 
-    return { items: z.array(IterationZod).parse(iterations), versions: z.array(VersionZod).parse(versions), objectives };
+    return { items: z.array(IterationZod).parse(iterations), versions: z.array(VersionZod).parse(versions), objectives, measured };
 }
 
 /** The model of a saved iteration or version. */

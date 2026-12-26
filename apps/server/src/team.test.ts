@@ -159,6 +159,7 @@ function setup(scripts: Record<string, Script>, options: Partial<TeamHost> = {},
         review: async () => '{"ok":true}',
         signal: current.signal,
         seats: createSeats(10),
+        programs: 3,
         ...options,
     });
 
@@ -591,17 +592,30 @@ describe('team', () => {
             { name: 'Critic', role: 'reviewer', task: 'Review it', status: 'done', parts: [], focus: [] },
         ];
 
-        for (const extra of [{ seats: createSeats(1) }, { earlier }]) {
+        /** The only place goes back, and then another run has it. */
+        const full = createSeats(1);
 
-            const { team, lead } = setup({ Frame: async ({ rest }) => void (await rest('Done')) }, { chosen, ...extra }, { ownProcess: true });
+        for (const extra of [{ seats: full }, { earlier }]) {
+
+            const { team, lead } = setup(
+                {
+                    Frame: async () => {
+
+                        if ('seats' in extra) queueMicrotask(() => setTimeout(() => full.take(1), 5));
+                    },
+                },
+                { chosen, ...extra },
+                { ownProcess: true },
+            );
 
             expect((await lead('delegate', { tasks: [task('Frame')] })).isError).toBeUndefined();
+            await Bun.sleep(30);
             expect((await lead('wait_for_team')).text).not.toContain('Not started yet');
             await team.close();
         }
     });
 
-    test('teams share the places for specialists, and a specialist holds its place until it has left', async () => {
+    test('teams share the places for specialists, and one that is done keeps its place while its own team needs no other', async () => {
 
         const seats = createSeats(2);
 
@@ -617,13 +631,15 @@ describe('team', () => {
 
         expect(refused.isError).toBe(true);
         expect(refused.text).toBe(
-            'This server has room for 1 more specialist right now, and one that is done keeps its place. Start fewer, give more work to one that is done with send_message, or do the rest yourself.',
+            'This server has no room for C right now. None of these tasks has started. B can start, so call delegate again without C. Whoever is done makes room for the next one, so bring in C then.',
         );
-        expect(refused.detail).toBe('The server has room for 1 more specialist');
+        expect(refused.detail).toBe('The server has no room for C');
         expect(second.shows).toEqual([]);
 
         expect((await second.lead('delegate', { tasks: [task('C')] })).isError).toBeUndefined();
-        expect((await second.lead('delegate', { tasks: [task('B')] })).text).toContain('room for no more specialists');
+        expect((await second.lead('delegate', { tasks: [task('B')] })).text).toBe(
+            'This server has no room for B right now. Whoever is done makes room for the next one, so bring in B then.',
+        );
 
         // One has left, and one is done and can still be sent back to work.
         await Bun.sleep(30);
@@ -672,6 +688,719 @@ describe('team', () => {
         await Bun.sleep(20);
         current.abort();
         expect((await team.close()).map((item) => item.status)).toEqual(['stopped', 'stopped', 'done']);
+    });
+});
+
+describe('command line tools that take turns', () => {
+
+    const program = { ownProcess: true };
+
+    const crew = (...names: string[]): TeamAgent[] => names.map((name) => ({ name, role: name === 'Critic' ? 'reviewer' : name === 'Tester' ? 'tester' : 'modeler' }));
+
+    const done: Script = async ({ rest }) => void (await rest('Done'));
+
+    /** Counts the tools that run at the same time, from the start of each one until it has left. */
+    function count() {
+
+        let now = 0;
+
+        let most = 0;
+
+        const watch =
+            (script: Script, leaveMs = 0): Script =>
+            async (step) => {
+
+                most = Math.max(most, ++now);
+
+                try {
+
+                    await script(step);
+                    await Bun.sleep(leaveMs);
+                } finally {
+
+                    now--;
+                }
+            };
+
+        return { watch, now: () => now, most: () => most };
+    }
+
+    test('whoever is done leaves for the next one, which starts when that tool is gone', async () => {
+
+        const seats = createSeats(1);
+
+        const { watch, now, most } = count();
+
+        const slow = watch(done, 25);
+
+        const { team, lead, member, stages } = setup({ Frame: slow, Wheel: slow, Critic: slow }, { seats, chosen: crew('Frame', 'Wheel', 'Critic') }, program);
+
+        expect((await lead('delegate', { tasks: [task('Frame')] })).isError).toBeUndefined();
+        expect((await lead('wait_for_team')).text).toEndWith(
+            'Not started yet: Wheel, Critic. For a new design everyone the user put in the team gets a turn: start the next one with delegate, those who build first, and testers and reviewers once there is something to judge. For a change start those whose work it needs.',
+        );
+
+        expect((await lead('delegate', { tasks: [task('Wheel')] })).text).toContain('Wheel started');
+        // The place passes on at once, so no other run finds it free in between.
+        expect(seats.free()).toBe(0);
+        expect(member('Wheel')?.status).toBe('working');
+        expect(stages('Wheel')).toEqual([]);
+        expect(now()).toBe(1);
+
+        expect((await lead('wait_for_team')).text).toContain('Wheel is done. Report: Done');
+        expect((await lead('delegate', { tasks: [task('Critic')] })).isError).toBeUndefined();
+        expect((await lead('wait_for_team')).text).toContain('Everyone is done');
+
+        expect(most()).toBe(1);
+        expect((await team.close()).map((item) => item.status)).toEqual(['done', 'done', 'done', 'done']);
+        expect(now()).toBe(0);
+        expect(seats.free()).toBe(1);
+    });
+
+    test('one that has left comes back for a message with its task, its report and what was written, and gives way again', async () => {
+
+        const seats = createSeats(1);
+
+        const { watch, most } = count();
+
+        const messages: string[] = [];
+
+        const answers: string[] = [];
+
+        const { team, lead, member, finish, stages, shows } = setup(
+            {
+                Frame: watch(async ({ message, use, rest }) => {
+
+                    messages.push(message);
+
+                    if (messages.length === 1) return void (await rest('Frame is 3 mm thick'));
+                    answers.push((await use('send_message', { to: 'Critic', text: 'It is 4 mm now, look again' })).text);
+                    await rest('Frame is 4 mm thick');
+                }, 10),
+                Critic: watch(async ({ message, use, rest }) => {
+
+                    messages.push(message);
+
+                    if (messages.length > 2) return void (await rest('Good now'));
+                    answers.push((await use('send_message', { to: 'Frame', text: 'Make the frame 4 mm thick' })).text);
+                    expect(member('Frame')).toMatchObject({ status: 'waiting', doing: 'Waiting for a place' });
+                    await rest('One problem, sent to Frame');
+                }, 10),
+            },
+            { seats, chosen: crew('Frame', 'Critic') },
+            program,
+        );
+
+        await lead('delegate', { tasks: [task('Frame', 'modeler', ['frame'])] });
+        await lead('wait_for_team');
+        await lead('delegate', { tasks: [task('Critic')] });
+        await lead('apply_edits', { summary: 'Mark the frame', parts: ['frame'] });
+
+        const heard = await finish();
+
+        // The lead hears of every report and is not told that all are done while one of them still has to come back.
+        expect(heard.match(/is done\. Report: [^\n]+/g)).toEqual([
+            'is done. Report: One problem, sent to Frame',
+            'is done. Report: Frame is 4 mm thick',
+            'is done. Report: Good now',
+        ]);
+        expect(answers).toEqual([
+            'Sent. Frame has left to make room for others and comes back for this once you or somebody else is done. So do not wait for it: finish your other work and say in your report what has to be checked again.',
+            'Sent. Critic has left to make room for others and comes back for this once you or somebody else is done. So do not wait for it: finish your other work and say in your report what has to be checked again.',
+        ]);
+        expect(messages).toHaveLength(4);
+        expect(messages[2]).toStartWith(
+            'Build the Frame\n\nYou did this task before and were done. The files hold the design as it is now, also what others changed since. Look at them first and start nothing over.\nWhen you have fixed what a tester or reviewer asked for, tell that member with send_message, so that it checks again.\nYour report was: Frame is 3 mm thick\n',
+        );
+        // Also what changed while it was away.
+        expect(messages[2]).toContain('- Lead: Mark the frame (parts: frame). This touched your frame, so check it.');
+        expect(messages[3]).not.toContain('When you have fixed');
+        expect(messages[2]).toContain('Critic to you: Make the frame 4 mm thick');
+        // Its own letter from before, and the new one.
+        expect(messages[3]).toContain('What you and your team wrote to each other before');
+        expect(messages[3]).toContain('- You to Frame: Make the frame 4 mm thick');
+        expect(messages[3]).toContain('Frame to you: It is 4 mm now, look again');
+        expect(stages('Frame')).toEqual(['Build Frame', 'Done', 'Back to work', 'Done']);
+        expect(stages('Critic')).toEqual(['Build Critic', 'Done', 'Back to work', 'Done']);
+        expect(shows.at(-1)!.every((item) => item.doing === undefined)).toBe(true);
+        expect(most()).toBe(1);
+        await team.close();
+        expect(seats.free()).toBe(1);
+    });
+
+    test('the lead brings back one that has left, as long as somebody can make room for it', async () => {
+
+        const seats = createSeats(1);
+
+        let visits = 0;
+
+        const { team, lead, member } = setup(
+            {
+                Frame: async ({ rest }) => {
+
+                    visits++;
+                    await rest('Frame is built');
+                },
+                Wheel: done,
+                Critic: async ({ stopped }) => stopped,
+            },
+            { seats, chosen: crew('Frame', 'Wheel', 'Critic'), limits: { waitMs: 100 } },
+            program,
+        );
+
+        await lead('delegate', { tasks: [task('Frame')] });
+        await lead('wait_for_team');
+        await lead('delegate', { tasks: [task('Wheel')] });
+        await lead('wait_for_team');
+
+        // Wheel is done and gives its place back to Frame.
+        expect((await lead('send_message', { to: 'Frame', text: 'Make it wider' })).text).toBe('Sent. Frame was done and is now working on it.');
+        expect(member('Frame')?.status).toBe('working');
+        expect((await lead('wait_for_team')).text).toContain('Frame is done. Report: Frame is built');
+        expect(visits).toBe(2);
+
+        await lead('delegate', { tasks: [task('Critic')] });
+        expect((await lead('send_message', { to: 'Frame', text: 'Even wider' })).text).toBe(
+            'Sent. Frame has left to make room for others and comes back for this as soon as there is a place.',
+        );
+        expect((await lead('wait_for_team')).text).toContain('Still working: Frame (Waiting for a place), Critic');
+        await team.close();
+        expect(seats.free()).toBe(1);
+    });
+
+    test('a question to one that has left gets an answer when there is room, and is refused at once when there is none', async () => {
+
+        const seats = createSeats(1);
+
+        const { team, lead, log } = setup(
+            {
+                Frame: async ({ message, use, rest }) => {
+
+                    if (message.includes('How thick')) await use('send_message', { to: 'Lead', text: '3 mm' });
+                    await rest('Done');
+                },
+                Critic: async ({ use, rest }) => {
+
+                    const refused = await use('ask_teammate', { to: 'Frame', question: 'Which side is up?' });
+
+                    expect(refused.isError).toBe(true);
+                    expect(refused.text).toBe(
+                        'Frame has left to make room for others and cannot answer now. Go on with a sensible assumption and write it to Frame with send_message, which it reads when it comes back.',
+                    );
+                    await rest('Done');
+                },
+            },
+            { seats, chosen: crew('Frame', 'Critic') },
+            program,
+        );
+
+        await lead('delegate', { tasks: [task('Frame')] });
+        await lead('wait_for_team');
+        await lead('delegate', { tasks: [task('Critic')] });
+        await lead('wait_for_team');
+        // The question that nobody read is not shown as if it had been asked.
+        expect(log().filter((entry) => entry.kind === 'note')).toEqual([]);
+
+        expect((await lead('ask_teammate', { to: 'Frame', question: 'How thick is it?' })).text).toContain('Frame to you: 3 mm');
+        await team.close();
+        expect(seats.free()).toBe(1);
+    });
+
+    test('nobody waits for a place that belongs to another run', async () => {
+
+        const seats = createSeats(1);
+
+        const { team, lead, member, finish } = setup({ Frame: done, Wheel: async () => {} }, { seats, chosen: crew('Frame', 'Wheel', 'Critic') }, program);
+
+        await lead('delegate', { tasks: [task('Frame')] });
+        await lead('wait_for_team');
+        await lead('delegate', { tasks: [task('Wheel')] });
+        await finish();
+
+        // Wheel ended for good, and somebody else was faster.
+        expect(seats.free()).toBe(1);
+        seats.take(1);
+
+        for (const [tool, input] of [
+            ['send_message', { to: 'Frame', text: 'Make it wider' }],
+            ['ask_teammate', { to: 'Frame', question: 'How wide is it?' }],
+        ] as const)
+            expect(await lead(tool, input)).toEqual({ text: 'Frame has left to make room for others and cannot come back now. Do it yourself.', isError: true });
+
+        expect(await lead('delegate', { tasks: [task('Critic')] })).toEqual({
+            text: 'This server has no room for Critic right now. Do the work of Critic yourself.',
+            isError: true,
+            detail: 'The server has no room for Critic',
+        });
+        expect(member('Frame')?.status).toBe('done');
+        expect((await lead('wait_for_team')).text).not.toContain('Not started yet');
+        await team.close();
+        expect(seats.free()).toBe(0);
+    });
+
+    test('a place that another run gives back goes to the one that waits for it, before anybody new starts', async () => {
+
+        for (const next of ['wait_for_team', 'delegate'] as const) {
+
+            const seats = createSeats(2);
+
+            seats.take(1);
+
+            const { team, lead, member, stages } = setup(
+                { Frame: done, Wheel: async ({ stopped }) => stopped, Critic: done },
+                { seats, chosen: crew('Frame', 'Wheel', 'Critic'), limits: { waitMs: 50 } },
+                program,
+            );
+
+            await lead('delegate', { tasks: [task('Frame')] });
+            await lead('wait_for_team');
+            await lead('delegate', { tasks: [task('Wheel')] });
+            await lead('send_message', { to: 'Frame', text: 'Make it wider' });
+            expect(member('Frame')?.status).toBe('waiting');
+
+            // The other run ends.
+            seats.leave();
+
+            if (next === 'delegate') expect((await lead('delegate', { tasks: [task('Critic')] })).text).toStartWith('This server has no room for Critic right now.');
+            else expect((await lead('wait_for_team')).text).toContain('Still working: Frame');
+
+            expect(stages('Frame')).toContain('Back to work');
+            await team.close();
+            expect(seats.free()).toBe(2);
+        }
+    });
+
+    test('a tool that fails while it leaves does not touch the conversation in which its agent is back', async () => {
+
+        const seats = createSeats(2);
+
+        const { watch, most } = count();
+
+        let visits = 0;
+
+        const other = createAi(
+            {
+                Frame: watch(async ({ rest }) => {
+
+                    const first = !visits++;
+
+                    await rest('Done');
+
+                    if (!first) return;
+                    await Bun.sleep(20);
+                    throw new AgentError('The limit of your plan is used up. Try again later.', 'rate_limited');
+                }),
+            },
+            { ...program, name: 'Claude Code' },
+        );
+
+        const { team, lead, member, requests, finish, stages } = setup(
+            { Axle: done, Critic: done },
+            { seats, chosen: [{ name: 'Frame', role: 'modeler', ai: other.provider }, ...crew('Axle', 'Critic')] },
+            program,
+        );
+
+        await lead('delegate', { tasks: [task('Frame'), task('Axle')] });
+        await finish();
+        // Frame gives its place to Critic, and at once gets the one of Axle.
+        await lead('delegate', { tasks: [task('Critic')] });
+        expect((await lead('send_message', { to: 'Frame', text: 'Make it wider' })).text).toBe('Sent. Frame was done and is now working on it.');
+        await finish();
+        expect(other.requests).toHaveLength(2);
+        expect(requests).toHaveLength(2);
+        expect(most()).toBe(1);
+        expect(stages('Frame')).toEqual(['Build Frame', 'Done', 'Back to work', 'Done']);
+        expect(member('Frame')?.status).toBe('done');
+        await team.close();
+        expect(seats.free()).toBe(2);
+    });
+
+    test('a message that arrives when a tool ends for good is handed to the lead', async () => {
+
+        const passed = 'Frame has stopped before it got to its last messages. Do yourself what it was still asked for: Lead to you: Make it 4 mm';
+
+        // The tool dies while its agent is on call, and takes a moment to clean up.
+        const dying = createAi({
+            Frame: async ({ rest }) => {
+
+                await rest('Done').catch(() => {});
+                await Bun.sleep(30);
+            },
+        });
+
+        const first = setup({}, { chosen: [{ name: 'Frame', role: 'modeler', ai: dying.provider }] });
+
+        await first.lead('delegate', { tasks: [task('Frame')] });
+        await first.finish();
+        await dying.provider.cancel(dying.requests[0]!.sessionId);
+        expect((await first.lead('send_message', { to: 'Frame', text: 'Make it 4 mm' })).text).toBe('Sent. Frame was done and is now working on it.');
+        expect(await first.finish()).toContain(passed);
+        expect(dying.requests).toHaveLength(1);
+        await first.team.close();
+
+        // It writes its last report when it has been called back as often as it may.
+        const closing = Promise.withResolvers<void>();
+
+        const written = Promise.withResolvers<void>();
+
+        const second = setup({
+            Frame: async ({ rest }) => {
+
+                for (let turn = 0; turn < MAX_RETURNS; turn++) await rest('Done');
+                closing.resolve();
+                await written.promise;
+                await rest('Done for good');
+            },
+        });
+
+        await second.lead('delegate', { tasks: [task('Frame')] });
+
+        for (let turn = 0; turn < MAX_RETURNS; turn++) {
+
+            await second.finish();
+            await second.lead('send_message', { to: 'Frame', text: 'Again' });
+        }
+
+        await closing.promise;
+        expect((await second.lead('send_message', { to: 'Frame', text: 'Make it 4 mm' })).text).toBe('Sent.');
+        written.resolve();
+
+        const heard = await second.finish();
+
+        expect(heard).toContain(passed);
+        expect(heard).toContain('Frame is done. Report: Done for good');
+        await second.team.close();
+    });
+
+    test('what an agent was called back for is handed to the lead when its AI fails right away', async () => {
+
+        for (const place of ['left', 'on call'] as const) {
+
+            const seats = createSeats(1);
+
+            let visits = 0;
+
+            const { team, lead, finish } = setup(
+                {
+                    Frame: async ({ rest }) => {
+
+                        if (visits++) throw new AgentError('The limit of your plan is used up. Try again later.', 'rate_limited');
+                        await rest('Done');
+
+                        if (place === 'on call') throw new AgentError('The limit of your plan is used up. Try again later.', 'rate_limited');
+                    },
+                    Critic: async ({ use, rest }) => {
+
+                        await use('send_message', { to: 'Frame', text: 'Make it 4 mm' });
+                        await rest('One problem');
+                    },
+                },
+                { seats, chosen: crew('Frame', 'Critic') },
+                program,
+            );
+
+            await lead('delegate', { tasks: [task('Frame')] });
+            await finish();
+
+            if (place === 'left') await lead('delegate', { tasks: [task('Critic')] });
+            else await lead('send_message', { to: 'Frame', text: 'Make it 4 mm' });
+
+            const heard = await finish();
+
+            expect(heard).toContain('Frame failed.');
+            expect(heard).toContain(
+                'Frame has stopped before it got to its last messages. Do yourself what it was still asked for: ' +
+                    (place === 'left' ? 'Critic' : 'Lead') +
+                    ' to you: Make it 4 mm',
+            );
+            // It is told once, and never when the agent has worked on it.
+            expect(heard.match(/Do yourself/g)).toHaveLength(1);
+            await team.close();
+            expect(seats.free()).toBe(1);
+        }
+    });
+
+    test('a question to one that has to wait behind another one is refused at once', async () => {
+
+        const seats = createSeats(2);
+
+        seats.take(1);
+
+        const answer = Promise.withResolvers<string>();
+
+        const ask = Promise.withResolvers<void>();
+
+        const { team, lead, member } = setup(
+            {
+                Frame: done,
+                Wheel: async ({ message, rest, stopped }) => void (message.includes('You did this task before') ? await stopped : await rest('Done')),
+                Critic: async ({ use, stopped }) => {
+
+                    await ask.promise;
+                    answer.resolve((await use('ask_teammate', { to: 'Frame', question: 'Which side is up?' })).text);
+                    await stopped;
+                },
+            },
+            { seats, chosen: crew('Wheel', 'Frame', 'Critic') },
+            program,
+        );
+
+        for (const name of ['Wheel', 'Frame']) {
+
+            await lead('delegate', { tasks: [task(name)] });
+            await lead('wait_for_team');
+        }
+
+        await lead('delegate', { tasks: [task('Critic')] });
+        await lead('send_message', { to: 'Wheel', text: 'Make it wider' });
+        // The other run ends, and Wheel was first.
+        seats.leave();
+        ask.resolve();
+        expect(await answer.promise).toContain('Frame has left to make room for others and cannot answer now.');
+        expect([member('Wheel')?.status, member('Frame')?.status]).toEqual(['working', 'done']);
+        await team.close();
+        expect(seats.free()).toBe(2);
+    });
+
+    test('a lead that reads the last report in passing hears who has had no turn', async () => {
+
+        const { team, lead, member } = setup({ Frame: done, Critic: done }, { seats: createSeats(1), chosen: crew('Frame', 'Critic') }, program);
+
+        const settled = async (name: string) => {
+
+            while (member(name)?.status !== 'done') await Bun.sleep(3);
+        };
+
+        await lead('delegate', { tasks: [task('Frame')] });
+        await settled('Frame');
+
+        const news = team.inbox();
+
+        expect(news).toContain('Frame is done. Report: Done');
+        expect(news).toContain('Not started yet: Critic.');
+        // It has heard it once, which is enough.
+        expect(team.inbox()).toBeUndefined();
+
+        await lead('delegate', { tasks: [task('Critic')] });
+        await settled('Critic');
+        expect(team.inbox()).not.toContain('Not started yet');
+        await team.close();
+    });
+
+    test('whoever only waits for a place does not count as working', async () => {
+
+        const seats = createSeats(1);
+
+        const { team, lead, member } = setup(
+            { Tester: async ({ stopped }) => stopped },
+            {
+                seats,
+                chosen: [
+                    ...['Frame', 'Wheel', 'Axle'].map((name) => ({
+                        name,
+                        role: 'modeler' as const,
+                        ai: createAi({ [name]: name === 'Axle' ? async ({ stopped }) => stopped : done }, program).provider,
+                    })),
+                    { name: 'Tester', role: 'tester' },
+                ],
+                limits: { waitMs: 50 },
+            },
+        );
+
+        for (const name of ['Frame', 'Wheel', 'Axle']) {
+
+            await lead('delegate', { tasks: [task(name)] });
+
+            if (name !== 'Axle') await lead('wait_for_team');
+        }
+
+        for (const to of ['Frame', 'Wheel']) await lead('send_message', { to, text: 'Make it wider' });
+        expect([member('Frame')?.status, member('Wheel')?.status, member('Axle')?.status]).toEqual(['waiting', 'waiting', 'working']);
+
+        // It has an API key, so it needs no place.
+        expect((await lead('wait_for_team')).text).toContain('Not started yet: Tester.');
+        expect((await lead('delegate', { tasks: [task('Tester')] })).text).toStartWith('Tester started');
+        await team.close();
+        expect(seats.free()).toBe(1);
+    });
+
+    test('close to the end of the run nobody comes back, and the lead hears what is left to do', async () => {
+
+        const seats = createSeats(1);
+
+        const written = Promise.withResolvers<void>();
+
+        const refused = Promise.withResolvers<string>();
+
+        const { team, lead, member, requests } = setup(
+            {
+                Frame: done,
+                Critic: async ({ news, use, rest }) => {
+
+                    await use('send_message', { to: 'Frame', text: 'Make the frame 4 mm thick' });
+                    written.resolve();
+
+                    while (!news().includes('The run ends soon')) await Bun.sleep(3);
+                    refused.resolve((await use('send_message', { to: 'Frame', text: 'And round its edges' })).text);
+                    await rest('One problem');
+                },
+            },
+            { seats, chosen: crew('Frame', 'Critic') },
+            program,
+        );
+
+        await lead('delegate', { tasks: [task('Frame')] });
+        await lead('wait_for_team');
+        await lead('delegate', { tasks: [task('Critic')] });
+        await written.promise;
+        expect(member('Frame')?.status).toBe('waiting');
+        team.hurry();
+        expect(member('Frame')?.status).toBe('done');
+        expect((await lead('wait_for_team')).text).toContain(
+            'Frame left to make room for others and cannot come back. Do yourself what it was still asked for: Critic to you: Make the frame 4 mm thick',
+        );
+        expect(await refused.promise).toBe('Frame has left to make room for others and cannot come back now. Tell Lead what is left to do.');
+        expect((await lead('wait_for_team')).text).toContain('Everyone is done');
+        expect(requests).toHaveLength(2);
+        await team.close();
+        expect(seats.free()).toBe(1);
+    });
+
+    test('the end of the team or of the run finds nobody who starts late, and every place is free again', async () => {
+
+        for (const end of ['close', 'abort'] as const) {
+
+            const seats = createSeats(1);
+
+            const { watch, now } = count();
+
+            const { team, lead, requests } = setup(
+                {
+                    Frame: watch(done, 30),
+                    Critic: watch(async ({ use, stopped }) => {
+
+                        await use('send_message', { to: 'Frame', text: 'Make it wider' });
+                        await stopped;
+                    }),
+                    Wheel: done,
+                },
+                { seats, chosen: crew('Frame', 'Critic', 'Wheel') },
+                program,
+            );
+
+            // Frame still leaves when the team ends, so Critic has not begun.
+            await lead('delegate', { tasks: [task('Frame')] });
+            await lead('wait_for_team');
+            await lead('delegate', { tasks: [task('Critic')] });
+
+            if (end === 'abort') current.abort();
+
+            expect((await team.close()).map((item) => item.status)).toEqual([end === 'abort' ? 'stopped' : 'done', 'done', 'stopped']);
+            expect(requests).toHaveLength(1);
+            expect(now()).toBe(0);
+            expect(seats.free()).toBe(1);
+        }
+    });
+
+    test('one that still waits for a place when the team ends does not start', async () => {
+
+        const seats = createSeats(1);
+
+        const { team, lead, requests, member } = setup(
+            {
+                Frame: done,
+                Critic: async ({ use, stopped }) => {
+
+                    await use('send_message', { to: 'Frame', text: 'Make it wider' });
+                    await stopped;
+                },
+            },
+            { seats, chosen: crew('Frame', 'Critic') },
+            program,
+        );
+
+        await lead('delegate', { tasks: [task('Frame')] });
+        await lead('wait_for_team');
+        await lead('delegate', { tasks: [task('Critic')] });
+
+        while (member('Frame')?.status !== 'waiting') await Bun.sleep(3);
+        expect((await team.close()).map((item) => item.status)).toEqual(['done', 'stopped', 'stopped']);
+        expect(requests).toHaveLength(2);
+        expect(seats.free()).toBe(1);
+    });
+
+    test('whoever judged leaves before whoever built, because work goes back to the builder', async () => {
+
+        const seats = createSeats(2);
+
+        const { team, lead, requests, finish } = setup(
+            {
+                Frame: async ({ rest }) => {
+
+                    await rest('Done');
+                    await rest('Wider now');
+                },
+                Tester: done,
+                Critic: async ({ use, rest }) => {
+
+                    expect((await use('send_message', { to: 'Frame', text: 'Make it wider' })).text).toContain('was done and is now working on it');
+                    await rest('Sent to Frame');
+                },
+            },
+            { seats, chosen: crew('Frame', 'Tester', 'Critic') },
+            program,
+        );
+
+        await lead('delegate', { tasks: [task('Frame'), task('Tester')] });
+        await finish();
+        await lead('delegate', { tasks: [task('Critic')] });
+        expect(await finish()).toContain('Frame is done. Report: Wider now');
+        // Frame went on in the conversation it had.
+        expect(requests).toHaveLength(3);
+        await team.close();
+        expect(seats.free()).toBe(2);
+    });
+
+    test('two that send each other back to work come to an end', async () => {
+
+        const seats = createSeats(1);
+
+        const { watch, most } = count();
+
+        const pester =
+            (other: string): Script =>
+            async ({ use, rest }) => {
+
+                await use('send_message', { to: other, text: 'Again' });
+                await rest('Sent');
+            };
+
+        const { team, lead, requests, finish } = setup({ Frame: watch(pester('Critic')), Critic: watch(pester('Frame')) }, { seats, chosen: crew('Frame', 'Critic') }, program);
+
+        await lead('delegate', { tasks: [task('Frame')] });
+        await lead('wait_for_team');
+        await lead('delegate', { tasks: [task('Critic')] });
+        await finish();
+        expect(requests.length).toBeLessThanOrEqual(2 * (MAX_RETURNS + 1));
+        expect(requests.length).toBeGreaterThan(MAX_RETURNS);
+        expect(most()).toBe(1);
+        await team.close();
+        expect(seats.free()).toBe(1);
+    });
+
+    test('the lead knows beforehand how many can work at a time', () => {
+
+        // Other runs, the planner and the sketch have all places at the moment, which says nothing about later.
+        const about = (programs: number, chosen: TeamAgent[] | undefined, abilities: Partial<AgentProvider>) =>
+            setup({}, { seats: createSeats(0), programs, chosen }, abilities).team.tools.find((tool) => tool.name === 'delegate')!.description;
+
+        expect(about(1, crew('Frame', 'Critic'), program)).toContain(
+            'This server has room for 1 of them at a time. Start no more than that at once, and the next one when somebody is done, who then makes room.',
+        );
+        expect(about(2, undefined, program)).toContain('This server has room for 2 of them at a time.');
+
+        for (const roomy of [about(3, undefined, program), about(2, crew('Frame', 'Critic'), program), about(0, undefined, {}), about(0, crew('Frame', 'Critic'), {})])
+            expect(roomy).not.toContain('This server');
     });
 });
 
@@ -788,7 +1517,7 @@ describe('a team on several AIs', () => {
         const refused = await lead('delegate', { tasks: [task('Frame'), task('Wheel'), task('Axle')] });
 
         expect(refused).toEqual({
-            text: 'This server has no room for Wheel right now, and one that is done keeps its place. None of these tasks has started. Frame, Axle can start, so call delegate again without Wheel. Give the work of Wheel to one that is done with send_message, or do it yourself.',
+            text: 'This server has no room for Wheel right now. None of these tasks has started. Frame, Axle can start, so call delegate again without Wheel. Whoever is done makes room for the next one, so bring in Wheel then.',
             isError: true,
             detail: 'The server has no room for Wheel',
         });
@@ -798,14 +1527,10 @@ describe('a team on several AIs', () => {
         expect((await lead('delegate', { tasks: [task('Frame'), task('Axle')] })).text).toContain('Frame, Axle started');
         expect(seats.free()).toBe(0);
 
-        // Who would need a place is not worth a mention, the others are.
-        expect((await lead('wait_for_team')).text).toContain('Not started yet: Tester.');
-
-        const alone = await lead('delegate', { tasks: [task('Critic')] });
-
-        expect(alone.text).toBe(
-            'This server has no room for Critic right now, and one that is done keeps its place. Give the work of Critic to one that is done with send_message, or do it yourself.',
-        );
+        // Frame is done, so there is room for everyone who is not here yet.
+        await lead('wait_for_team');
+        expect((await lead('wait_for_team')).text).toContain('Not started yet: Wheel, Critic, Tester.');
+        expect((await lead('delegate', { tasks: [task('Critic')] })).isError).toBeUndefined();
         await team.close();
         expect(seats.free()).toBe(1);
     });
@@ -1123,6 +1848,111 @@ describe('a team on several AIs', () => {
             await team.close();
             expect(seats.free()).toBe(1);
         }
+    });
+
+    test('an AI that takes over finds the place of one that is done, once that tool has left', async () => {
+
+        const seats = createSeats(1);
+
+        const order: string[] = [];
+
+        const other = createAi({ Frame: failing() }, claude);
+
+        const { team, lead, finish, member } = setup(
+            {
+                Axle: async ({ rest }) => {
+
+                    await rest('Done');
+                    await Bun.sleep(20);
+                    order.push('Axle left');
+                },
+                Frame: async ({ rest }) => {
+
+                    order.push('Frame started');
+                    await rest('Frame is built');
+                },
+            },
+            {
+                seats,
+                chosen: [
+                    { name: 'Axle', role: 'modeler' },
+                    { name: 'Frame', role: 'modeler', ai: other.provider },
+                ],
+            },
+            { ...grok, ownProcess: true },
+        );
+
+        await lead('delegate', { tasks: [task('Axle')] });
+        await finish();
+        await lead('delegate', { tasks: [task('Frame')] });
+        expect(await finish()).toContain('Frame is done. Report: Frame is built');
+        expect(order).toEqual(['Axle left', 'Frame started']);
+        expect(member('Axle')?.status).toBe('done');
+        expect(seats.free()).toBe(0);
+        await team.close();
+        expect(seats.free()).toBe(1);
+    });
+
+    test('a place that is given back goes to the one that waits for it, and what it was asked for survives another failure', async () => {
+
+        const seats = createSeats(1);
+
+        const messages: string[] = [];
+
+        let visits = 0;
+
+        const other = createAi(
+            {
+                Frame: async ({ rest }) => {
+
+                    if (++visits === 2) throw NO_CREDIT;
+                    await rest('Frame is 3 mm thick');
+                },
+                Critic: async ({ use }) => {
+
+                    await use('send_message', { to: 'Frame', text: 'Make the frame 4 mm thick' });
+                    throw NO_CREDIT;
+                },
+            },
+            { ...claude, ownProcess: true },
+        );
+
+        // The lead has an API key, so whoever goes on with its AI needs no place.
+        const { team, lead, finish, stages } = setup(
+            {
+                Frame: async ({ message, rest }) => {
+
+                    messages.push(message);
+                    await rest('Frame is 4 mm thick');
+                },
+                Critic: done,
+            },
+            {
+                seats,
+                chosen: [
+                    { name: 'Frame', role: 'modeler', ai: other.provider },
+                    { name: 'Critic', role: 'reviewer', ai: other.provider },
+                ],
+            },
+            grok,
+        );
+
+        await lead('delegate', { tasks: [task('Frame')] });
+        await finish();
+        await lead('delegate', { tasks: [task('Critic')] });
+        expect(await finish()).toContain('Frame is done. Report: Frame is 4 mm thick');
+        expect(stages('Frame')).toEqual([
+            'Build Frame',
+            'Done',
+            'Back to work',
+            'Claude Code stopped working: The limit of your plan is used up. Try again later. Grok Build goes on with this task.',
+            'Done',
+        ]);
+        expect(messages).toEqual([expect.stringContaining('Critic to you: Make the frame 4 mm thick')]);
+        expect(messages[0]).toContain('The last it said: Frame is 3 mm thick');
+        expect(seats.free()).toBe(1);
+        await team.close();
+        expect(seats.free()).toBe(1);
     });
 
     test('without a free place for the AI of the lead the agent fails with the reason, and the lead finishes the task', async () => {

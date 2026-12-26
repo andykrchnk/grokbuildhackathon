@@ -21,6 +21,12 @@ export type SpecialistRole = z.infer<typeof SpecialistRoleZod>;
 /** Agents beside the lead in one run, which bounds its bill. */
 export const MAX_SPECIALISTS = 6;
 
+/** Agents beside the lead that work at the same time. More of them mostly wait for each other's changes to the same two files. */
+export const MAX_WORKING = 3;
+
+/** What a member does that was called back and finds no room on the server yet. */
+export const WAITS_FOR_PLACE = 'Waiting for a place';
+
 /** Letters in what the user tells one agent of the team. */
 export const AGENT_NOTE_MAX = 600;
 
@@ -70,6 +76,8 @@ export const TeamProviderZod = z.object({
     name: z.string().min(1).max(40),
     /** What its agents can use, the default first; empty when it offers no choice. */
     models: z.array(AgentModelZod),
+    /** Each of its agents is a program on the server, which has room for only a few of them. */
+    program: z.literal(true).optional(),
 });
 export type TeamProvider = z.infer<typeof TeamProviderZod>;
 
@@ -79,7 +87,7 @@ export const TeamMemberZod = z.object({
     role: TeamRoleZod,
     /** What it was asked to do, in one line. */
     task: z.string().max(400),
-    /** `waiting` needs an answer from another member; `done` can be woken by a message. */
+    /** `waiting` needs an answer from another member or a place on the server; `done` can be woken by a message. */
     status: z.enum(['working', 'waiting', 'done', 'failed', 'stopped']),
     /** The parts it is responsible for. */
     parts: z.array(IdentifierZod).max(60),

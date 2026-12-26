@@ -622,7 +622,12 @@ export function createConnections({ store, server: shared, mayUseServer = (owner
 
         const lead = inUse?.provider ?? server?.id;
 
-        const entryOf = (provider: ProviderId, models: readonly AgentModel[] = []): TeamProvider => ({ provider, name: optionOf(provider).name, models: [...models] });
+        const entryOf = (provider: ProviderId, models: readonly AgentModel[] = []): TeamProvider => ({
+            provider,
+            name: optionOf(provider).name,
+            models: [...models],
+            ...(isCli(provider) ? { program: true as const } : {}),
+        });
 
         // A tool would have to be started to be asked, so what it said when it was connected has to do. An API key has its list at hand.
         const own = [...(inUse ? [inUse] : []), ...others]

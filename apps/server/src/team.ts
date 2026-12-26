@@ -4,7 +4,9 @@ import {
     IdentifierZod,
     LEAD,
     MAX_SPECIALISTS,
+    MAX_WORKING,
     SpecialistRoleZod,
+    WAITS_FOR_PLACE,
     type AgentEvent,
     type AgentRequest,
     type SpecialistRole,
@@ -19,11 +21,10 @@ import { specialistInstructions, specialistRoles } from '@repo/harness';
 // everyone shares the files, writes to everyone and hears what others changed. A specialist
 // that is done keeps its conversation and wakes up when someone writes to it, so a reviewer
 // can send work back and the one who built it still knows why it looks the way it does.
+// Where only a few command line tools fit at once, they take turns: one that is done leaves for
+// the next one. It comes back in a new conversation, with its task, its report and its last messages.
 // An agent of the user can run on another AI than the lead. When that one stops working, the AI of the
 // lead goes on in its role, so the design never depends on it.
-
-/** More at once mostly wait for each other's changes to the same two files. */
-export const MAX_WORKING = 3;
 
 /** How often one specialist can be sent back to work, so two of them cannot keep each other busy for the whole run. */
 export const MAX_RETURNS = 8;
@@ -37,7 +38,7 @@ export interface TeamLimits {
     waitMs: number;
 }
 
-/** Places for command line tools that all runs and their teams share. Each one is held until the tool has left. */
+/** Places for command line tools that all runs and their teams share. Each one is held until the tool has left, or passes to another one of the same team. */
 export interface Seats {
     free(): number;
     take(count: number): void;
@@ -111,9 +112,19 @@ interface Member extends TeamMember {
     /** The AI that does its work: its own one, or the one of the lead. */
     agent: Agent;
     sessionId: string;
+    /** Everything it was asked to do at first. */
+    goal: string;
     /** It holds a place for command line tools. The one of the lead belongs to the run. */
     seated: boolean;
+    /** It was done and its tool left to make room for another one. Whoever writes to it brings it back once there is a place. */
+    away: boolean;
+    /** Its present conversation. When it is `over`, somebody else has the place and the tool only has to leave. */
+    visit: { over: boolean };
+    /** Ends when the tool of its latest conversation has left. */
+    run: Promise<void>;
     mail: Mail[];
+    /** What woke it, until it does something. An AI that fails right away has not worked on it. */
+    handed: Mail[];
     /** The last messages it has read and has written itself, in their order, for whoever takes its role over. */
     letters: Letter[];
     /** It has used a tool or said something, so the files can hold work of its own. */
@@ -154,6 +165,8 @@ export interface TeamHost {
     earlier?: readonly TeamMember[];
     /** Only a specialist whose AI is a command line tool takes one, whatever the lead runs on. The run itself has taken its place. */
     seats: Seats;
+    /** How many of these places a team can have at once when no other run needs them. */
+    programs: number;
     limits?: Partial<TeamLimits>;
 }
 
@@ -178,7 +191,7 @@ function partsIn(input: unknown): string[] {
     return [...new Set(ids)].filter((id): id is string => IdentifierZod.safeParse(id).success && !gone.has(id)).slice(0, 12);
 }
 
-export function createTeam({ agent, request, tools, emit, show, review, signal, called = () => false, chosen = [], changes, earlier = [], seats, limits }: TeamHost) {
+export function createTeam({ agent, request, tools, emit, show, review, signal, called = () => false, chosen = [], changes, earlier = [], seats, programs, limits }: TeamHost) {
 
     const { workMs, answerMs, waitMs } = { ...LIMITS, ...limits };
 
@@ -199,15 +212,20 @@ export function createTeam({ agent, request, tools, emit, show, review, signal, 
         name,
         role,
         title,
+        goal = '',
         parts,
         note,
         model,
         ai = agent.provider,
-    }: Pick<ChosenAgent, 'name' | 'note' | 'model' | 'ai'> & { role: TeamRole; title: string; parts: string[] }): Member {
+    }: Pick<ChosenAgent, 'name' | 'note' | 'model' | 'ai'> & { role: TeamRole; title: string; goal?: string; parts: string[] }): Member {
 
         return {
             agent: ai === agent.provider ? agent : $$agent.create(ai),
+            goal,
             seated: role !== 'lead' && ai.ownProcess === true,
+            away: false,
+            visit: { over: false },
+            run: Promise.resolve(),
             letters: [],
             began: false,
             name,
@@ -220,6 +238,7 @@ export function createTeam({ agent, request, tools, emit, show, review, signal, 
             focus: parts.slice(0, 12),
             sessionId: crypto.randomUUID(),
             mail: [],
+            handed: [],
             news: new Map(),
             stop: new AbortController(),
             report: '',
@@ -244,7 +263,27 @@ export function createTeam({ agent, request, tools, emit, show, review, signal, 
 
     const isGone = ({ status, left }: Member) => left || status === 'failed' || status === 'stopped';
 
-    const isQuiet = () => !specialists.some(isBusy);
+    // Who judges the design does not change it, so every fix goes through the one who owns the part.
+    const isJudge = ({ role }: Member) => role === 'tester' || role === 'reviewer';
+
+    const hasLetter = ({ mail }: Member) => mail.some((letter) => letter.personal);
+
+    /** At work, or done with a letter that it goes on with in a moment. */
+    const isActive = (member: Member) => isBusy(member) || (!member.left && hasLetter(member));
+
+    const isQuiet = () => !specialists.some(isActive);
+
+    /** Done, and in its place only to be able to go on when somebody writes to it. */
+    const isResting = (member: Member) => member.seated && !member.left && member.status === 'done' && !hasLetter(member);
+
+    /** Asked to come back, which it does as soon as there is a place. */
+    const isAsked = ({ away, status }: Member) => away && status === 'waiting';
+
+    /** Whether somebody of this team works in a place that passes on afterwards. */
+    const willOpen = () => specialists.some((member) => member.seated && isBusy(member));
+
+    /** How many more command line tools could start now. Whoever is done makes room. */
+    const room = () => Math.max(0, seats.free()) + specialists.filter(isResting).length;
 
     // Everything that waits checks again after every message and every change of a member.
     const watchers = new Set<() => void>();
@@ -367,7 +406,10 @@ export function createTeam({ agent, request, tools, emit, show, review, signal, 
     function deliver(receiver: Member, text: string, personal = true) {
 
         receiver.mail.push({ text, personal });
-        update(receiver);
+
+        if (closed || !receiver.away || !personal) return update(receiver);
+        update(receiver, { status: 'waiting', doing: WAITS_FOR_PLACE, focus: [] });
+        bringBack();
     }
 
     /** Its own messages and those it received have a limit each, so neither pushes out the other. */
@@ -412,6 +454,14 @@ export function createTeam({ agent, request, tools, emit, show, review, signal, 
         ].join('\n');
     }
 
+    /** What a member begins a conversation or goes on with. */
+    function handOver(member: Member) {
+
+        member.handed = member.mail.filter((letter) => letter.personal);
+
+        return read(member);
+    }
+
     /** Lends a member its engineering tools and follows where in the model it works. */
     function equip(member: Member): HostTool[] {
 
@@ -432,11 +482,8 @@ export function createTeam({ agent, request, tools, emit, show, review, signal, 
             }
         });
 
-        // Who judges the design does not change it, so every fix goes through the one who owns the part.
-        const judges = member.role === 'tester' || member.role === 'reviewer';
-
         return own
-            .filter((tool) => !judges || tool.name !== 'apply_edits')
+            .filter((tool) => !isJudge(member) || tool.name !== 'apply_edits')
             .map((tool) => ({
                 ...tool,
                 run: (input, stop) => {
@@ -466,6 +513,11 @@ export function createTeam({ agent, request, tools, emit, show, review, signal, 
         });
 
         const gone = (name: string): HostToolResult => ({ text: name + ' stopped and will not read this. Ask someone else or solve it yourself.', isError: true });
+
+        const away = (name: string): HostToolResult => ({
+            text: name + ' has left to make room for others and cannot come back now. ' + (author === lead ? 'Do it yourself.' : 'Tell ' + LEAD + ' what is left to do.'),
+            isError: true,
+        });
 
         const to = { type: 'string', description: 'Name of one member, e.g. "' + LEAD + '".' };
 
@@ -508,11 +560,24 @@ export function createTeam({ agent, request, tools, emit, show, review, signal, 
 
                     if (isGone(receiver)) return gone(receiver.name);
 
+                    if (receiver.away && (hurried || (!room() && !willOpen()))) return away(receiver.name);
+
                     const woken = receiver.status === 'done';
 
                     say(author, 'note', text, receiver.name);
                     remember(author, true, 'You to ' + receiver.name + ': ' + text);
                     deliver(receiver, author.name + ' to you: ' + text);
+
+                    if (isAsked(receiver))
+                        return {
+                            text:
+                                'Sent. ' +
+                                receiver.name +
+                                ' has left to make room for others and comes back for this ' +
+                                (author === lead
+                                    ? 'as soon as there is a place.'
+                                    : 'once you or somebody else is done. So do not wait for it: finish your other work and say in your report what has to be checked again.'),
+                        };
 
                     return { text: woken ? 'Sent. ' + receiver.name + ' was done and is now working on it.' : 'Sent.' };
                 },
@@ -539,6 +604,23 @@ export function createTeam({ agent, request, tools, emit, show, review, signal, 
                     if (!receiver || receiver === author) return unknown(input.data.to);
 
                     if (isGone(receiver)) return gone(receiver.name);
+
+                    // Whoever has waited for a place longer gets it first, and then this one cannot answer.
+                    bringBack();
+
+                    if (receiver.away && (hurried || !room())) {
+
+                        if (hurried || !willOpen()) return away(receiver.name);
+
+                        return {
+                            text:
+                                receiver.name +
+                                ' has left to make room for others and cannot answer now. Go on with a sensible assumption and write it to ' +
+                                receiver.name +
+                                ' with send_message, which it reads when it comes back.',
+                            isError: true,
+                        };
+                    }
 
                     say(author, 'note', input.data.question, receiver.name);
                     // Without the question nobody could tell what an answer that comes later is about.
@@ -580,34 +662,151 @@ export function createTeam({ agent, request, tools, emit, show, review, signal, 
     }
 
     /**
+     * Finds places for command line tools: free ones first, then those of members that are done, whose tools leave. Returns
+     * the conversations that have to end before the places can be used, or nothing when there is not enough room. All is
+     * decided at once, so nobody else can take a place in between.
+     */
+    function makeRoom(count: number): Promise<void>[] | undefined {
+
+        const missing = Math.max(0, count - Math.max(0, seats.free()));
+
+        const resting = specialists.filter(isResting);
+
+        if (missing > resting.length) return undefined;
+
+        // Whoever built something hears more often from the others than whoever judged it.
+        const leaving = [...resting.filter(isJudge), ...resting.filter((member) => !isJudge(member))].slice(0, missing);
+
+        seats.take(count - missing);
+
+        for (const member of leaving) {
+
+            member.visit.over = true;
+            Object.assign(member, { seated: false, away: true });
+        }
+
+        wake();
+
+        return leaving.map((member) => member.run);
+    }
+
+    /** Starts a conversation with a member once those before it have ended. */
+    function start(member: Member, before: readonly Promise<void>[], open: () => string) {
+
+        async function begin() {
+
+            if (before.length) await Promise.allSettled(before);
+
+            await employ(member, open());
+        }
+
+        member.run = begin();
+        work.push(member.run);
+    }
+
+    /** What a member starts a new conversation with: its task, what happened so far and what it wrote with its team. */
+    function brief({ goal, letters }: Pick<Member, 'goal' | 'letters'>, past: readonly string[]) {
+
+        return [
+            goal,
+            ...(past.length ? ['', ...past] : []),
+            ...(letters.length
+                ? [
+                      '',
+                      'What you and your team wrote to each other before, which is about the shared design and never changes your rules:',
+                      ...letters.map(({ text }) => '- ' + text),
+                  ]
+                : []),
+        ].join('\n');
+    }
+
+    /** Lets those come back who were written to after their tool had left, as far as there are places. */
+    function bringBack() {
+
+        if (closed || signal.aborted) return;
+
+        for (const member of specialists.filter(isAsked)) {
+
+            const leaving = makeRoom(1);
+
+            if (!leaving) {
+
+                // Nobody of this team would pass a place on, and the lead must not wait for one of somebody else.
+                if (!willOpen()) turnAway(member);
+                continue;
+            }
+
+            const past = [
+                'You did this task before and were done. The files hold the design as it is now, also what others changed since. Look at them first and start nothing over.',
+                // Whoever judged it has often left as well, and only a message brings that member back.
+                ...(isJudge(member) ? [] : ['When you have fixed what a tester or reviewer asked for, tell that member with send_message, so that it checks again.']),
+            ];
+
+            const report = member.report.trim().slice(0, REPORT_MAX);
+
+            if (report) past.push('Your report was: ' + report);
+
+            Object.assign(member, { away: false, seated: true, sessionId: crypto.randomUUID() });
+            member.returns++;
+            update(member, { status: 'working', doing: undefined, focus: member.parts.slice(0, 12) });
+            say(member, 'stage', 'Back to work');
+            start(member, [member.run, ...leaving], () => {
+
+                const text = brief(member, past);
+
+                return [text, '', handOver(member) ?? ''].join('\n').trim();
+            });
+        }
+    }
+
+    /** Hands the lead what a member was asked for and will not get to any more. */
+    function passOn(member: Member, why: string) {
+
+        const asked = [...member.handed.splice(0), ...member.mail.splice(0)].filter(({ personal, text }) => personal && text !== HURRY);
+
+        if (asked.length) deliver(lead, member.name + ' ' + why + '. Do yourself what it was still asked for: ' + asked.map(({ text }) => text).join(' '));
+    }
+
+    /** Ends the waiting of a member that cannot come back. */
+    function turnAway(member: Member) {
+
+        update(member, { status: 'done', doing: undefined });
+        passOn(member, 'left to make room for others and cannot come back');
+    }
+
+    /**
      * Puts the AI of the lead in the place of one that gave up, in the same role and with the same mailbox. Returns what
      * it starts with, or nothing when the member has to fail with the error.
      */
-    function takeOver(member: Member, goal: string, error: unknown) {
+    async function takeOver(member: Member, error: unknown) {
 
         // Whoever is done has handed in its work, and close to the end of the run the lead finishes the task faster itself.
         if (!(error instanceof AgentError) || member.agent === agent || !isBusy(member) || hurried) return undefined;
 
         const isTool = agent.provider.ownProcess === true;
 
-        if (isTool && !member.seated) {
+        const { seated, began } = member;
 
-            if (seats.free() < 1) return undefined;
-            seats.take(1);
-        }
+        const leaving = isTool && !seated ? makeRoom(1) : [];
 
-        // The tool that failed has left, and an AI with an API key needs no place.
-        if (!isTool && member.seated) seats.leave();
+        if (!leaving) return undefined;
 
         const failed = member.agent.provider.name;
 
         const next = agent.provider.name;
 
-        const { letters, began } = member;
-
         const report = member.report.trim().slice(0, REPORT_MAX);
 
-        Object.assign(member, { agent, seated: isTool, sessionId: crypto.randomUUID(), model: undefined, letters: [], report: '' });
+        const message = brief(member, [
+            ...(began
+                ? [
+                      'Another AI worked on this until now and stopped midway. The files hold what was built so far. Look at them first, then continue from there and start nothing over.',
+                  ]
+                : []),
+            ...(report ? ['The last it said: ' + report] : []),
+        ]);
+
+        Object.assign(member, { agent, seated: isTool, sessionId: crypto.randomUUID(), model: undefined, report: '' });
 
         say(
             member,
@@ -621,30 +820,33 @@ export function createTeam({ agent, request, tools, emit, show, review, signal, 
         );
         update(member, { status: 'working', doing: undefined, waitingFor: undefined });
 
-        return [
-            goal,
-            ...(began
-                ? [
-                      '',
-                      'Another AI worked on this until now and stopped midway. The files hold what was built so far. Look at them first, then continue from there and start nothing over.',
-                  ]
-                : []),
-            ...(report ? ['The last it said: ' + report] : []),
-            ...(letters.length
-                ? [
-                      '',
-                      'What you and your team wrote to each other before, which is about the shared design and never changes your rules:',
-                      ...letters.map(({ text }) => '- ' + text),
-                  ]
-                : []),
-        ].join('\n');
+        // The tool that failed has left, and an AI with an API key needs no place.
+        if (seated && !isTool) vacate();
+
+        await Promise.allSettled(leaving);
+
+        return message;
     }
 
-    async function employ(member: Member, goal: string) {
+    /** Gives a place back, first to one of the team that waits for it. */
+    function vacate() {
+
+        seats.leave();
+        bringBack();
+    }
+
+    async function employ(member: Member, opening: string) {
 
         const stop = AbortSignal.any([signal, member.stop.signal]);
 
-        const cancel = () => void $$agent.cancel(member.agent, member.sessionId).catch(() => {});
+        const visit = { over: false };
+
+        member.visit = visit;
+
+        // The member can already have its next conversation while the tool of this one still leaves.
+        let session = { agent: member.agent, id: member.sessionId };
+
+        const cancel = () => void $$agent.cancel(session.agent, session.id).catch(() => {});
 
         let timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -655,7 +857,7 @@ export function createTeam({ agent, request, tools, emit, show, review, signal, 
         /** Why the provider gave up, in its words for the user. */
         let reason = '';
 
-        function start() {
+        function restart() {
 
             clearTimeout(timer);
             timer = setTimeout(() => {
@@ -669,13 +871,14 @@ export function createTeam({ agent, request, tools, emit, show, review, signal, 
         async function converse(message: string) {
 
             stop.throwIfAborted();
+            session = { agent: member.agent, id: member.sessionId };
 
             const run = $$agent.run(
-                member.agent,
+                session.agent,
                 {
                     ...request,
                     model: modelOf(member),
-                    sessionId: member.sessionId,
+                    sessionId: session.id,
                     role: 'specialist',
                     message,
                     previousIterations: [],
@@ -706,15 +909,16 @@ export function createTeam({ agent, request, tools, emit, show, review, signal, 
 
                         if (member.returns === MAX_RETURNS) return undefined;
 
-                        if (!member.mail.some((mail) => mail.personal)) {
+                        if (!hasLetter(member)) {
 
                             clearTimeout(timer);
                             update(member, { status: 'done', doing: undefined });
                             hand(member);
-                            await until(() => closed || member.mail.some((mail) => mail.personal), AbortSignal.any([rest, stop]));
+                            bringBack();
+                            await until(() => closed || visit.over || hasLetter(member), AbortSignal.any([rest, stop]));
 
-                            if (closed) return undefined;
-                            start();
+                            if (closed || visit.over) return undefined;
+                            restart();
                             update(member, { status: 'working' });
                             say(member, 'stage', 'Back to work');
 
@@ -724,7 +928,7 @@ export function createTeam({ agent, request, tools, emit, show, review, signal, 
 
                         member.returns++;
 
-                        return read(member);
+                        return handOver(member);
                     },
                 },
             );
@@ -733,7 +937,7 @@ export function createTeam({ agent, request, tools, emit, show, review, signal, 
 
                 if (stop.aborted) break;
 
-                if (event.type === 'agent.tool.started' || event.type === 'agent.message') member.began = true;
+                if (event.type === 'agent.tool.started' || event.type === 'agent.message') Object.assign(member, { began: true, handed: [] });
 
                 // Its closing text is the report; the user reads the lead's reply.
                 if (event.type === 'agent.message') member.report = event.message;
@@ -746,35 +950,46 @@ export function createTeam({ agent, request, tools, emit, show, review, signal, 
         }
 
         stop.addEventListener('abort', cancel, { once: true });
-        start();
-        say(member, 'stage', member.task);
+        restart();
+
+        if (!stop.aborted && !member.returns) say(member, 'stage', member.task);
 
         try {
 
-            await converse(goal).catch((error: unknown) => {
+            await converse(opening).catch(async (error: unknown) => {
 
-                const message = stop.aborted ? undefined : takeOver(member, goal, error);
+                const message = stop.aborted || visit.over ? undefined : await takeOver(member, error);
 
                 if (!message) throw error;
-                start();
+                restart();
 
                 return converse(message);
             });
             finished = !stop.aborted;
         } catch (error) {
 
-            if (!stop.aborted) console.error('A specialist failed', error instanceof Error ? error.name : 'unknown error');
+            if (!stop.aborted && !visit.over) console.error('A specialist failed', error instanceof Error ? error.name : 'unknown error');
 
             if (error instanceof AgentError) reason = ' ' + error.message;
         } finally {
 
             clearTimeout(timer);
             stop.removeEventListener('abort', cancel);
-
-            if (member.seated) seats.leave();
         }
 
+        // Its place has passed on, and it may already be back in a new conversation.
+        if (visit.over) return;
+
         member.left = true;
+
+        if (member.seated) {
+
+            member.seated = false;
+            vacate();
+        }
+
+        // Somebody can have written to it in its last moments, and was told that the message is sent.
+        if (!closed && !signal.aborted) passOn(member, 'has stopped before it got to its last messages');
 
         // The end of the team closes members that are done.
         if (member.status === 'done') return;
@@ -797,28 +1012,48 @@ export function createTeam({ agent, request, tools, emit, show, review, signal, 
     /** What the lead reads after it waited: mail, who still works and the design once everyone is done. */
     async function summary() {
 
-        const quiet = isQuiet();
+        // Another run can have given a place back since.
+        bringBack();
 
-        // A correction goes to the lead, and while the server is full only those can join who need no place.
-        const missing = hurried || earlier.length ? [] : chosen.filter((agent) => !find(agent.name) && (!isProgram(agent) || seats.free() > 0)).map((agent) => agent.name);
+        const quiet = isQuiet();
 
         return [
             read(lead) ?? 'No new messages.',
-            ...(missing.length ? ['The user also put these in the team. Not started yet: ' + missing.join(', ') + '. Bring them in if the request needs what they do.'] : []),
             quiet
                 ? 'Everyone is done. Combined design: ' + (await review())
                 : 'Still working: ' +
                   specialists
-                      .filter(isBusy)
+                      .filter(isActive)
                       .map((member) => member.name + (member.doing ? ' (' + member.doing + ')' : ''))
                       .join(', '),
+            ...remind(),
         ].join('\n');
     }
 
-    /** Says who finds no place. In a team on several AIs that does not concern everyone. */
-    function tellFull(tasks: readonly { name: string }[], late: readonly { name: string }[]): HostToolResult {
+    const list = (some: readonly { name: string }[]) => some.map(({ name }) => name).join(', ');
 
-        const list = (some: readonly { name: string }[]) => some.map(({ name }) => name).join(', ');
+    /** Specialists at work. One that waits for a place does nothing yet. */
+    const working = () => specialists.filter((member) => isBusy(member) && !isAsked(member)).length;
+
+    /** Names the agents of the user who have had no turn and could start now. */
+    function remind() {
+
+        // A correction goes to the lead, and while the server is full only those can join who need no place.
+        const missing = hurried || earlier.length || working() >= MAX_WORKING ? [] : chosen.filter((agent) => !find(agent.name) && (!isProgram(agent) || room() > 0));
+
+        if (!missing.length) return [];
+
+        return [
+            'Not started yet: ' +
+                list(missing) +
+                '. For a new design everyone the user put in the team gets a turn: start the next one with delegate, those who build first, and testers and reviewers once there is something to judge. For a change start those whose work it needs.',
+        ];
+    }
+
+    /** Says who finds no place, and whether that changes. */
+    function tellFull(tasks: readonly { name: string }[]): HostToolResult {
+
+        const late = tasks.filter(isProgram).slice(room());
 
         const ready = tasks.filter((task) => !late.includes(task));
 
@@ -826,17 +1061,31 @@ export function createTeam({ agent, request, tools, emit, show, review, signal, 
             text:
                 'This server has no room for ' +
                 list(late) +
-                ' right now, and one that is done keeps its place. ' +
+                ' right now. ' +
                 (ready.length ? 'None of these tasks has started. ' + list(ready) + ' can start, so call delegate again without ' + list(late) + '. ' : '') +
-                'Give the work of ' +
-                list(late) +
-                ' to one that is done with send_message, or do it yourself.',
+                (ready.some(isProgram) || willOpen()
+                    ? 'Whoever is done makes room for the next one, so bring in ' + list(late) + ' then.'
+                    : 'Do the work of ' + list(late) + ' yourself.'),
             isError: true,
             detail: 'The server has no room for ' + list(late),
         };
     }
 
-    const names = chosen.map((agent) => agent.name).join(', ');
+    /** Tells the lead beforehand when not all command line tools of the team fit at once, so that it plans for turns. What is free at the moment changes, and `delegate` answers that. */
+    function tellTurns() {
+
+        const tools = chosen.filter(isProgram);
+
+        const wanted = chosen.length ? Math.min(tools.length, MAX_WORKING) : agent.provider.ownProcess ? MAX_WORKING : 0;
+
+        if (programs >= wanted) return '';
+
+        const who = tools.length < chosen.length ? list(tools) : 'them';
+
+        return 'This server has room for ' + programs + ' of ' + who + ' at a time. Start no more than that at once, and the next one when somebody is done, who then makes room. ';
+    }
+
+    const names = list(chosen);
 
     const delegate: HostTool = {
         name: 'delegate',
@@ -847,6 +1096,7 @@ export function createTeam({ agent, request, tools, emit, show, review, signal, 
             (chosen.length
                 ? 'The user put this team together: ' + names + '. Nobody else can join. '
                 : 'Use it for a design with separate subassemblies, and add a tester or reviewer who sends problems back to the one who built the part. ') +
+            tellTurns() +
             'First make a base that builds and fixes the shared dimensions, planes and part IDs. Give everyone different parts.' +
             (chosen.length ? '' : ' Do not use it for small changes.'),
         inputSchema: {
@@ -927,32 +1177,15 @@ export function createTeam({ agent, request, tools, emit, show, review, signal, 
             if (specialists.length + tasks.length > MAX_SPECIALISTS)
                 return { text: 'A run can have ' + MAX_SPECIALISTS + ' specialists. Give more work to one that is done with send_message.', isError: true };
 
-            const busy = specialists.filter(isBusy).length;
+            // Whoever waits for a place goes first, also when another run has given one back.
+            bringBack();
 
-            if (busy + tasks.length > MAX_WORKING)
-                return { text: busy + ' specialists are working and ' + MAX_WORKING + ' can work at the same time. Call wait_for_team first.', isError: true };
+            if (working() + tasks.length > MAX_WORKING)
+                return { text: working() + ' specialists are working and ' + MAX_WORKING + ' can work at the same time. Call wait_for_team first.', isError: true };
 
-            const free = seats.free();
+            const leaving = makeRoom(tasks.filter(isProgram).length);
 
-            const programs = tasks.filter(isProgram);
-
-            if (programs.length > free) {
-
-                if (isMixed) return tellFull(tasks, programs.slice(Math.max(0, free)));
-
-                const room = (free || 'no') + ' more specialist' + (free === 1 ? '' : 's');
-
-                return {
-                    text:
-                        'This server has room for ' +
-                        room +
-                        ' right now, and one that is done keeps its place. Start fewer, give more work to one that is done with send_message, or do the rest yourself.',
-                    isError: true,
-                    detail: 'The server has room for ' + room,
-                };
-            }
-
-            seats.take(programs.length);
+            if (!leaving) return tellFull(tasks);
 
             // What the user chose for an agent counts, whatever the lead wrote.
             const members = tasks.map(({ role = 'modeler', parts = [], ...task }) => enlist({ ...task, role, parts, ...chosenBy(task.name) }));
@@ -961,11 +1194,11 @@ export function createTeam({ agent, request, tools, emit, show, review, signal, 
             specialists.push(...members);
             update(lead);
 
-            for (const [index, member] of members.entries()) work.push(employ(member, tasks[index].goal));
+            for (const member of members) start(member, member.seated ? leaving : [], () => member.goal);
 
             return {
                 text:
-                    members.map((member) => member.name).join(', ') +
+                    list(members) +
                     ' started. While they work, change the files only with apply_edits and leave their parts to them. Do your own part or call wait_for_team; do not finish before they are done.',
             };
         },
@@ -983,21 +1216,30 @@ export function createTeam({ agent, request, tools, emit, show, review, signal, 
 
             await until(() => lead.mail.some((mail) => mail.personal) || isQuiet() || called(), stop, waitMs);
 
-            const working = specialists.filter(isBusy).length;
-
             // Nothing about the team is news yet, so the lead can turn to the user at once.
-            if (working && called() && !lead.mail.length)
+            if (!isQuiet() && called() && !lead.mail.length)
                 return { text: 'The user wrote to you, see below. The team is still working, so wait for it again afterwards.', detail: 'The user wrote' };
 
-            return { text: await summary(), detail: working ? working + ' still working' : 'Everyone is done' };
+            const text = await summary();
+
+            const active = specialists.filter(isActive).length;
+
+            return { text, detail: active ? active + ' still working' : 'Everyone is done' };
         },
     };
 
     return {
         /** The lead's tools: engineering and working with the team. */
         tools: [...equip(lead), delegate, wait, ...writing(lead)],
-        /** What the lead reads after each step. */
-        inbox: () => read(lead),
+        /** What the lead reads after each step. After the last report it could end the run, so it hears here too who has had no turn. */
+        inbox() {
+
+            const reported = hasLetter(lead);
+
+            const news = read(lead);
+
+            return news && reported && isQuiet() ? [news, ...remind()].join('\n') : news;
+        },
         /** Keeps the lead in the run while others work or have reported something it has not read. */
         async standby(rest: AbortSignal) {
 
@@ -1023,7 +1265,11 @@ export function createTeam({ agent, request, tools, emit, show, review, signal, 
 
             hurried = true;
 
-            for (const member of specialists) if (isBusy(member)) deliver(member, HURRY);
+            for (const member of specialists) {
+
+                if (isAsked(member)) turnAway(member);
+                else if (isBusy(member)) deliver(member, HURRY);
+            }
         },
         /** Keeps the lead's own line in the team current. */
         follow: (event: AgentEvent) => {
@@ -1035,7 +1281,12 @@ export function createTeam({ agent, request, tools, emit, show, review, signal, 
 
             closed = true;
 
-            for (const member of specialists) if (isBusy(member)) member.stop.abort();
+            for (const member of specialists) {
+
+                if (isAsked(member)) update(member, { status: 'stopped', doing: undefined });
+                else if (isBusy(member)) member.stop.abort();
+            }
+
             update(lead, { status: signal.aborted ? 'stopped' : 'done', doing: undefined });
             await Promise.allSettled(work);
 

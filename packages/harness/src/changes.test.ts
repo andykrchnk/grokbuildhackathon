@@ -417,6 +417,11 @@ test('a later size judges the later design, and the earlier design keeps its ver
             [2, true, 140],
         ],
     );
+    // Each says which part its targets are about, so that nobody takes them for the whole design.
+    assert.deepEqual(
+        second.iterations.map(({ measured }) => measured),
+        Array(2).fill({ part: bookEnd.part, driver: null }),
+    );
 
     for (const { id } of second.iterations) assert.equal((await $$harness.evaluate(second.context, id)).passed, true);
 });

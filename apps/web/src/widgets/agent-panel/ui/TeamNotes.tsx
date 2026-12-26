@@ -237,7 +237,7 @@ export function Conversation({ notes, due, who, start }: ConversationProps) {
     );
 }
 
-export const states: Record<TeamMember['status'], string> = { working: 'Working', waiting: 'Waiting for an answer', done: 'Done', failed: 'Failed', stopped: 'Stopped' };
+export const states: Record<TeamMember['status'], string> = { working: 'Working', waiting: 'Waiting', done: 'Done', failed: 'Failed', stopped: 'Stopped' };
 
 /** A dot while a member is at it, a sign once it is not: the shape says it without the color. */
 export function StatusSign({ status }: { status: TeamMember['status'] }) {

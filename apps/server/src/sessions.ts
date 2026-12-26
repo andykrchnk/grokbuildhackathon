@@ -8,6 +8,7 @@ import { TRPCError } from '@trpc/server';
 
 import {
     LEAD,
+    MAX_WORKING,
     SketchPartZod,
     TestPlanZod,
     DesignFormatError,
@@ -205,6 +206,9 @@ export function createSessions(
     const canSteer = (provider: AgentProvider | undefined) => Boolean(provider?.hostTools && sandbox?.compile);
 
     const seats = createSeats(maxTools);
+
+    /** How many command line tools a team can have at once. The lead takes one of the places itself where it is such a tool. */
+    const programsBeside = (lead?: AgentProvider) => Math.min(MAX_WORKING, maxTools - (lead?.ownProcess ? 1 : 0));
 
     // One run per design and a few in total, whoever started them.
     const active = new Map<
@@ -905,6 +909,7 @@ export function createSessions(
                 earlier: roster,
                 limits: limits.team,
                 seats,
+                programs: programsBeside(provider),
                 called: additions.waiting,
                 tools: (member, changed) =>
                     member === LEAD
@@ -1760,7 +1765,14 @@ export function createSessions(
 
         const provider = await providerOf(user);
 
-        return { models: provider?.models ?? [], teams: canSteer(provider), additions: canSteer(provider) };
+        const teams = canSteer(provider);
+
+        return {
+            models: provider?.models ?? [],
+            teams,
+            additions: teams,
+            ...(teams ? { programs: programsBeside(provider) } : {}),
+        };
     }
 
     /** The agents a user set up, each with the provider it runs on where that is not the one of the lead. Refuses what they cannot run on. */

@@ -135,11 +135,13 @@ const ModelsZod = z.object({
     additions: z.boolean().default(false),
     provider: ProviderIdZod.optional(),
     crew: z.array(TeamProviderZod).default([]),
+    programs: z.int().optional(),
 });
 
 /**
  * Models the design agent can run, default first and empty when the provider offers no choice, whether it can lead a team, and whether
  * a run reads messages while it works. `provider` is the one in use and `crew` lists every connected one that agents of a team can run on.
+ * `programs` is how many of these agents fit on the server at once, where they are programs that run there.
  */
 export function loadModels() {
 

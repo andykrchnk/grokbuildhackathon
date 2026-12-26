@@ -825,6 +825,7 @@ describe('several tools of one user', () => {
             ['claude-code', 'Claude Code', 'sonnet'],
             ['grok-build', 'Grok Build', 'grok-4.7'],
         ]);
+        expect(members.every((member) => member.program)).toBe(true);
         expect(await starts()).toEqual(before);
         expect(looks).toBe(looked);
 

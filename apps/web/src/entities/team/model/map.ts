@@ -101,7 +101,7 @@ export function linksOf(team: readonly TeamMember[], notes: readonly Note[]): Li
 
     for (const member of team) {
 
-        const name = waitsFor(member, notes);
+        const name = waitsFor(member);
 
         const known = name === undefined ? undefined : link(member.name, name);
 
