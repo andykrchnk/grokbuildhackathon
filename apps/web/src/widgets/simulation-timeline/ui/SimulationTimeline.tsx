@@ -1,11 +1,24 @@
-import { useLayoutEffect, useState } from 'react';
+import { useLayoutEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Check, ChevronDown, Pause, Play, RotateCcw, X } from 'lucide-react';
 
 import { useConversation, type Review } from '@/features/send-prompt';
-import type { Iteration, Objective } from '@repo/types';
+import type { Iteration, MeasuredParts, Objective } from '@repo/types';
 import { savedId, useAssembly } from '@/entities/assembly';
-import { DESIGN_HISTORY_KEY, useSimulation, playback, history, replay, revisionPreview, simulate, SimulationBusyError, StalePreviewError, speeds } from '@/entities/simulation';
+import {
+    DESIGN_HISTORY_KEY,
+    useSimulation,
+    groupChecks,
+    isSameCheck,
+    playback,
+    history,
+    replay,
+    revisionPreview,
+    simulate,
+    SimulationBusyError,
+    StalePreviewError,
+    speeds,
+} from '@/entities/simulation';
 import { Tool } from '@/shared/components/tool';
 import { Elevated } from '@/shared/lib/elevated';
 import { typeClass } from '@/shared/lib/size-context';
@@ -110,6 +123,8 @@ export function SimulationTimeline({ experimentId, stacked = false, className }:
     // A tested design keeps the targets it was judged by, also after the user changed them.
     const objectives = current?.objectives ?? checks?.objectives ?? [];
 
+    const measured = current?.objectives ? current.measured : checks?.measured;
+
     const unavailable = iterations.isError && Boolean(iteration || checksReady);
 
     if (!model && !objectives.length && !unavailable) return null;
@@ -135,6 +150,7 @@ export function SimulationTimeline({ experimentId, stacked = false, className }:
                             <Requirements
                                 key={iteration ?? experiment}
                                 objectives={objectives}
+                                measured={measured}
                                 current={current}
                                 previous={checks?.items[at - 1]}
                                 live={liveTime !== undefined}
@@ -290,6 +306,7 @@ function revealFailure(node: HTMLDivElement | null) {
 /** What the design has to meet: the targets before a run, then what was measured. A failed check opens with its reason and moment. */
 function Requirements({
     objectives,
+    measured,
     current,
     previous,
     live,
@@ -297,6 +314,7 @@ function Requirements({
     stacked,
 }: {
     objectives: readonly Objective[];
+    measured?: MeasuredParts;
     current?: Iteration;
     previous?: Iteration;
     live: boolean;
@@ -315,6 +333,11 @@ function Requirements({
     const highlight = useAssembly((state) => state.select);
 
     const evaluation = live ? undefined : current?.evaluation;
+
+    const names = useMemo(() => new Map(model?.assembly.groups.flatMap((group) => group.components).map(({ id, name }) => [id, name])), [model]);
+
+    // A reviewer can have found the measured part under another ID than the one planned before there was a design.
+    const groups = groupChecks(objectives, measured && ((playable && result?.binding) || measured), names);
 
     const [expanded, setExpanded] = useState(() => !current || !stacked);
 
@@ -347,105 +370,117 @@ function Requirements({
                         {compare ? 'Hide comparison' : 'Compare with previous'}
                     </button>
                 )}
-                {objectives.map((o) => {
+                {groups.map(({ about, objectives }) => (
+                    <div key={about ?? ''} role="group" aria-label={about}>
+                        {about && <p className="truncate pt-1 text-muted-foreground">{about}</p>}
+                        {objectives.map((o) => {
 
-                    const metric = evaluation?.metrics.find((m) => m.metric === o.metric && m.unit === o.unit);
+                            const metric = evaluation?.metrics.find((m) => m.metric === o.metric && m.unit === o.unit);
 
-                    const failure = evaluation && !evaluation.passed ? evaluation.failures.find((f) => f.objectiveId === o.id) : undefined;
+                            const failure = evaluation && !evaluation.passed ? evaluation.failures.find((f) => f.objectiveId === o.id) : undefined;
 
-                    const name = o.metric.replace(/([A-Z])/g, ' $1').replace(/^./, (c) => c.toUpperCase());
+                            const name = o.metric.replace(/([A-Z])/g, ' $1').replace(/^./, (c) => c.toUpperCase());
 
-                    const target = (o.operator === 'atLeast' ? '≥ ' : '≤ ') + formatValue(o.target, o.unit);
+                            const target = (o.operator === 'atLeast' ? '≥ ' : '≤ ') + formatValue(o.target, o.unit);
 
-                    const prior = previous?.evaluation.metrics.find((m) => m.metric === o.metric && m.unit === o.unit);
+                            const prior = isSameCheck(o.metric, current?.measured, previous?.measured)
+                                ? previous?.evaluation.metrics.find((m) => m.metric === o.metric && m.unit === o.unit)
+                                : undefined;
 
-                    const time = failure?.time ?? (result ? result.config.steps * result.config.timeStep : undefined);
+                            const time = failure?.time ?? (result ? result.config.steps * result.config.timeStep : undefined);
 
-                    const ids = failure?.parts?.length ? failure.parts : [result?.binding?.part ?? result?.config.trackPartId];
+                            const ids = failure?.parts?.length ? failure.parts : [result?.binding?.part ?? result?.config.trackPartId];
 
-                    const parts = ids.filter((id): id is string => !!id && !!model?.parts.some((p) => p.id === id));
+                            const parts = ids.filter((id): id is string => !!id && !!model?.parts.some((p) => p.id === id));
 
-                    const row = (
-                        <>
-                            <span className="truncate">{name}</span>
-                            <span className={evaluation ? 'text-muted-foreground' : 'ml-auto'}>{target}</span>
-                            {evaluation && (
-                                <span className="ml-auto flex items-center gap-1">
-                                    {metric ? formatValue(metric.value, metric.unit) : '—'}
-                                    {failure ? (
-                                        <X aria-label="Failed" className="size-3.5" color={badgeColors.red} />
-                                    ) : (
-                                        metric && <Check aria-label="Passed" className="size-3.5" color={badgeColors.green} />
-                                    )}
-                                </span>
-                            )}
-                        </>
-                    );
-
-                    return (
-                        <div key={o.id} className="tabular-nums">
-                            {failure ? (
-                                <button
-                                    type="button"
-                                    aria-expanded={opened === o.id}
-                                    className="flex min-h-7 w-full items-center gap-2 rounded text-left whitespace-nowrap hover:bg-hover"
-                                    onClick={() => {
-
-                                        if (opened === o.id) {
-
-                                            setOpened(undefined);
-
-                                            return;
-                                        }
-
-                                        setOpened(o.id);
-
-                                        if (playable && time !== undefined) {
-
-                                            playback.inspect(time);
-
-                                            if (parts[0]) highlight(parts[0]);
-                                        }
-                                    }}
-                                >
-                                    {row}
-                                    <ChevronDown className={opened === o.id ? 'size-3 rotate-180' : 'size-3'} />
-                                </button>
-                            ) : (
-                                <div className="flex min-h-7 items-center gap-2 whitespace-nowrap">{row}</div>
-                            )}
-                            {compare && evaluation && previous && (
-                                <div className="pb-1 text-right text-muted-foreground">
-                                    Previous {prior ? formatValue(prior.value, prior.unit) : '—'}
-                                    {prior && metric && (
-                                        <span className="ml-2">
-                                            Change {metric.value > prior.value ? '+' : ''}
-                                            {formatValue(metric.value - prior.value, o.unit)}
+                            const row = (
+                                <>
+                                    <span className="truncate">{name}</span>
+                                    <span className={evaluation ? 'text-muted-foreground' : 'ml-auto'}>{target}</span>
+                                    {evaluation && (
+                                        <span className="ml-auto flex items-center gap-1">
+                                            {metric ? formatValue(metric.value, metric.unit) : '—'}
+                                            {failure ? (
+                                                <X aria-label="Failed" className="size-3.5" color={badgeColors.red} />
+                                            ) : (
+                                                metric && <Check aria-label="Passed" className="size-3.5" color={badgeColors.green} />
+                                            )}
                                         </span>
                                     )}
-                                </div>
-                            )}
-                            {failure && opened === o.id && (
-                                <div ref={revealFailure} className="mb-1 rounded-lg bg-hover p-2 leading-relaxed">
-                                    <p className="break-words">{failure.reason}</p>
-                                    {playable && time !== undefined && (
-                                        <div className="mt-1 flex flex-wrap items-center gap-2">
-                                            <button type="button" className="underline underline-offset-2" onClick={() => playback.inspect(time)}>
-                                                {failure.time === undefined ? 'Replay end' : 'Checked at'} {time.toFixed(2)} s
-                                            </button>
-                                            {failure.phase && <span>{failure.phase}</span>}
-                                            {parts.map((id) => (
-                                                <button type="button" key={id} className="max-w-full truncate rounded border px-1.5 hover:bg-hover" onClick={() => highlight(id)}>
-                                                    {id}
-                                                </button>
-                                            ))}
+                                </>
+                            );
+
+                            return (
+                                <div key={o.id} className="tabular-nums">
+                                    {failure ? (
+                                        <button
+                                            type="button"
+                                            aria-expanded={opened === o.id}
+                                            className="flex min-h-7 w-full items-center gap-2 rounded text-left whitespace-nowrap hover:bg-hover"
+                                            onClick={() => {
+
+                                                if (opened === o.id) {
+
+                                                    setOpened(undefined);
+
+                                                    return;
+                                                }
+
+                                                setOpened(o.id);
+
+                                                if (playable && time !== undefined) {
+
+                                                    playback.inspect(time);
+
+                                                    if (parts[0]) highlight(parts[0]);
+                                                }
+                                            }}
+                                        >
+                                            {row}
+                                            <ChevronDown className={opened === o.id ? 'size-3 rotate-180' : 'size-3'} />
+                                        </button>
+                                    ) : (
+                                        <div className="flex min-h-7 items-center gap-2 whitespace-nowrap">{row}</div>
+                                    )}
+                                    {compare && evaluation && previous && (
+                                        <div className="pb-1 text-right text-muted-foreground">
+                                            Previous {prior ? formatValue(prior.value, prior.unit) : '—'}
+                                            {prior && metric && (
+                                                <span className="ml-2">
+                                                    Change {metric.value > prior.value ? '+' : ''}
+                                                    {formatValue(metric.value - prior.value, o.unit)}
+                                                </span>
+                                            )}
+                                        </div>
+                                    )}
+                                    {failure && opened === o.id && (
+                                        <div ref={revealFailure} className="mb-1 rounded-lg bg-hover p-2 leading-relaxed">
+                                            <p className="break-words">{failure.reason}</p>
+                                            {playable && time !== undefined && (
+                                                <div className="mt-1 flex flex-wrap items-center gap-2">
+                                                    <button type="button" className="underline underline-offset-2" onClick={() => playback.inspect(time)}>
+                                                        {failure.time === undefined ? 'Replay end' : 'Checked at'} {time.toFixed(2)} s
+                                                    </button>
+                                                    {failure.phase && <span>{failure.phase}</span>}
+                                                    {parts.map((id) => (
+                                                        <button
+                                                            type="button"
+                                                            key={id}
+                                                            className="max-w-full truncate rounded border px-1.5 hover:bg-hover"
+                                                            onClick={() => highlight(id)}
+                                                        >
+                                                            {id}
+                                                        </button>
+                                                    ))}
+                                                </div>
+                                            )}
                                         </div>
                                     )}
                                 </div>
-                            )}
-                        </div>
-                    );
-                })}
+                            );
+                        })}
+                    </div>
+                ))}
             </div>
         </section>
     );

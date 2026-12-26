@@ -4,7 +4,7 @@ import { IdentifierZod } from './common.ts';
 import { CompiledDesignZod, DesignSourceZod } from './design.ts';
 import { SimulationConfigZod, SimulationResultZod } from './simulation.ts';
 import { EnvironmentZod } from './environment.ts';
-import { AnyObjectivesZod, CheckSetInfoZod, EvaluationResultZod, TestPlanZod } from './evaluation.ts';
+import { AnyObjectivesZod, CheckSetInfoZod, EvaluationResultZod, MeasuredPartsZod, TestPlanZod } from './evaluation.ts';
 
 export const TaskZod = z.object({ simulation: SimulationConfigZod.optional(), requirements: z.string().trim().min(1) });
 export type Task = z.infer<typeof TaskZod>;
@@ -24,6 +24,8 @@ export const IterationZod = z.object({
     checkSet: z.int().min(2).optional(),
     /** The targets of those checks. */
     objectives: AnyObjectivesZod.optional(),
+    /** What those targets are about. A reviewer can have found the parts under other IDs, which the simulation then says. */
+    measured: MeasuredPartsZod.optional(),
     /** Whether they left a requirement of that time unmeasured. */
     unmeasured: z.boolean().optional(),
 });

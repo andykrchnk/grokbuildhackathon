@@ -67,6 +67,16 @@ export const testUnits = {
     period: 's',
 } as const;
 
+/** What a check is about where that is not the measured part of its plan: the part that drives it, or the whole design. */
+export const testSubjects: Partial<Record<keyof typeof testUnits, 'driver' | 'design'>> = {
+    turns: 'driver',
+    reverseTravel: 'driver',
+    partCount: 'design',
+    jointGap: 'design',
+    motorTorque: 'design',
+    motorWork: 'design',
+};
+
 const TestMetricZod = z.enum(Object.keys(testUnits) as (keyof typeof testUnits)[]);
 
 const TargetZod = z.number().min(-1e6).max(1e6);
@@ -77,6 +87,10 @@ const UnsupportedZod = z.string().trim().min(1).max(240);
 
 /** Which part a test follows, about which axis, and what drives it. */
 const measuredShape = { part: IdentifierZod, axis: z.enum(['x', 'y', 'z']), driver: IdentifierZod.nullable() };
+
+/** The parts the checks of a plan are about. */
+export const MeasuredPartsZod = z.object({ part: IdentifierZod, driver: IdentifierZod.nullable() });
+export type MeasuredParts = z.infer<typeof MeasuredPartsZod>;
 
 export const TestPlanZod = z
     .strictObject({
