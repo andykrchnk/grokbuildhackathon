@@ -51,8 +51,8 @@ import {
     useEnhancePrompt,
     sendPrompt,
     useSuggestions,
+    useTeam,
     useTeamChoice,
-    useTeamSetup,
     type ChatTurn,
     type ToolStep,
 } from '@/features/send-prompt';
@@ -168,7 +168,7 @@ function TeamSwitch({ disabled }: { disabled: boolean }) {
 
     const team = useTeamChoice((state) => state.team);
 
-    const agents = useTeamSetup((state) => state.agents);
+    const { data: agents = [] } = useTeam();
 
     if (!teams) return null;
 

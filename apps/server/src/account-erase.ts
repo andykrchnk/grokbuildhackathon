@@ -1,5 +1,6 @@
 import { eraseContent, type EraseFrom } from './design-erase.ts';
 import { $$designs } from './designs.ts';
+import { $$savedTeams } from './saved-teams.ts';
 
 import type { AccountId, Accounts } from './accounts.ts';
 import type { Connections } from './connections.ts';
@@ -31,6 +32,7 @@ export function createAccountEraser({ accounts, places, sessions, connections, .
         await places.close(account);
         await sessions?.stopOf(account);
         await connections?.forgetUser(account);
+        await $$savedTeams.erase({ db, user: account });
 
         for (const design of await $$designs.allOf({ db, workspace: account })) await eraseContent(from, design);
 

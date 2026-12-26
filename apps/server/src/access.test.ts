@@ -30,6 +30,8 @@ const NEED_NO_DESIGN = [
     'connection.useServer',
     'design.create',
     'design.list',
+    'team.get',
+    'team.save',
 ];
 
 /** The router keeps every procedure under its full path. */

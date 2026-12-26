@@ -2,13 +2,8 @@ import { create } from 'zustand';
 
 import { MAX_SPECIALISTS, TeamSetupZod, type AgentModel, type ProviderId, type SpecialistRole, type TeamAgent, type TeamProvider } from '@repo/types';
 
-// Relative so node:test can load this module without the @/ alias.
-import { personalSettings } from '../../../shared/lib/personal-settings.ts';
-
-// The agents a person put in the team. Every run with the Team switch on works with exactly
+// Who is in the team, as the person sets it up. Every run with the Team switch on works with exactly
 // these; without any the lead chooses who joins.
-
-const key = personalSettings.agents;
 
 /** In the order in which they make the most of a small team: one who builds and one who judges come first. */
 const suggestions: readonly (readonly [SpecialistRole, string])[] = [
@@ -17,29 +12,6 @@ const suggestions: readonly (readonly [SpecialistRole, string])[] = [
     ['mechanism', 'Mechanic'],
     ['tester', 'Tester'],
 ];
-
-/** What this browser has kept. Anything that is no team, as from another version of the app, counts as none. */
-export function parseAgents(kept: string | null | undefined): TeamAgent[] {
-
-    try {
-
-        return TeamSetupZod.safeParse(JSON.parse(kept ?? '')).data ?? [];
-    } catch {
-
-        return [];
-    }
-}
-
-function read() {
-
-    try {
-
-        return parseAgents(localStorage.getItem(key));
-    } catch {
-
-        return [];
-    }
-}
 
 /** What the lead and the agents of a team can run on, as the server said it last. */
 export interface TeamOffers {
@@ -51,36 +23,8 @@ export interface TeamOffers {
     crew: readonly TeamProvider[];
 }
 
-interface TeamSetupState {
-    /** As the person saved them, also with an AI that is not connected now. */
-    agents: readonly TeamAgent[];
-    /** Undefined until the server has answered. */
-    offers?: TeamOffers;
-}
-
-export const useTeamSetup = create<TeamSetupState>(() => ({ agents: read() }));
-
-// Every tab works with the team that was saved last.
-if (typeof window !== 'undefined')
-    window.addEventListener('storage', (event) => {
-
-        if (event.key === key || event.key === null) useTeamSetup.setState({ agents: read() });
-    });
-
-/** Keeps who is in the team; nobody means that the lead chooses. */
-export function saveAgents(agents: readonly TeamAgent[]) {
-
-    useTeamSetup.setState({ agents });
-
-    try {
-
-        if (agents.length) localStorage.setItem(key, JSON.stringify(agents));
-        else localStorage.removeItem(key);
-    } catch {
-
-        // Private mode or a full quota: the team still applies for this visit.
-    }
-}
+/** For what runs outside of React. Undefined until the server has answered. */
+export const useTeamOffers = create<{ offers?: TeamOffers }>(() => ({}));
 
 const isTaken = (name: string, others: readonly TeamAgent[]) => others.some((other) => other.name.trim().toLowerCase() === name.toLowerCase());
 
@@ -168,9 +112,9 @@ export function keepOffered(agents: readonly TeamAgent[], offers: TeamOffers): r
 }
 
 /** The team as it can run now. What was saved stays, so an AI that is connected again has its agents back. */
-export function currentAgents(): readonly TeamAgent[] {
+export function ableToRun(agents: readonly TeamAgent[]): readonly TeamAgent[] {
 
-    const { agents, offers } = useTeamSetup.getState();
+    const { offers } = useTeamOffers.getState();
 
     return offers ? keepOffered(agents, offers) : agents;
 }

@@ -126,8 +126,8 @@ export function DeleteAccountDialog({ username, name, provider, open, onClose }:
                     {/* Somebody can have one account with Google and another one with GitHub. */}
                     <DialogTitle className="pr-8 wrap-anywhere">Delete the account “{name}”?</DialogTitle>
                     <DialogDescription>
-                        You sign in to it with {serviceNames[provider]}. This deletes its projects, conversations, models and AI connection for good. Nobody can bring them back.
-                        Your {serviceNames[provider]} account itself does not change.
+                        You sign in to it with {serviceNames[provider]}. This deletes its projects, conversations, models, team of agents and AI connection for good. Nobody can
+                        bring them back. Your {serviceNames[provider]} account itself does not change.
                     </DialogDescription>
                 </DialogHeader>
                 {again ? <SignInAgain provider={provider} onClose={close} /> : <DeleteForm remove={remove} username={username} onClose={close} />}

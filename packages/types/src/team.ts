@@ -70,6 +70,16 @@ export const TeamSetupZod = z
         }
     });
 
+/** The team that a person keeps for all their projects. */
+export const SavedTeamZod = z.object({
+    /** Absent as long as none was ever saved. An empty one was: it leaves to the lead who joins. */
+    agents: TeamSetupZod.optional(),
+});
+export type SavedTeam = z.infer<typeof SavedTeamZod>;
+
+export const SaveTeamInputZod = z.object({ agents: TeamSetupZod });
+export type SaveTeamInput = z.infer<typeof SaveTeamInputZod>;
+
 /** An AI that agents of a team can run on. */
 export const TeamProviderZod = z.object({
     provider: ProviderIdZod,

@@ -7,7 +7,7 @@ import { AGENT_MODELS_KEY } from '../../../shared/api/queries.ts';
 import { personalSettings } from '../../../shared/lib/personal-settings.ts';
 import { loadModels } from '../api/agent.ts';
 
-import { useTeamSetup } from './team-setup.ts';
+import { useTeamOffers } from './team-setup.ts';
 
 const key = personalSettings.model;
 
@@ -77,7 +77,7 @@ export function useAgentModels() {
 
         const { models, provider, crew } = query.data;
 
-        useTeamSetup.setState({ offers: { models, provider, crew } });
+        useTeamOffers.setState({ offers: { models, provider, crew } });
     }, [query.data]);
 
     return {

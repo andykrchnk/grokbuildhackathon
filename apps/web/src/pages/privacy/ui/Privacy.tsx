@@ -47,10 +47,11 @@ export function Privacy() {
                             ask for your email address and never sees your password.
                         </p>
                         <p>
-                            It also keeps your projects, conversations and models, and the AI connection you choose. API keys are stored encrypted. If you use Grok Build, Claude
-                            Code or Codex, its sign-in is kept in a private folder on the server, which is not encrypted. It is deleted when you remove the connection or delete
-                            your account, but not when you only switch to another AI. Grok Build also keeps a copy of each conversation there, which is deleted as soon as it has
-                            finished its work. Everything else that Claude Code and Codex write there is deleted before and after each run.
+                            It also keeps your projects, conversations and models, the agents in your team with your notes for them, and the AI connection you choose. API keys are
+                            stored encrypted. If you use Grok Build, Claude Code or Codex, its sign-in is kept in a private folder on the server, which is not encrypted. It is
+                            deleted when you remove the connection or delete your account, but not when you only switch to another AI. Grok Build also keeps a copy of each
+                            conversation there, which is deleted as soon as it has finished its work. Everything else that Claude Code and Codex write there is deleted before and
+                            after each run.
                         </p>
                         <p>
                             To stop attacks, the server remembers the internet address of sign-ins for up to an hour. Railway, which runs the server, also logs the internet
@@ -79,8 +80,8 @@ export function Privacy() {
                             account.
                         </p>
                         <p>
-                            To delete everything, open the account menu and choose Delete account. Your account, projects, conversations, models and AI connection are then erased
-                            for good. Backups of the database can hold a copy for some time after that.
+                            To delete everything, open the account menu and choose Delete account. Your account, projects, conversations, models, team of agents and AI connection
+                            are then erased for good. Backups of the database can hold a copy for some time after that.
                         </p>
                         <p>Projects of a team account belong to the team. They stay when a person leaves, and the person who runs the server can bring back a deleted one.</p>
                     </Section>

@@ -21,6 +21,9 @@ export interface Identity {
     workspace: Workspace;
 }
 
+/** What belongs to a person is filed under this while nobody signs in. No user name can look like it. */
+export const EVERYBODY = '*';
+
 export interface Caller extends Storage {
     db?: Db;
     workspace: Workspace;

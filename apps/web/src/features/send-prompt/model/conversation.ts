@@ -2,7 +2,7 @@ import { useEffect } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { create } from 'zustand';
 
-import { CHAT_MESSAGE_MAX, type Addition, type ChatMessage, type DesignPreview, type DesignRecord, type TeamMember } from '@repo/types';
+import { CHAT_MESSAGE_MAX, type Addition, type ChatMessage, type DesignPreview, type DesignRecord, type TeamAgent, type TeamMember } from '@repo/types';
 import { useAssembly } from '@/entities/assembly';
 import { DESIGN_HISTORY_KEY, history as loadIterations, playback, revisionPreview } from '@/entities/simulation';
 import { useRefreshDesign } from '@/entities/workspace';
@@ -15,8 +15,9 @@ import { useModelChoice, useTeamChoice } from './models.ts';
 import { advanceProgress, type RunProgress } from './progress.ts';
 import { createRun, receive, replyText, replyTools, rebase, startSession, type RunState } from './reconcile.ts';
 import { applyViewport, resultForIteration, rewindTo, noteEngineering, type DesignResult } from './results.ts';
+import { latestTeam } from './saved-team.ts';
 import { sketchQueue } from './sketches.ts';
-import { currentAgents } from './team-setup.ts';
+import { ableToRun } from './team-setup.ts';
 
 import type { ChatTurn, TurnAddition } from './turns.ts';
 
@@ -87,6 +88,9 @@ function say(notice: string) {
 
 /** Refreshes server state (history, design link) after a run; set by useDesignConversation. */
 let refreshServer: (designId: string) => void = () => {};
+
+/** Who is in the person's team; set by useDesignConversation and kept for a message that is on its way when its page closes. */
+let askTeam = (): Promise<readonly TeamAgent[]> => Promise.reject(new ChatError('Could not load your team. Try again.'));
 
 /**
  * Give up on a run after this long without events. A run can take 45 minutes and be quiet
@@ -718,14 +722,17 @@ async function send(text: string, clientMessageId: string) {
         // A linked experiment can be watched before sending, so no event is missed.
         if (state.experimentId) await listen(current, state.experimentId);
 
-        const agents = currentAgents();
+        const { team } = useTeamChoice.getState();
+
+        // Saved with the account, so it has to be here before a run may start without it.
+        const agents = team ? ableToRun(await askTeam()) : [];
 
         const result = await sendMessage({
             designId,
             clientMessageId,
             message: text,
             model: useModelChoice.getState().model,
-            ...(useTeamChoice.getState().team ? { team: true, ...(agents.length ? { agents: [...agents] } : {}) } : {}),
+            ...(team ? { team: true, ...(agents.length ? { agents: [...agents] } : {}) } : {}),
         });
 
         sent = true;
@@ -929,6 +936,8 @@ export function useDesignConversation(design: DesignRecord | undefined) {
             void client.invalidateQueries({ queryKey: DESIGN_HISTORY_KEY });
             refreshDesign(id);
         };
+
+        askTeam = () => latestTeam(client);
 
         return () => {
 
