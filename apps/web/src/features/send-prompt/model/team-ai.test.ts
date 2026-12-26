@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 
 import type { AgentModel, AgentProblemCode, ConnectionStatus, ProviderId, TeamProvider } from '@repo/types';
 
-import { aiGroups, aiOf, AS_LEAD, hasWords, type AiGroup } from './team-ai.ts';
+import { aiGroups, aiOf, AS_LEAD, hasWords, paceOf, type AiGroup } from './team-ai.ts';
 
 const model = (id: string, label: string, more: Partial<AgentModel> = {}): AgentModel => ({ id, label, detail: '', ...more });
 
@@ -162,6 +162,33 @@ test('an AI with a problem stays in the list, with a hint beside its name', () =
 
         assert.deepEqual(headingsOf(options), ['Grok Build (signed out)', 'Claude Code']);
     }
+});
+
+test('a team hears how many of its agents fit on the server at once', () => {
+
+    const tool = (ai: TeamProvider): TeamProvider => ({ ...ai, program: true });
+
+    const pace = (crew: readonly TeamProvider[], programs?: number) => paceOf({ crew, programs });
+
+    const three = 'Up to three agents work at the same time.';
+
+    const oneByOne = 'This server has room for one agent at a time, so they take turns.';
+
+    assert.equal(pace([tool(grok), tool(claude)], 1), oneByOne);
+    assert.equal(pace([tool(grok)], 1), oneByOne);
+    assert.equal(pace([tool(grok), tool(claude)], 2), 'Up to two agents work at the same time.');
+    assert.equal(pace([tool(grok), tool(claude)], 3), three);
+
+    // Only programs need room, so an AI with a key is never held up.
+    assert.equal(pace([grok, tool(claude)], 1), 'Up to three agents work at the same time, but only one of them on Claude Code.');
+    assert.equal(
+        pace([tool(grok), tool(claude), { provider: 'openai', name: 'OpenAI', models: [] }], 2),
+        'Up to three agents work at the same time, but only two of them on Grok Build or Claude Code.',
+    );
+    assert.equal(pace([grok], 1), three);
+    // A server that does not say.
+    assert.equal(pace([tool(grok)]), three);
+    assert.equal(pace([]), three);
 });
 
 test('a search finds a model by its name and by the name of its AI', () => {

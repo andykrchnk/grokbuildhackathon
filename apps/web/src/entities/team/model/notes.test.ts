@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import type { ActivityEntry, TeamMember } from '@repo/types';
+import { WAITS_FOR_PLACE, type ActivityEntry, type TeamMember } from '@repo/types';
 
 import { answersDue, clockTime, groupNotes, notesOf, summarizeTeam, waitsFor } from './notes.ts';
 
@@ -78,22 +78,25 @@ test('a question is answered once', () => {
     assert.equal(notes[2]?.answers, undefined);
 });
 
-test('the team says who waits for whom; older replies leave it to the notes', () => {
+test('only a member that asked somebody waits for that one, not the lead that waits for its team or a member without a place', () => {
 
-    const notes = notesOf([note(0, 'Frame', 'Gears')]);
+    assert.equal(waitsFor(member('Frame', 'waiting', { waitingFor: 'Tester' })), 'Tester');
+    assert.equal(waitsFor(member('Frame', 'working', { waitingFor: 'Tester' })), undefined);
 
-    assert.equal(waitsFor(member('Frame', 'waiting', { waitingFor: 'Tester' }), notes), 'Tester');
-    assert.equal(waitsFor(member('Frame', 'waiting'), notes), 'Gears');
-    assert.equal(waitsFor(member('Frame', 'working', { waitingFor: 'Tester' }), notes), undefined);
-    assert.equal(waitsFor(member('Frame', 'waiting'), notesOf([note(0, 'Frame', 'Gears'), note(1, 'Gears', 'Frame')])), undefined);
-    assert.equal(waitsFor(member('Frame', 'waiting'), []), undefined);
+    for (const doing of ['Waiting for the team', WAITS_FOR_PLACE]) {
+
+        const waiting = member('Lead', 'waiting', { doing });
+
+        assert.equal(waitsFor(waiting), undefined);
+        assert.deepEqual(answersDue([waiting, member('Frame', 'done')]), []);
+    }
 });
 
 test('each member that owes an answer is named once', () => {
 
     const team = [member('Gears', 'working'), member('Frame', 'waiting', { waitingFor: 'Gears' }), member('Tester', 'waiting', { waitingFor: 'Gears' })];
 
-    assert.deepEqual(answersDue(team, []), ['Gears']);
+    assert.deepEqual(answersDue(team), ['Gears']);
 });
 
 test('the summary counts a running team and only names trouble afterwards', () => {

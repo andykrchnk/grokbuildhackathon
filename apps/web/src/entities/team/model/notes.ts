@@ -75,27 +75,13 @@ export function groupNotes(notes: readonly Note[]): NoteGroup[] {
     return groups;
 }
 
-/**
- * Whose answer a member waits for. The team says so itself; replies stored before it did
- * leave it to the last note the member wrote to someone who has not written back.
- */
-export function waitsFor(member: TeamMember, notes: readonly Note[]): string | undefined {
-
-    if (member.status !== 'waiting') return undefined;
-
-    if (member.waitingFor) return member.waitingFor;
-
-    const asked = notes.findLastIndex(({ from, to }) => from === member.name && to !== undefined);
-
-    const reader = notes[asked]?.to;
-
-    return notes.slice(asked + 1).some(({ from, to }) => from === reader && to === member.name) ? undefined : reader;
-}
+/** Whose answer a member waits for. It can also wait for the whole team or for a place on the server, which `doing` says. */
+export const waitsFor = ({ status, waitingFor }: TeamMember) => (status === 'waiting' ? waitingFor : undefined);
 
 /** The members someone waits for, in team order: their answers come next. */
-export function answersDue(team: readonly TeamMember[], notes: readonly Note[]): string[] {
+export function answersDue(team: readonly TeamMember[]): string[] {
 
-    const asked = new Set(team.map((member) => waitsFor(member, notes)));
+    const asked = new Set(team.map(waitsFor));
 
     return team.map(({ name }) => name).filter((name) => asked.has(name));
 }

@@ -10,6 +10,7 @@ import {
     checkAgents,
     chooseTeam,
     hasRoom,
+    paceOf,
     saveAgents,
     suggestAgent,
     useAgentModels,
@@ -193,8 +194,7 @@ function TeamForm({ onClose }: { onClose: () => void }) {
             <DialogHeader className="mb-0 shrink-0 px-6 pt-6 pr-14 pb-4">
                 <DialogTitle>Your team</DialogTitle>
                 <DialogDescription className="text-pretty">
-                    Who builds with the lead while Team is on, in all your projects. Each agent can run on another AI. Up to three agents work at the same time. The team is kept in
-                    this browser.
+                    Who builds with the lead while Team is on, in all your projects. Each agent can run on another AI. {paceOf(offers)} The team is kept in this browser.
                 </DialogDescription>
             </DialogHeader>
             <div className="scroll-fade flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-6 pt-1 pb-2">

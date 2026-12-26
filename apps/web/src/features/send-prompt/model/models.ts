@@ -56,7 +56,7 @@ export function chooseTeam(team: boolean) {
 
 /**
  * The models the design agent offers, default first, whether it can lead a team and whether a run reads messages while it works.
- * `provider` is what it runs on and `crew` what agents of a team can run on. A saved pick the server no longer offers is dropped.
+ * `provider` is what it runs on, `crew` what agents of a team can run on and `programs` how many of them fit on the server at once. A saved pick the server no longer offers is dropped.
  */
 export function useAgentModels() {
 
@@ -85,6 +85,7 @@ export function useAgentModels() {
         selected: models.find((option) => option.id === model) ?? models[0],
         provider: query.data?.provider,
         crew: query.data?.crew ?? [],
+        programs: query.data?.programs,
         teams: query.data?.teams ?? false,
         additions: query.data?.additions ?? false,
     };
