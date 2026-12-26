@@ -70,6 +70,7 @@ test('the lead hears whom the user put in the team, what the user told them, and
     assert.match(rules, /^- "Frame" \(modeler\)\. The user told it: Use aluminum profiles, no welding$/m);
     assert.match(rules, /^- "Critic" \(reviewer\)$/m);
     assert.match(rules, /Start nobody else/);
+    assert.match(rules, /Start the next one when somebody is done, who then makes room/);
     assert.match(rules, /This replaces every rule about building small designs and changes yourself/);
     assert.match(rules, /questions .*still need no team/);
 });

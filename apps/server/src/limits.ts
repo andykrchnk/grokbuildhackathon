@@ -35,9 +35,9 @@ export const MAX_RUNS = maxRuns(MEMORY);
 
 /**
  * Command line tools that work on designs at once: one for each run, one for each specialist of a team until the team
- * ends, and at the beginning of a run one each for the planner and the sketch beside the designer. What the server
- * itself and the waiting sign-ins take stays free. The runs always fit. On a small server a specialist works in the place
- * of another run, while the planner and the sketch leave those places free.
+ * ends or another one of it needs the place, and at the beginning of a run one each for the planner and the sketch
+ * beside the designer. What the server itself and the waiting sign-ins take stays free. The runs always fit. On a small
+ * server a specialist works in the place of another run, while the planner and the sketch leave those places free.
  */
 export const maxTools = (memory: number) => Math.max(maxRuns(memory), Math.floor((memory - 1e9 - maxClaudeSignIns(memory) * 126e6) / 450e6));
 

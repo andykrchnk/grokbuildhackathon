@@ -319,7 +319,7 @@ export const appRouter = t.router({
         preview: wholeModel
             .input(session.extend({ revision: z.int().positive() }))
             .query(({ ctx, input }) => ctx.sessions?.preview(input.experimentId, input.sessionId, input.revision) ?? null),
-        /** Models the provider of this user can run, default first; empty when it offers no choice. `teams` tells whether it can bring in specialists, `additions` whether a run reads messages while it works. */
+        /** Models the provider of this user can run, default first; empty when it offers no choice. `teams` tells whether it can bring in specialists, `additions` whether a run reads messages while it works, and `programs` how many of them that are programs on the server fit there at once. */
         models: unbound.query(async ({ ctx }) => ({
             ...((await ctx.sessions?.offers(ctx.user)) ?? { models: [], teams: false, additions: false }),
             // What agents of a team can run on, the provider in use first, which `provider` names.
