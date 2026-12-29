@@ -11,6 +11,11 @@ concurrency:
     group: verify-${{ github.ref }}
     cancel-in-progress: true
 
+env:
+    # Two jobs share the tests of a package by one pattern, so a new file is always in one of them.
+    STRENGTH_IN_HARNESS: stress-(doubts|theory)
+    STRENGTH_IN_SERVER: stress
+
 jobs:
     verify:
         name: verify (${{ matrix.name }})
@@ -28,9 +33,13 @@ jobs:
                     - name: cad
                       run: pnpm exec turbo run test --filter=@repo/cad
                     - name: harness
-                      run: pnpm exec turbo run test --filter=@repo/harness
+                      run: cd packages/harness && node --experimental-strip-types --test $(ls src/*.test.ts | grep -vE "$STRENGTH_IN_HARNESS")
+                    - name: harness strength
+                      run: cd packages/harness && node --experimental-strip-types --test $(ls src/*.test.ts | grep -E "$STRENGTH_IN_HARNESS")
                     - name: server
-                      run: pnpm exec turbo run test --filter=@repo/server
+                      run: pnpm --filter @repo/server test $(cd apps/server && find . -name '*.test.*' -not -path '*/node_modules/*' | grep -vE "$STRENGTH_IN_SERVER")
+                    - name: server strength
+                      run: pnpm --filter @repo/server test $(cd apps/server && find . -name '*.test.*' -not -path '*/node_modules/*' | grep -E "$STRENGTH_IN_SERVER")
                     - name: other tests
                       run: pnpm exec turbo run test --concurrency=1 --filter=!@repo/cad --filter=!@repo/harness --filter=!@repo/server
         steps:
