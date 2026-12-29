@@ -11,6 +11,10 @@ concurrency:
     group: verify-${{ github.ref }}
     cancel-in-progress: true
 
+env:
+    # The server tests that take the longest. Two jobs share the server by this one pattern, so a new file is in the rest.
+    SLOW_SERVER_TESTS: design-tools|stress
+
 jobs:
     verify:
         name: verify (${{ matrix.name }})
@@ -30,7 +34,9 @@ jobs:
                     - name: harness
                       run: pnpm exec turbo run test --filter=@repo/harness
                     - name: server
-                      run: pnpm exec turbo run test --filter=@repo/server
+                      run: pnpm --filter @repo/server test $(cd apps/server && ls ./src/*.test.ts | grep -vE "$SLOW_SERVER_TESTS")
+                    - name: server tools
+                      run: pnpm --filter @repo/server test $(cd apps/server && ls ./src/*.test.ts | grep -E "$SLOW_SERVER_TESTS")
                     - name: other tests
                       run: pnpm exec turbo run test --concurrency=1 --filter=!@repo/cad --filter=!@repo/harness --filter=!@repo/server
         steps:
