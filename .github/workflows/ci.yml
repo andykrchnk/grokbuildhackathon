@@ -12,8 +12,9 @@ concurrency:
     cancel-in-progress: true
 
 env:
-    # The server tests that take the longest. Two jobs share the server by this one pattern, so a new file is in the rest.
-    SLOW_SERVER_TESTS: design-tools|stress
+    # Two jobs share the tests of a package by one pattern, so a new file is always in one of them.
+    STRENGTH_IN_HARNESS: stress-(doubts|theory)
+    STRENGTH_IN_SERVER: stress
 
 jobs:
     verify:
@@ -32,11 +33,13 @@ jobs:
                     - name: cad
                       run: pnpm exec turbo run test --filter=@repo/cad
                     - name: harness
-                      run: pnpm exec turbo run test --filter=@repo/harness
+                      run: cd packages/harness && node --experimental-strip-types --test $(ls src/*.test.ts | grep -vE "$STRENGTH_IN_HARNESS")
+                    - name: harness strength
+                      run: cd packages/harness && node --experimental-strip-types --test $(ls src/*.test.ts | grep -E "$STRENGTH_IN_HARNESS")
                     - name: server
-                      run: pnpm --filter @repo/server test $(cd apps/server && ls ./src/*.test.ts | grep -vE "$SLOW_SERVER_TESTS")
-                    - name: server tools
-                      run: pnpm --filter @repo/server test $(cd apps/server && ls ./src/*.test.ts | grep -E "$SLOW_SERVER_TESTS")
+                      run: pnpm --filter @repo/server test $(cd apps/server && ls ./src/*.test.ts | grep -vE "$STRENGTH_IN_SERVER")
+                    - name: server strength
+                      run: pnpm --filter @repo/server test $(cd apps/server && ls ./src/*.test.ts | grep -E "$STRENGTH_IN_SERVER")
                     - name: other tests
                       run: pnpm exec turbo run test --concurrency=1 --filter=!@repo/cad --filter=!@repo/harness --filter=!@repo/server
         steps:
