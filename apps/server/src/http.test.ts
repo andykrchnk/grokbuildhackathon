@@ -50,7 +50,7 @@ describe('http', () => {
         expect(await response.text()).toContain('<title>App</title>');
         expect(response.headers.get('strict-transport-security')).toBe('max-age=31536000; includeSubDomains');
         expect(response.headers.get('x-frame-options')).toBe('DENY');
-        expect(response.headers.get('cache-control')).toBeNull();
+        expect(response.headers.get('cache-control')).toBe('no-cache');
 
         // Voice input needs the microphone, on this site only.
         expect(response.headers.get('permissions-policy')).toContain('microphone=(self)');

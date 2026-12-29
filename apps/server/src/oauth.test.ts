@@ -253,7 +253,8 @@ describe('signing in with a service', () => {
 
         const another = browser();
 
-        expect(await another.signIn('google', cleo)).toBe('/');
+        // The start page would show them the landing page, because the browser does not send the new cookie along this way.
+        expect(await another.signIn('google', cleo)).toBe('/sign-in');
         expect((await another.me()).username).toBe(me.username);
 
         const stranger = browser();
@@ -273,11 +274,11 @@ describe('signing in with a service', () => {
         expect(url.origin + url.pathname).toBe('https://github.com/login/oauth/authorize');
         expect(url.searchParams.has('scope')).toBe(false);
         expect(url.searchParams.get('prompt')).toBe('select_account');
-        expect(await page.comeBack(services.agree(url.href, gil))).toBe('/');
+        expect(await page.comeBack(services.agree(url.href, gil))).toBe('/sign-in');
         expect(await page.me()).toMatchObject({ name: 'gil', role: 'member', provider: 'github' });
 
         // It does not have to name itself, but a wrong name does not count.
-        expect(await page.comeBack(services.agree(await page.start('github'), gil, { iss: 'https://github.com/login/oauth' }))).toBe('/');
+        expect(await page.comeBack(services.agree(await page.start('github'), gil, { iss: 'https://github.com/login/oauth' }))).toBe('/sign-in');
         expect(await page.comeBack(services.agree(await page.start('github'), gil, { iss: GOOGLE }))).toBe('/?sign-in=refused&with=github');
     });
 
@@ -438,7 +439,7 @@ describe('a forged or broken answer', () => {
 
         const copy = browser({ cookies: new Map(page.cookies) });
 
-        expect(await page.comeBack(back)).toBe('/');
+        expect(await page.comeBack(back)).toBe('/sign-in');
         expect(await copy.comeBack(back)).toBe('/?sign-in=expired&with=google');
         expect(copy.cookies.has('tendon_session')).toBe(false);
     });
@@ -578,7 +579,7 @@ describe('the way back', () => {
 
         const { browser } = await createSite();
 
-        for (const back of ['//evil.example', '/?a=\\\\evil.example', 'https://evil.example/?a=b']) expect(await browser().signIn('google', cleo, { back })).toBe('/');
+        for (const back of ['//evil.example', '/?a=\\\\evil.example', 'https://evil.example/?a=b']) expect(await browser().signIn('google', cleo, { back })).toBe('/sign-in');
     });
 });
 
@@ -608,7 +609,7 @@ describe('starting', () => {
         const { browser: open } = await createSite({ settings: { ALLOWED_USERS: '' } });
 
         expect(await open().me()).toEqual({ error: 'Not signed in', providers: ['google', 'github'], passwords: false });
-        expect(await open().signIn('google', cleo)).toBe('/');
+        expect(await open().signIn('google', cleo)).toBe('/sign-in');
     });
 
     test('shares the limit of an address with passwords, and real sign-ins cost nothing', async () => {
@@ -617,7 +618,7 @@ describe('starting', () => {
 
         const page = browser({ address: '9.9.9.9' });
 
-        for (let i = 0; i < 15; i++) expect(await page.signIn('google', cleo)).toBe('/');
+        for (let i = 0; i < 15; i++) expect(await page.signIn('google', cleo)).toBe('/sign-in');
 
         const back = services.agree(await page.start('google'), cleo);
 
@@ -628,7 +629,7 @@ describe('starting', () => {
         expect((await page.post('/auth/oauth/start', { provider: 'google' })).status).toBe(429);
         expect((await page.post('/auth/login', { username: 'ana', password: PASSWORD })).status).toBe(429);
         // Whoever started in time still gets in.
-        expect(await waiting.comeBack(back)).toBe('/');
+        expect(await waiting.comeBack(back)).toBe('/sign-in');
         expect((await browser({ address: '8.8.8.8' }).post('/auth/oauth/start', { provider: 'google' })).status).toBe(200);
     });
 
@@ -647,7 +648,7 @@ describe('starting', () => {
 
         expect((await browser({ address: '9.9.9.9' }).post('/auth/oauth/start', { provider: 'google' })).status).toBe(429);
 
-        for (const { page, back } of people) expect(await page.comeBack(back)).toBe('/');
+        for (const { page, back } of people) expect(await page.comeBack(back)).toBe('/sign-in');
 
         expect((await browser({ address: '9.9.9.9' }).post('/auth/login', { username: 'ana', password: PASSWORD })).status).toBe(200);
     });
@@ -695,7 +696,7 @@ describe('starting', () => {
 
         const copy = browser({ address: '9.9.9.9', cookies: new Map(page.cookies) });
 
-        expect(await page.comeBack(back)).toBe('/');
+        expect(await page.comeBack(back)).toBe('/sign-in');
         expect(await copy.comeBack(back)).toBe('/?sign-in=expired&with=google');
 
         // One place was left before, and one is left now.
@@ -764,10 +765,10 @@ describe('admins', () => {
 
         const full = await createSite({ settings: { MAX_ACCOUNTS: '1' } });
 
-        expect(await full.browser().signIn('google', cleo)).toBe('/');
+        expect(await full.browser().signIn('google', cleo)).toBe('/sign-in');
         expect(await full.browser().signIn('google', dan, { back: '/?design=one' })).toBe('/?design=one&sign-in=full&with=google');
-        expect(await full.browser().signIn('google', cleo)).toBe('/');
-        expect(await full.browser().signIn('github', admin)).toBe('/');
+        expect(await full.browser().signIn('google', cleo)).toBe('/sign-in');
+        expect(await full.browser().signIn('github', admin)).toBe('/sign-in');
         expect(full.accounts()).toHaveLength(2);
 
         const member = full.browser();
@@ -778,7 +779,7 @@ describe('admins', () => {
 
         const owner = closed.browser();
 
-        expect(await owner.signIn('github', admin)).toBe('/');
+        expect(await owner.signIn('github', admin)).toBe('/sign-in');
         expect((await owner.me()).role).toBe('admin');
         expect(await closed.browser().signIn('google', cleo)).toBe('/?sign-in=full&with=google');
         expect(await closed.browser().signIn('google', dan)).toBe('/?sign-in=full&with=google');
@@ -795,15 +796,15 @@ describe('accounts', () => {
 
         const signIn = (sub: string, address: string) => browser({ address }).signIn('google', { sub });
 
-        for (let i = 0; i < 20; i++) expect(await signIn('person-' + i, '5.5.5.5')).toBe('/');
+        for (let i = 0; i < 20; i++) expect(await signIn('person-' + i, '5.5.5.5')).toBe('/sign-in');
 
         expect(await signIn('person-20', '5.5.5.5')).toBe('/?sign-in=full&with=google');
         // Those who have one still get in, and so do people elsewhere.
-        expect(await signIn('person-0', '5.5.5.5')).toBe('/');
-        expect(await signIn('person-20', '6.6.6.6')).toBe('/');
+        expect(await signIn('person-0', '5.5.5.5')).toBe('/sign-in');
+        expect(await signIn('person-20', '6.6.6.6')).toBe('/sign-in');
 
         setSystemTime(Date.now() + 61 * 60 * 1000);
-        expect(await signIn('person-21', '5.5.5.5')).toBe('/');
+        expect(await signIn('person-21', '5.5.5.5')).toBe('/sign-in');
     });
 
     test('lose their session when the service is switched off', async () => {
@@ -888,7 +889,7 @@ describe('deleting an account', () => {
         // Not before everything is gone.
         expect(await page.signIn('google', cleo, { back: '/?design=one' })).toBe('/?design=one&sign-in=deleting&with=google');
         await site.auth.accounts.finishDeletion(username);
-        expect(await page.signIn('google', cleo)).toBe('/');
+        expect(await page.signIn('google', cleo)).toBe('/sign-in');
         expect((await page.me()).username).not.toBe(username);
     });
 

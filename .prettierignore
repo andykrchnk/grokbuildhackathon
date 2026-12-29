@@ -8,3 +8,5 @@ skills-lock.json
 .agents/skills/fix-layout-shift/
 # Google compares this file with the one it handed out.
 apps/web/public/google*.html
+# The landing page comes finished, with scripts and data that are already packed.
+apps/web/public/welcome/

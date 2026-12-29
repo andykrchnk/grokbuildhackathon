@@ -7,8 +7,9 @@ import { env } from './env.ts';
  */
 export const canonical = (path: string) => new URL(path, env.VITE_SITE_URL).href;
 
-// What a chat or social network shows for a shared link. Every address gives the same
+// What a chat or social network shows for a shared link into the app. Every address gives the same
 // preview: project names stay private, because whoever builds the preview is not signed in.
+// The landing page in public/welcome brings its own.
 
 const title = env.VITE_APP_NAME + ': describe a machine, watch it get built';
 
@@ -47,26 +48,3 @@ export const shareMeta = [
     { name: 'twitter:image', content: image.url },
     { name: 'twitter:image:alt', content: image.alt },
 ];
-
-/** Tells search engines and AI tools what the site is. `public/llms.txt` says the same in more words. */
-export const structuredData = {
-    '@context': 'https://schema.org',
-    '@graph': [
-        { '@type': 'WebSite', name: env.VITE_APP_NAME, url: canonical('/'), description, inLanguage: 'en' },
-        {
-            '@type': 'WebApplication',
-            name: env.VITE_APP_NAME,
-            url: canonical('/'),
-            description,
-            image: image.url,
-            applicationCategory: 'DesignApplication',
-            operatingSystem: 'Any',
-            browserRequirements: 'Requires JavaScript and WebGL',
-            creativeWorkStatus: 'Demo',
-            dateCreated: '2026-12-18',
-            award: '1st place, Grok Build Hackathon Vienna 2026',
-            creator: ['Andy Kyrychenko', 'Nestor Mikljan', 'Samuel Uličný'].map((name) => ({ '@type': 'Person', name })),
-            sameAs: 'https://github.com/andykrchnk/grokbuildhackathon',
-        },
-    ],
-};

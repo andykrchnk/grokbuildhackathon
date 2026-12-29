@@ -350,7 +350,7 @@ const CLOSED = 'Your account is closed. The server deletes the rest by itself.';
 const gone = (browser: ReturnType<typeof openBrowser>) => ({
     next: Object.fromEntries(browser.forNextPage),
     kept: [...browser.kept.keys()],
-    left: browser.replace.mock.callCount(),
+    left: browser.replace.mock.calls.map((call) => call.arguments[0]),
 });
 
 test('a deletion names the account of the page and leaves nothing of it in the browser', async (t) => {
@@ -363,7 +363,7 @@ test('a deletion names the account of the page and leaves nothing of it in the b
     assert.equal(await remove(client), undefined);
     assert.deepEqual(server.sent, { username: ANA.username, word: 'delete' });
     assert.equal(session().data?.state, 'leaving');
-    assert.deepEqual(gone(browser), { next: { 'axial.account.deleted': 'deleted' }, kept: [], left: 1 });
+    assert.deepEqual(gone(browser), { next: { 'axial.account.deleted': 'deleted' }, kept: [], left: ['/sign-in'] });
 });
 
 test('a deletion that does not reach the account of the page finds out who is signed in now', async (t) => {
@@ -387,7 +387,7 @@ test('a deletion that broke off after the account was closed says so', async (t)
     server.erase = () => Response.json({ error: CLOSED, code: 'closed' }, { status: 500 });
     await remove(client);
 
-    assert.deepEqual(gone(browser), { next: { 'axial.account.deleted': 'closed' }, kept: [], left: 1 });
+    assert.deepEqual(gone(browser), { next: { 'axial.account.deleted': 'closed' }, kept: [], left: ['/sign-in'] });
 });
 
 test('when the answer to a deletion gets lost, the page finds out whether the account is still there', async (t) => {
@@ -411,7 +411,7 @@ test('when the answer to a deletion gets lost, the page finds out whether the ac
 
         server.answer = signedOut;
         await settle();
-        assert.deepEqual(gone(browser), { next: { 'axial.account.deleted': 'closed' }, kept: [], left: 1 });
+        assert.deepEqual(gone(browser), { next: { 'axial.account.deleted': 'closed' }, kept: [], left: ['/sign-in'] });
         // Not even for a moment does it look like a session that ran out.
         assert.ok(!seen.some((state) => state?.state === 'out'));
         t.mock.restoreAll();

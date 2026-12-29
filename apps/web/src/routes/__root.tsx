@@ -3,7 +3,7 @@ import { ClientOnly, createRootRouteWithContext, HeadContent, Outlet, Scripts } 
 import { Providers } from '@/app/providers';
 import { NotFound } from '@/pages/not-found';
 import { env } from '@/shared/config/env';
-import { shareMeta, structuredData } from '@/shared/config/share';
+import { shareMeta } from '@/shared/config/share';
 
 import type { QueryClient } from '@tanstack/react-query';
 import '@/app/styles/global.css';
@@ -15,13 +15,7 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
             { rel: 'preload', as: 'font', type: 'font/woff2', crossOrigin: 'anonymous', href: '/fonts/mona-sans-latin.woff2' },
             { rel: 'describedby', type: 'text/plain', href: '/llms.txt' },
         ],
-        meta: [
-            { charSet: 'utf-8' },
-            { name: 'viewport', content: 'width=device-width, initial-scale=1' },
-            { title: env.VITE_APP_NAME },
-            ...shareMeta,
-            { 'script:ld+json': structuredData },
-        ],
+        meta: [{ charSet: 'utf-8' }, { name: 'viewport', content: 'width=device-width, initial-scale=1' }, { title: env.VITE_APP_NAME }, ...shareMeta],
     }),
     component: Root,
     notFoundComponent: NotFound,

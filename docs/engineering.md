@@ -83,6 +83,15 @@ Sign-ins that fail or are never finished count towards one limit, 20 in 15 minut
 
 Accounts, used sign-ins, passkey challenges and the counts of all limits live in the memory of one process, so run one server per address.
 
+### Landing page
+
+On a server with a sign-in, `/` shows visitors the landing page and everybody who is signed in their projects. The landing page is made of plain files in `apps/web/public/welcome/`. They are not built, so edit them directly. `/welcome` shows it to everybody, and `/sign-in` always opens the app.
+
+- `web.ts` decides by the session cookie. A link with `design`, `experiment`, `sign-in` or `account` in its query belongs to the app. Add a new name there when the app starts to use one on `/`.
+- The cookie is strict, so the browser leaves it out when somebody comes from another site. Then a script at the top of the landing page looks for the username that the app keeps in the browser and goes on to `/sign-in`. For the same reason Google and GitHub lead back to `/sign-in`.
+- Vite and a server without a sign-in open the app at `/`. Look at the landing page under `/welcome/index.html` there.
+- Browsers keep the files in `/assets/` for a year, because their names change with them. They ask for everything else each time and get it again only when its content has changed.
+
 ### Limits for members
 
 TendonAI is a demo, and everybody shares one server and one volume. So members have limits. The numbers are in [limits.ts](../apps/server/src/limits.ts). The first two come from `DEMO_LIMITS` in `@repo/types`, because the pages name them too.

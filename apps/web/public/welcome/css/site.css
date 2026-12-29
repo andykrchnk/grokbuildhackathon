@@ -1,0 +1,271 @@
+/* TendonAI landing page. One typeface, black and white. Colour only ever means stress, passed or failed. */
+.sprite { position: absolute; }
+@font-face { font-family: "Plus Jakarta Sans"; src: url("../fonts/plus-jakarta-sans.woff2") format("woff2"); font-weight: 200 800; font-display: swap; }
+
+:root {
+  --ink: #f2f3f5; --mute: #a3a6ad; --line: rgba(242, 243, 245, .22); --ground: #000;
+  --pass: #2fe07a; --fail: #ff5a4d;
+  /* A phone with a notch keeps its rounded corners and its camera clear of the text. */
+  --top: env(safe-area-inset-top, 0px); --pad: max(clamp(20px, 4.2vw, 76px), env(safe-area-inset-left, 0px), env(safe-area-inset-right, 0px)); --bar: calc(clamp(64px, 8.4vh, 84px) + var(--top));
+  --big: clamp(2.2rem, 4vw, 3.75rem); --mid: clamp(1.5rem, 2.2vw, 2.1rem); --lead: clamp(1.1rem, 1.35vw, 1.3rem); --text: clamp(1rem, 1.12vw, 1.06rem); --small: clamp(.82rem, .92vw, .88rem);
+  --calm: cubic-bezier(.4, 0, .6, 1);
+  color-scheme: dark;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html { font-size: max(100%, min(.3vw + 9.6px, 20px)); }
+html { background: #000; -webkit-text-size-adjust: 100%; }
+/* The page holds still while a step of a scene plays, see page.js. */
+.held { overflow: hidden; overscroll-behavior: none; } .held.gutter { scrollbar-gutter: stable; } .held .pin { touch-action: none; }
+body { background: #000; color: var(--ink); font: 430 var(--text)/1.5 "Plus Jakarta Sans", system-ui, sans-serif; letter-spacing: -.011em; font-kerning: normal; -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; overflow-x: clip; }
+h1, h2, h3 { font-weight: 520; letter-spacing: -.038em; line-height: 1.03; text-wrap: balance; }
+h2 { font-size: var(--big); } h3 { font-size: var(--mid); line-height: 1.08; }
+p { text-wrap: pretty; } ul, ol { list-style: none; } i, em { font-style: normal; }
+a { color: inherit; text-decoration-color: var(--line); text-decoration-thickness: 1px; text-underline-offset: .22em; transition: text-decoration-color .2s; }
+a:hover { text-decoration-color: currentColor; }
+:focus-visible { outline: 2px solid currentColor; outline-offset: 5px; border-radius: 2px; }
+::selection { background: var(--ink); color: #000; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.skip { position: fixed; z-index: 30; left: var(--pad); top: 0; translate: 0 -120%; background: var(--ink); color: #000; padding: .6em 1em; }
+.skip:focus { translate: 0 12px; }
+.note { color: var(--mute); max-width: 34em; } .note, .pick, .prompt, .say p, .win p, .agents span { text-wrap: balance; }
+.note a, .pick a { color: var(--ink); white-space: nowrap; }
+
+/* Ordinary content comes in once, when it reaches the screen. It never waits for a script that did not load. */
+.js [data-in] { opacity: 0; transform: translateY(30px); transition: opacity .9s var(--calm), transform .7s var(--calm); }
+.js [data-in="1"] { transition-delay: .15s; } .js [data-in="2"] { transition-delay: .3s; }
+.js [data-in].seen { opacity: 1; transform: none; }
+.js:not(.ready) [data-in] { animation: arrive .9s 3s var(--calm) forwards; }
+@keyframes arrive { to { opacity: 1; transform: none; } }
+
+/* The drawing. There is one canvas, page.js puts it into the scene that is on screen. */
+#stage { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+
+/* Header. It starts as the logo in the middle of the screen, see page.js. */
+.bar { position: fixed; z-index: 10; inset: 0 0 auto; height: var(--bar); display: flex; align-items: center; justify-content: space-between; padding: var(--top) var(--pad) 0; color: var(--ink); }
+.bar::before { content: ""; position: absolute; inset: 0; background: linear-gradient(var(--ground) 82%, transparent); opacity: var(--solid, 1); z-index: -1; }
+.bar.light { --ground: #f2f3f5; color: #0b0c0e; } .bar.light::before { background: var(--ground); }
+.home { display: block; text-decoration: none; }
+.brand { display: block; height: 34px; width: auto; aspect-ratio: 555.3 / 170; overflow: visible; transform-origin: 0 0; }
+.bar nav { display: flex; gap: clamp(1.2rem, 2.4vw, 2.6rem); font-size: .9rem; font-weight: 480; }
+.bar nav a { text-decoration: none; padding: .7em 0; white-space: nowrap; }
+.bar nav a:hover, .bar nav [aria-current] { text-decoration: underline; }
+.bar .enter { pointer-events: auto; }
+
+/* Pinned scenes. The opening and the end follow the scroll. The film and the stress test play in steps, their extra height is the way from one step to the next. */
+.pin { position: relative; padding: calc(var(--bar) + 6vh) var(--pad) 8vh; }
+.js .pin { position: sticky; top: 0; height: 100vh; height: 100lvh; padding: 0; overflow: clip; }
+.hero { height: 100vh; }
+.js .hero { height: 420vh; } .js .track { height: 266vh; height: calc(100lvh + 166vh); } .js .stress { height: 150vh; height: calc(100lvh + 50vh); } .js .close { height: 200vh; }
+/* Keeps the numbers at the foot of the screen readable on the lit floor. */
+.js .film .pin::after, .js .stress .pin::after { content: ""; position: absolute; inset: auto 0 0; height: 42vh; background: linear-gradient(transparent, rgba(0, 0, 0, .5) 45%, rgba(0, 0, 0, .9) 85%, #000); }
+.pin > :not(#stage) { z-index: 1; }
+.js .pin > .text, .js .sheet > .text { position: absolute; left: var(--pad); top: calc(var(--bar) + 6vh); width: min(33rem, 42vw); z-index: 1; }
+
+/* The white blade as a picture, until the drawing is ready. It has the size and place of the drawn one. */
+.first { position: absolute; left: 50%; top: 48.5vh; top: 48.5svh; height: calc(1.1 * min(73vh, 122.6vw)); height: calc(1.1 * min(73svh, 122.6vw)); width: auto; translate: -50% -50%; }
+.live .first { opacity: 0; }
+.cue { display: none; }
+.js .cue { position: absolute; left: 50%; bottom: 2.6vh; bottom: calc(100lvh - 100svh + 2.6vh); translate: -50% 0; display: grid; justify-items: center; gap: 9px; font-size: .82rem; line-height: 1; color: var(--mute); }
+.cue i { width: 1px; height: 26px; background: linear-gradient(var(--ink), transparent); }
+
+/* The headline comes up while the logo is on its way to the corner. */
+.say { padding: 15vh var(--pad) 19vh; } .js .say { position: relative; z-index: 1; margin-top: -46vh; }
+.say h1 { font-size: clamp(2.5rem, 5.4vw, 5rem); line-height: 1.02; letter-spacing: -.04em; }
+.say p { font-size: clamp(1.15rem, 1.65vw, 1.5rem); line-height: 1.38; letter-spacing: -.02em; font-weight: 460; max-width: 31em; margin-top: 1.5em; } .say .why { color: var(--mute); margin-top: .9em; }
+
+/* How it works. Five steps, one caption for each, and bars that show how long the step still takes. */
+.film { scroll-margin-top: calc(var(--bar) + 1vh); }
+.film .text > * + * { margin-top: 3.4rem; }
+.js .film .text { display: grid; align-items: start; } .js .film .text > * { grid-area: 1 / 1; margin-top: 0; }
+.js .step { opacity: 0; visibility: hidden; translate: 0 16px; transition: opacity .26s var(--calm), translate .26s var(--calm), visibility 0s .26s; }
+.js .step.past { translate: 0 -16px; }
+.js .step.on { opacity: 1; visibility: visible; translate: 0 0; transition: opacity .5s var(--calm) .2s, translate .5s var(--calm) .2s, visibility 0s .2s; }
+.step > * + * { margin-top: 1.1em; }
+.step h3 + .note, .step h3 + .prompt { margin-top: 1.2em; }
+.film h2 { padding: 4vh var(--pad) 2vh; }
+.reel { display: none; }
+.js .reel { position: absolute; right: var(--pad); top: calc(var(--bar) + 5.5vh); display: flex; align-items: center; gap: 7px; font-size: var(--small); line-height: 1; color: var(--mute); }
+.reel i { width: 38px; height: 2px; background: linear-gradient(var(--ink), var(--ink)) 0 0 / calc(var(--fill, 0) * 100%) 100% no-repeat, rgba(242, 243, 245, .24); }
+.reel span { display: grid; justify-items: end; margin-left: 12px; } .reel span > * { grid-area: 1 / 1; font-weight: 480; transition: opacity .3s var(--calm), visibility 0s .3s; } .reel a { padding: .7em 0; margin: -.7em 0; text-decoration: none; } .reel a:hover { color: var(--ink); text-decoration: underline; }
+.reel b, .reel.next a, .reel.over span > * { opacity: 0; visibility: hidden; } .reel b { color: var(--ink); } .reel.next:not(.over) b { opacity: 1; visibility: visible; transition-delay: 0s; }
+.prompt { font-size: var(--lead); line-height: 1.38; letter-spacing: -.02em; font-weight: 460; max-width: 25em; } .prompt span { color: var(--mute); }
+.code { font-size: var(--small); max-width: 34rem; }
+.code li { display: grid; grid-template-columns: 5.4rem 1fr; gap: 1rem; padding: .62em 0; border-top: 1px solid var(--line); font-feature-settings: "tnum"; }
+.code li:last-child { border-bottom: 1px solid var(--line); } .code b { font-weight: 560; } .code span { color: var(--mute); overflow-wrap: anywhere; }
+.js .code li > * { opacity: .38; transition: opacity .4s var(--calm); } .js .code li.on > * { opacity: 1; }
+.verdict { text-wrap: balance; font-size: var(--lead); line-height: 1.35; letter-spacing: -.02em; font-weight: 500; }
+.verdict::before { content: ""; display: inline-block; width: .56em; height: .56em; border-radius: 50%; background: var(--fail); margin-right: .5em; translate: 0 -.04em; }
+.verdict[data-verdict="pass"]::before { background: var(--pass); }
+.js .verdict { opacity: 0; transition: opacity .4s var(--calm); } .js .verdict.on { opacity: 1; }
+.swap { max-width: 25rem; }
+.swap li { display: grid; grid-template-columns: 9.4rem auto auto 1fr; gap: 0 .7em; align-items: baseline; padding: .62em 0; border-top: 1px solid var(--line); font-feature-settings: "tnum"; } .swap li:last-child { border-bottom: 1px solid var(--line); }
+.swap b { font-weight: 560; } .swap span, .swap i { color: var(--mute); } .swap em { font-weight: 560; } .js .swap li > :nth-child(n + 3) { opacity: 0; transition: opacity .4s var(--calm); } .js .swap li.on > * { opacity: 1; }
+.swap em { white-space: nowrap; } .swap small { display: block; margin-top: .1em; font-weight: 420; color: var(--mute); }
+/* How long the rover bounces after one bump, before and after. Both curves are calculated from the spring, the damper and the weight on one wheel. */
+.ring { max-width: 25rem; } .ring figcaption { font-size: var(--small); color: var(--mute); } .ring svg { display: block; width: 100%; height: auto; margin-top: .5em; overflow: visible; }
+.ring path { fill: none; stroke: var(--mute); stroke-width: 1; vector-effect: non-scaling-stroke; opacity: .75; } .ring .now { stroke: var(--ink); stroke-width: 2; opacity: 1; }
+.js .ring { opacity: 0; transition: opacity .4s var(--calm); } .js .ring.on { opacity: 1; }
+@media (max-height: 700px) { .js:not(.flat) .ring { display: none; } }
+.after, .talk { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 clamp(1.4rem, 4vw, 4rem); align-items: start; padding: 0 var(--pad); }
+.after { margin-top: 5vh; } .after .note { max-width: 26em; padding-top: .15rem; }
+
+.tag { position: absolute; left: 0; top: 0; z-index: 2; font-size: .88rem; font-weight: 520; line-height: 1; white-space: nowrap; opacity: 0; display: none; transition: opacity .5s var(--calm); }
+.js .tag { display: block; } .js .tag.on { opacity: 1; }
+.tag:not(.bare) { --far: 30px; padding-left: calc(var(--far) + 8px); line-height: 1.56; }
+.tag[data-tag="lead"] { padding: 0 calc(var(--far) + 8px) 0 0 !important; }
+/* The left wheel stands at the edge of a phone, so its name is above it. */
+.tag[data-tag="wheels"] { padding: 0 0 20px !important; } .tag[data-tag="wheels"]::before { left: 50% !important; top: auto !important; bottom: 0; width: 1px !important; height: 16px !important; } .tag[data-tag="wheels"]::after { left: 50% !important; top: auto !important; bottom: -3px; margin: 0 0 0 -3px !important; }
+.tag:not(.bare)::before, .wide .agents li::before { content: ""; position: absolute; left: 0; top: .78em; width: var(--far); height: 1px; background: currentColor; }
+.tag:not(.bare)::after, .wide .agents li::after { content: ""; position: absolute; left: -3px; top: .78em; width: 7px; height: 7px; margin-top: -3px; border-radius: 50%; background: currentColor; }
+.tag[data-tag="lead"]::before, .wide [data-agent="lead"]::before, .wide [data-agent="wheels"]::before { left: auto !important; right: 0; }
+.tag[data-tag="lead"]::after, .wide [data-agent="lead"]::after, .wide [data-agent="wheels"]::after { left: auto !important; right: -3px; }
+
+.checks { display: grid; grid-template-columns: repeat(4, 1fr); gap: clamp(1rem, 2.4vw, 2.6rem); margin-top: 3rem; }
+.js .film .checks { position: absolute; left: var(--pad); right: var(--pad); bottom: 4.2vh; bottom: calc(100lvh - 100svh + 4.2vh); margin: 0; opacity: 0; transition: opacity .5s var(--calm); }
+.js .film .checks.on { opacity: 1; }
+.checks div { position: relative; padding-top: 14px; display: grid; grid-template-columns: auto 1fr; column-gap: .7em; align-items: baseline; }
+.checks div::before { content: ""; position: absolute; inset: 0 0 auto; height: 1px; background: var(--ink); opacity: .5; }
+.checks dt { font-weight: 520; font-size: var(--text); } .checks .brief { display: none; } @media (max-width: 1240px) { .checks .long { display: none; } .checks .brief { display: inline; } } .checks .need { color: var(--mute); font-size: var(--small); }
+.checks .got { grid-column: 1 / -1; font-size: clamp(1.4rem, 1.95vw, 1.85rem); font-weight: 500; letter-spacing: -.035em; line-height: 1.22; font-feature-settings: "tnum"; }
+.film .checks .got { transition: color .25s, opacity .4s var(--calm); } .js .film .checks:not(.live) .got { opacity: 0; }
+.checks .pass .got { color: var(--pass); } .checks .failed .got { color: var(--fail); }
+
+/* Agents. A screen with the rover taken apart and a name at every part, then what the agents said to each other. */
+.team { padding-top: 17vh; }
+.frame { position: relative; overflow: clip; }
+.js .sheet { position: relative; height: 100vh; height: 100svh; min-height: 38rem; } .js .sheet .frame { position: absolute; inset: 0; }
+.sheet > .text { padding: calc(var(--bar) + 6vh) var(--pad) 0; } .js .sheet > .text { padding: 0; }
+.team .text h2 { margin-bottom: .5em; } .team .text .note { max-width: 21rem; }
+.agents { padding: 0 var(--pad); }
+.agents li { position: relative; display: grid; grid-template-columns: 6rem 1fr; gap: 1rem; padding: .78em 0; border-top: 1px solid var(--line); align-items: baseline; }
+.agents b { font-weight: 560; } .agents span { color: var(--mute); } .agents br { display: none; }
+html:not(.wide) .agents li { transform: none !important; }
+.wide .agents { position: absolute; inset: 0; z-index: 1; padding: 0; pointer-events: none; overflow: clip; }
+.wide .agents li { --far: clamp(34px, 5.4vw, 96px); position: absolute; left: 0; top: 0; display: block; padding: 0 0 0 calc(var(--far) + 12px); border: 0; line-height: 1.56; white-space: nowrap; opacity: 0; transition: opacity .6s var(--calm); }
+.wide .agents li[data-agent="lead"], .wide .agents li[data-agent="wheels"] { padding: 0 calc(var(--far) + 12px) 0 0; text-align: right; }
+.wide .agents li.on { opacity: 1; } .wide .agents b, .wide .agents span { display: block; pointer-events: auto; } .wide .agents span { font-size: var(--small); line-height: 1.45; } .wide .agents br { display: inline; }
+.talk { padding: 6vh var(--pad) 17vh; }
+.talk > div { border-top: 1px solid var(--line); padding-top: 1.3rem; }
+.talk h3 { font-size: clamp(1.15rem, 1.5vw, 1.4rem); }
+.talk figure { margin-top: 1.4rem; } .talk figcaption { color: var(--mute); font-size: var(--small); margin-bottom: .45em; } .talk blockquote { line-height: 1.5; max-width: 25em; }
+.pick { grid-column: 1 / 3; font-size: var(--lead); line-height: 1.4; letter-spacing: -.018em; font-weight: 480; max-width: 30em; } .talk .pick, .talk > .note { margin-top: 7vh; }
+
+/* Stress test. */
+.stress .text .note { margin-top: 1.4em; max-width: 27em; }
+.load { margin-top: 3rem; }
+.js .load { position: absolute; left: var(--pad); bottom: 4.6vh; bottom: calc(100lvh - 100svh + 4.6vh); width: min(28rem, 40vw); margin: 0; opacity: 0; transition: opacity .5s var(--calm); } .js .load.on { opacity: 1; }
+.newtons { font-size: clamp(4rem, min(7vw, 12.5vh), 6rem); font-weight: 480; line-height: .86; letter-spacing: -.055em; margin-left: -.045em; white-space: nowrap; }
+.scale { height: 4px; margin: 1.6rem 0 .9rem; background: rgba(242, 243, 245, .14); }
+.scale i { display: block; height: 100%; background: linear-gradient(90deg, #f2f3f5, #1a74ff 14%, #12c4f5 32%, #2fe07a 50%, #ffe52b 67%, #ff8412 84%, #f2180f); clip-path: inset(0 calc(100% - var(--share, 1) * 100%) 0 0); }
+.limit { font-weight: 520; } .limit span { font-weight: 430; color: var(--mute); white-space: nowrap; }
+.js .outcome { opacity: 0; transition: opacity .5s var(--calm); } .js .outcome.on { opacity: 1; }
+
+/* Plain sections. */
+.models, .try { position: relative; overflow-x: clip; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 clamp(1.4rem, 4vw, 4rem); align-items: start; padding: calc(var(--bar) + 11vh) var(--pad) 15vh; }
+.body { grid-column: 2 / 4; padding-top: .7rem; }
+.light { --ink: #0b0c0e; --mute: #5a5d64; --line: rgba(11, 12, 14, .24); background: #f2f3f5; color: var(--ink); color-scheme: light; }
+.light ::selection { background: #0b0c0e; color: #f2f3f5; }
+.models .note { margin-top: 1.2em; max-width: 21em; }
+.rows li { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0 1.5rem; align-items: center; padding: clamp(.7rem, 1.7vh, 1rem) 0; }
+.rows li::before, .people li::before, .folk li::before, .ways > div::before { content: ""; position: absolute; inset: 0 0 auto; height: 1px; background: currentColor; opacity: .55; }
+.rows .head { color: var(--mute); font-size: var(--small); padding: 0 0 .7rem; } .rows .head::before { display: none; }
+.rows h3 { display: flex; align-items: center; font-size: clamp(1.1rem, 1.45vw, 1.35rem); font-weight: 520; line-height: 1.2; letter-spacing: -.02em; }
+.rows img { width: 1.5em; height: 1.5em; margin-right: .7em; flex: none; } .rows h3 small { margin-left: .3em; }
+.rows p { font-weight: 480; } .rows .head p { font-weight: 430; } .rows small { font-size: var(--small); font-weight: 430; letter-spacing: -.011em; color: var(--mute); }
+
+/* The prize. The picture is drawn with letters, see vienna.js. It fills the screen, the text lies in its sky. */
+.win { position: relative; margin-top: -1px; background: #000; min-height: max(100vh, 40.6rem); min-height: max(100svh, 40.6rem); overflow: clip; }
+.win .frame { position: absolute; inset: 0; }
+.win .text { position: relative; z-index: 1; padding: calc(var(--bar) + 6svh) 0 0 var(--pad); width: min(100%, calc(var(--pad) + 36vw)); }
+.win h2 { font-size: clamp(2.1rem, min(3.7vw, 7.4svh), 3.75rem); }
+.win .text > p { margin-top: 1.1em; color: var(--mute); max-width: 27em; } .win .text > .links { margin-top: .6em; color: var(--ink); } .links a { margin-right: 1.3em; white-space: nowrap; }
+.prize { position: absolute; z-index: 1; font-size: var(--lead); font-weight: 520; letter-spacing: -.02em; line-height: 1; } .live .prize { left: 0; top: 0; } .js .prize[data-in] { transition-delay: 1.1s; }
+
+.ways > div { position: relative; padding: clamp(1rem, 2.2vh, 1.5rem) 0 clamp(2.4rem, 6vh, 4rem); } .ways .note { margin-top: .5em; }
+.open, .shell h3 { font-size: clamp(1.4rem, 2vw, 1.85rem); font-weight: 520; letter-spacing: -.034em; line-height: 1.15; }
+.open { display: inline-block; text-decoration: none; } .open i { display: inline-block; font-weight: 400; transition: translate .35s cubic-bezier(.2, .8, .2, 1); } .open:hover i { translate: .08em -.08em; }
+.shell ol { margin: 1.4rem 0 1.5rem; }
+.shell li { font-size: var(--text); font-weight: 480; line-height: 1.75; overflow-wrap: anywhere; }
+.shell button { font: 520 .92rem/1 "Plus Jakarta Sans", sans-serif; letter-spacing: -.012em; color: #000; background: var(--ink); border: 0; border-radius: 99px; padding: .9em 1.35em; cursor: pointer; transition: background .2s; }
+.shell button:hover { background: #fff; }
+
+/* The end. The blade of the opening once more, the other way round. */
+.close .inner { position: relative; display: flex; flex-direction: column; justify-content: space-between; gap: 8vh; min-height: 100vh; padding: calc(var(--bar) + 4.5vh) var(--pad) 4.2vh; }
+.close .inner > :not(#stage) { position: relative; z-index: 1; }
+.js .close .inner { position: sticky; top: 0; height: 100vh; height: 100svh; min-height: 0; }
+.repo { align-self: flex-start; text-decoration: none; }
+.repo span, .repo i { font-size: clamp(4.4rem, 12.4vw, 13.5rem); font-weight: 500; letter-spacing: -.055em; line-height: .86; margin-left: -.05em; } .repo i { display: inline-block; font-weight: 400; margin-left: .05em; transition: translate .35s cubic-bezier(.2, .8, .2, 1); }
+.repo:hover i { translate: .06em -.06em; }
+.repo small { display: block; margin-top: 1.4rem; font-size: var(--lead); font-weight: 460; letter-spacing: -.02em; overflow-wrap: anywhere; text-decoration: underline; text-decoration-color: var(--line); text-decoration-thickness: 1px; text-underline-offset: .22em; }
+.repo:hover small { text-decoration-color: currentColor; }
+.folk { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: clamp(1.4rem, 4.4vh, 3rem) clamp(1rem, 2.4vw, 2.6rem); width: min(100%, 58vw); }
+.folk li { position: relative; padding-top: 16px; }
+.folk b { display: block; font-size: clamp(1.9rem, 3.4vw, 3.6rem); font-weight: 500; letter-spacing: -.04em; line-height: 1.08; }
+.folk a { display: inline-block; margin-top: .45rem; font-size: var(--text); color: var(--mute); overflow-wrap: anywhere; } .folk a:hover { color: var(--ink); }
+
+/* The page about the people. */
+.who { position: relative; min-height: 100vh; min-height: 100svh; display: flex; flex-direction: column; justify-content: space-between; gap: 7vh; padding: calc(var(--bar) + 9vh) var(--pad) 6vh; overflow: clip; }
+.who h1 { font-size: clamp(2.5rem, 5.4vw, 5rem); line-height: 1.02; letter-spacing: -.04em; }
+.who .first { left: auto; right: calc(var(--pad) + 1vw); top: 50%; height: min(74vh, 74svh); translate: 0 -48%; }
+.people { position: relative; width: min(100%, 60vw); }
+.people li { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); gap: 0 1.5rem; align-items: baseline; padding: clamp(.9rem, 2.3vh, 1.4rem) 0; }
+.people b { font-size: clamp(1.7rem, 2.9vw, 2.75rem); font-weight: 520; letter-spacing: -.038em; line-height: 1.05; }
+.people a { font-size: var(--lead); letter-spacing: -.015em; overflow-wrap: anywhere; justify-self: start; }
+
+@media (max-width: 860px) and (max-aspect-ratio: 3/2), (max-aspect-ratio: 9/10) {
+  :root { --bar: calc(62px + var(--top)); --big: clamp(2.2rem, 5vw, 3.2rem); }
+  .brand { height: 33px; }
+  .bar nav a:not(.keep) { display: none; }
+  .js .pin > .text { width: auto; right: var(--pad); top: calc(var(--bar) + 2.4svh); } .js .film .pin > .text { top: calc(var(--bar) + 2.4svh + 22px); }
+  .js .reel { left: var(--pad); top: calc(var(--bar) + 1.2svh); } .reel i { flex: 1; }
+  .js .load { width: auto; right: var(--pad); }
+  .film h2 { padding-bottom: 0; }
+  .code li { grid-template-columns: 4.2rem 1fr; gap: .6rem; padding: .42em 0; font-size: .8rem; }
+  .checks { grid-template-columns: 1fr 1fr; gap: 1rem 1.25rem; } .checks .long { display: none; } .checks .brief { display: inline; } .checks div { padding-top: 9px; } .checks dt, .checks .need { font-size: .82rem; } .checks .got { font-size: 1.4rem; }
+  .tag { font-size: .84rem; } .tag:not(.bare) { --far: 16px; }
+  .say { padding: 12vh var(--pad) 16vh; } .say h1 { font-size: clamp(2.5rem, 6.4vw, 4rem); }
+  .team { padding-top: 14vh; } .js .sheet { height: auto; min-height: 0; scroll-margin-top: calc(var(--bar) + 2.4svh); } .js .sheet > .text { position: static; width: auto; padding: 0 var(--pad); } .js .sheet .frame { position: relative; inset: auto; height: min(98vw, 72vh); height: min(98vw, 72svh); margin-top: 1.2rem; }
+  .agents li { grid-template-columns: 4.6rem 1fr; padding: .62em 0; gap: .6rem; }
+  .talk, .after, .models, .try { grid-template-columns: minmax(0, 1fr); } .body, .pick { grid-column: auto; } .body { padding-top: 2.2rem; } .talk { gap: 2.2rem; padding: 7vh var(--pad) 14vh; } .talk figure { margin-top: 1.2rem; } .talk blockquote { max-width: none; } .talk .pick { margin-top: .6rem; } .talk > .note { margin-top: 0; }
+  .win .text { width: auto; padding-right: var(--pad); } .win h2 { font-size: max(var(--big), min(9.4vw, 2.5rem)); } .win { padding-bottom: 122vw; }
+  .rows li { grid-template-columns: minmax(0, .92fr) minmax(0, 1fr); gap: 0 .8rem; padding: .8rem 0; } .rows h3 { font-size: 1.05rem; } .rows h3 small, .rows p small { display: block; margin: 0; line-height: 1.3; } .rows p { font-size: .92rem; line-height: 1.35; }
+
+  .who { justify-content: flex-start; gap: 6vh; padding-top: calc(var(--bar) + 6vh); } .who h1 { font-size: clamp(2.5rem, 6.4vw, 4rem); } .who .first { position: static; order: 3; flex: 1 1 0; width: 100%; height: auto; min-height: 12rem; max-height: 46svh; margin-top: auto; object-fit: contain; translate: none; }
+  .js .close .inner { justify-content: flex-start; gap: 0; } .folk { width: auto; margin-top: auto; gap: 1.2rem 1.25rem; } .folk li { padding-top: 11px; } .folk a { font-size: clamp(.74rem, 3.25vw, 1rem); margin-top: .2rem; } .folk a span { display: none; }
+  .repo span, .repo i { font-size: 21.5vw; } .repo small { font-size: clamp(.84rem, 4.05vw, 1.5rem); margin-top: .9rem; white-space: nowrap; }
+  .people { width: auto; } .people li { grid-template-columns: 5.2rem minmax(0, 1fr); gap: 0 1rem; padding: .85rem 0; } .people b { font-size: 1.45rem; } .people a { font-size: 1rem; }
+  .swap li { padding: .36em 0; font-size: .92rem; grid-template-columns: 8.2rem auto auto 1fr; } .swap small { display: inline; margin-left: .5em; font-size: .78rem; } .swap li { grid-template-columns: 14.2rem auto auto 1fr; } .ring { display: none; }
+  .stress .text .note { margin-top: 1em; }
+  .js .film .pin::after { height: 30vh; }
+}
+@media (max-width: 380px) { .swap li { grid-template-columns: 9rem auto auto 1fr; } .swap small { display: none; } .code li { grid-template-columns: 3.3rem 1fr; } .short .step:nth-child(2) .note { display: none; } .agents li { grid-template-columns: 3.9rem 1fr; font-size: .92rem; } .team .text h2, .stress .text h2 { font-size: 2.1rem; } }
+/* Very short phones show the headlines and the numbers in the pinned scenes, without some lines of explanation. */
+.short .stress .text .note, .tiny .step:nth-child(-n+2) .note { display: none; }
+/* A phone held sideways. */
+@media (max-height: 520px) and (min-aspect-ratio: 3/2) and (max-width: 760px) { html { font-size: 86%; } .step:nth-child(1) .note { display: none; } }
+@media (max-height: 520px) and (min-aspect-ratio: 3/2) {
+  :root { --bar: calc(54px + var(--top)); } .brand { height: 31px; }
+  .js .pin > .text { top: calc(var(--bar) + 1.6vh); width: 48vw; } .js .reel { top: calc(var(--bar) + 2.4vh); } .reel i { width: 26px; }
+  .step h3 { font-size: 1.42rem; } .step > * + *, .step h3 + .note, .step h3 + .prompt { margin-top: .6em; } .step .prompt, .step .verdict { font-size: 1rem; } .step .note { font-size: .92rem; } .step:nth-child(-n+2) .note { display: none; }
+  .code { max-width: 23rem; } .code li { padding: .28em 0; font-size: .8rem; } .swap li { padding: .24em 0; font-size: .84rem; }
+  .js .film .checks { bottom: calc(100lvh - 100svh + 3vh); } .checks div { padding-top: 7px; } .checks dt, .checks .need { font-size: .82rem; } .checks .got { font-size: 1.36rem; }
+  .stress .text h2 { font-size: 2rem; } .stress .text .note { display: none; } .newtons { font-size: 4.1rem; } .scale { margin: 1rem 0 .6rem; } .js .load { bottom: calc(100lvh - 100svh + 3vh); } .limit { font-size: .84rem; }
+}
+
+/* Without 3D: no pinned scenes, each one shows a picture instead. Its lower edge fades into the black. */
+.still { display: block; width: 100%; height: auto; -webkit-mask-image: linear-gradient(#000 68%, transparent); mask-image: linear-gradient(#000 68%, transparent); }
+.pin .still, noscript .still { margin-top: 3rem; } .pin .still { width: calc(100% + 2 * var(--pad)); max-width: none; margin-inline: calc(var(--pad) * -1); }
+html:not(.js) .win .frame { display: none; } .win .still { position: absolute; inset: auto 0 0; margin: 0; -webkit-mask-image: none; mask-image: none; }
+.flat .win, html:not(.js) .win { padding-bottom: 25vw; } .flat .prize, html:not(.js) .prize { left: 46%; bottom: calc(38.7vw - 1em); }
+.team .still { width: min(100%, 110vh); margin: 0 auto 2rem; -webkit-mask-image: none; mask-image: none; }
+@media (max-width: 860px) and (max-aspect-ratio: 3/2), (max-aspect-ratio: 9/10) { .flat .win, html:not(.js) .win { padding-bottom: 122vw; } .flat .prize, html:not(.js) .prize { left: var(--pad); bottom: calc(106.5vw - 1em); } }
+.flat #stage { display: none; } .flat .track, .flat .stress, .flat .close { height: auto; } .flat .close .inner, html:not(.js) .close .inner { position: relative; height: auto; min-height: 0; gap: 8vh; }
+.flat .film .pin, .flat .stress .pin { position: static; height: auto; padding: calc(var(--bar) + 6vh) var(--pad) 8vh; } .flat .pin::after { display: none; }
+.flat .pin > .text, .flat .film .checks, .flat .load { position: static; width: auto; margin-top: 3rem; } .flat .film .text > * { grid-area: auto; } .flat .film .text > * + * { margin-top: 3.4rem; }
+.flat .load, html:not(.js) .load { max-width: 28rem; }
+.flat .step, .flat .verdict, .flat .checks, .flat .checks .got, .flat .load, .flat .outcome, .flat .code li > *, .flat .swap li > *, .flat .ring { opacity: 1 !important; visibility: visible !important; translate: none !important; } .flat .tag { display: none; }
+.flat .reel { display: none; } .flat .sheet { height: auto; min-height: 0; } .flat .sheet > .text, .flat .sheet .frame { position: static; width: auto; height: auto; } .flat .sheet > .text { padding: 0 var(--pad) 3rem; }
+
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } .js [data-in] { opacity: 1; transform: none; } .js .step { translate: none; } }
+/* A phone held sideways: the end has to fit into a low window. */
+@media (min-aspect-ratio: 3/2) and (max-height: 520px) { .close .inner { gap: 3vh; padding-top: calc(var(--bar) + 1vh); } .repo span, .repo i { font-size: 21vh; } .repo small { margin-top: .6rem; } .folk { gap: .8rem 1.2rem; } .folk li { padding-top: 8px; } .folk b { font-size: 1.4rem; } .folk a { margin-top: .1rem; } }
