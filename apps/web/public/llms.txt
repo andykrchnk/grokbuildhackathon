@@ -6,7 +6,7 @@
 - **What you get:** a 3D model that moves in the simulation, a measured result for each check, and files for 3D printing (STL) and other CAD programs (STEP).
 - **What it runs on:** Grok Build by default. People can connect another AI provider with their own key or sign-in.
 - **What it does not do:** it does not certify strength, fatigue, manufacturing tolerances or safety. Checks it does not support stay marked as unverified.
-- **How to try it:** sign in at https://tendon.oryks.org with Google or GitHub, or run it on your own computer without an account.
+- **How to try it:** sign in at https://tendon.oryks.org/sign-in with Google or GitHub, or run it on your own computer without an account.
 
 ### Where it comes from
 
@@ -20,7 +20,8 @@ Thanks to the people who built it: Andy Kyrychenko, Nestor Mikljan and Samuel Ul
 
 - [Everything about TendonAI in one file](https://tendon.oryks.org/llms-full.txt): how it works, a measured example, limits, AI providers, accounts, the hackathon and the team
 - [README](https://raw.githubusercontent.com/andykrchnk/grokbuildhackathon/master/README.md): overview with pictures, and how to run it on your own computer
-- [App](https://tendon.oryks.org/): the hosted demo, which needs a sign-in
+- [Home page](https://tendon.oryks.org/): what TendonAI does, explained with an animated example
+- [App](https://tendon.oryks.org/sign-in): the hosted demo, which needs a sign-in
 - [Source code](https://github.com/andykrchnk/grokbuildhackathon): the public repository on GitHub
 
 ## Documentation

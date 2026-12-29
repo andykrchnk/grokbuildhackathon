@@ -15,7 +15,7 @@ Disallow: /*?*design=
 Disallow: /*?*experiment=
 
 # These build the preview of a link that somebody shares, also of a link to a project.
-# It shows the same general picture and text for every address.
+# It shows the same general picture and text for every address of the app, and those of the landing page for the start page.
 User-agent: Twitterbot
 User-agent: LinkedInBot
 User-agent: facebookexternalhit

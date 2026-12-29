@@ -2,7 +2,8 @@
 
 > TendonAI is a web app in which AI agents design machines. You describe a mechanism and the test it has to pass. The agents write the CAD model, a physics simulation measures how the machine moves, and the measurements go into the next attempt. It is a demo from a hackathon, not a finished product.
 
-- App: https://tendon.oryks.org
+- Home page: https://tendon.oryks.org
+- App: https://tendon.oryks.org/sign-in
 - Source code: https://github.com/andykrchnk/grokbuildhackathon
 - Short version of this file: https://tendon.oryks.org/llms.txt
 
@@ -67,7 +68,7 @@ Live designs have been made with Grok Build and with Claude models so far. The o
 
 ## Ways to use it
 
-- **The hosted demo** at https://tendon.oryks.org. You sign in with Google or GitHub and bring your own AI provider. Everybody gets one private project of up to 25 MB.
+- **The hosted demo** at https://tendon.oryks.org/sign-in. You sign in with Google or GitHub and bring your own AI provider. Everybody gets one private project of up to 25 MB.
 - **On your own computer.** You need Node 24, Bun 1.2.20 or newer and pnpm 9.0.2. Clone the repository, then run `pnpm install` and `pnpm demo`. This needs no account, no Docker and no database, and it has no limit on projects. A scripted demo works even without an AI model.
 - **On your own server** for other people, with the Dockerfile in the repository.
 
