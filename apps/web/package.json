@@ -32,7 +32,7 @@
         "preview": "vite preview",
         "lint": "eslint src vite.config.ts vite.config.test.ts",
         "check-types": "tsc",
-        "test": "node --experimental-strip-types --test vite.config.test.ts src/entities/*/api/*.test.ts src/entities/*/model/*.test.ts src/features/*/model/*.test.ts src/features/*/api/*.test.ts"
+        "test": "node --experimental-strip-types --test vite.config.test.ts 'src/**/*.test.ts'"
     },
     "devDependencies": {
         "@repo/server": "workspace:*",
