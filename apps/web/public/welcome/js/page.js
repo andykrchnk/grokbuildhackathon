@@ -42,7 +42,8 @@
   const names = $$('.tag', scenes.team.frame), agents = $$('[data-agent]');
   const stress = { load: $('.load'), newtons: $('.newtons span'), scale: $('.scale'), outcome: $('.outcome') };
   const prize = { text: $('.win .text'), label: $('.prize'), sign: [0, 0, 0], quiet: [0, 0], view: null };
-  const cue = $('.cue'), bar = $('#bar'), nav = $('nav', bar), brand = $('.brand', bar), mark = $('#brand-mark'), letters = $$('#brand-word path'), band = $('.models');
+  // The menu comes in after the opening. Only the way into the app is there from the start.
+  const cue = $('.cue'), bar = $('#bar'), menu = $$('nav a:not(.enter)', bar), brand = $('.brand', bar), mark = $('#brand-mark'), letters = $$('#brand-word path'), band = $('.models');
 
   // The header over the light band is a second header, cut exactly where the band begins and ends.
   const pale = bar.cloneNode(true); pale.removeAttribute('id'); pale.classList.add('light'); pale.setAttribute('aria-hidden', 'true'); $$('[id]', pale).forEach((el) => el.removeAttribute('id')); $$('a', pale).forEach((a) => (a.tabIndex = -1)); pale.style.clipPath = 'inset(0 0 100% 0)'; bar.after(pale);
@@ -166,7 +167,7 @@
 
   const HERO = { load: [0.02, 0.53], swap: [0.985, 1], gather: [0.57, 0.68], write: [0.665, 0.785], dock: [0.845, 1.03] };
   function hero(y) {
-    const at = progress(scenes.hero, y), h = still.matches ? [0, 0.55, 0.82, 1.04].reduce((r, k) => (at >= k - 0.12 ? k : r), 0) : at;
+    const at = progress(scenes.hero, y), h = still.matches ? [0, 0.55, 0.82, 1.08].reduce((r, k) => (at >= k - 0.12 ? k : r), 0) : at;
     const raw = span(h, ...HERO.load), load = mix(raw, ease(raw), 0.55), gather = ease(span(h, ...HERO.gather)), dock = ease(span(h, ...HERO.dock));
     const cx = view.w / 2, cy = view.s * 0.485, tall = Math.min(0.73 * view.s, (0.84 * view.w) / 0.685);
     // Text size of the logo in the middle of the screen and in the corner.
@@ -178,7 +179,7 @@
     mark.style.opacity = stage ? swap : span(load, 0.3, 0.7); if (!stage) $('.first').style.opacity = 1 - span(load, 0.3, 0.7);
     const pen = span(h, ...HERO.write) * (letters.length + 2.2);
     letters.forEach((letter, i) => { const t = clamp((pen - i) / 2.2); letter.style.opacity = t; letter.setAttribute('transform', `translate(${((1 - ease(t)) * -14).toFixed(2)} 0)`); });
-    show(nav, span(h, 1, 1.07)); put(bar, '--solid', span(h, 1.03, 1.07).toFixed(2)); put(bar, 'pointerEvents', h > 0.95 ? 'auto' : 'none');
+    for (const link of menu) show(link, span(h, 1, 1.07)); put(bar, '--solid', span(h, 1.03, 1.07).toFixed(2)); put(bar, 'pointerEvents', h > 0.95 ? 'auto' : 'none');
     show(cue, 1 - span(h, 0.004, 0.035));
     return () => { if (h > 0.75 || swap >= 1) return stage.clear(); blade.form(load); blade.opacity = 1; blade.place(cx, view.h - cy, tall, view.w, view.h); stage.drawFlat(blade.mesh); };
   }

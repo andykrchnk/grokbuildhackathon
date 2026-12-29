@@ -49,6 +49,7 @@ a:hover { text-decoration-color: currentColor; }
 .bar nav { display: flex; gap: clamp(1.2rem, 2.4vw, 2.6rem); font-size: .9rem; font-weight: 480; }
 .bar nav a { text-decoration: none; padding: .7em 0; white-space: nowrap; }
 .bar nav a:hover, .bar nav [aria-current] { text-decoration: underline; }
+.bar .enter { pointer-events: auto; }
 
 /* Pinned scenes. The opening and the end follow the scroll. The film and the stress test play in steps, their extra height is the way from one step to the next. */
 .pin { position: relative; padding: calc(var(--bar) + 6vh) var(--pad) 8vh; }
@@ -147,7 +148,7 @@ html:not(.wide) .agents li { transform: none !important; }
 .talk > div { border-top: 1px solid var(--line); padding-top: 1.3rem; }
 .talk h3 { font-size: clamp(1.15rem, 1.5vw, 1.4rem); }
 .talk figure { margin-top: 1.4rem; } .talk figcaption { color: var(--mute); font-size: var(--small); margin-bottom: .45em; } .talk blockquote { line-height: 1.5; max-width: 25em; }
-.pick { grid-column: 1 / 3; font-size: var(--lead); line-height: 1.4; letter-spacing: -.018em; font-weight: 480; max-width: 30em; } .talk .pick { margin-top: 7vh; }
+.pick { grid-column: 1 / 3; font-size: var(--lead); line-height: 1.4; letter-spacing: -.018em; font-weight: 480; max-width: 30em; } .talk .pick, .talk > .note { margin-top: 7vh; }
 
 /* Stress test. */
 .stress .text .note { margin-top: 1.4em; max-width: 27em; }
@@ -225,7 +226,7 @@ html:not(.wide) .agents li { transform: none !important; }
   .say { padding: 12vh var(--pad) 16vh; } .say h1 { font-size: clamp(2.5rem, 6.4vw, 4rem); }
   .team { padding-top: 14vh; } .js .sheet { height: auto; min-height: 0; scroll-margin-top: calc(var(--bar) + 2.4svh); } .js .sheet > .text { position: static; width: auto; padding: 0 var(--pad); } .js .sheet .frame { position: relative; inset: auto; height: min(98vw, 72vh); height: min(98vw, 72svh); margin-top: 1.2rem; }
   .agents li { grid-template-columns: 4.6rem 1fr; padding: .62em 0; gap: .6rem; }
-  .talk, .after, .models, .try { grid-template-columns: minmax(0, 1fr); } .body, .pick { grid-column: auto; } .body { padding-top: 2.2rem; } .talk { gap: 2.2rem; padding: 7vh var(--pad) 14vh; } .talk figure { margin-top: 1.2rem; } .talk blockquote { max-width: none; } .talk .pick { margin-top: .6rem; }
+  .talk, .after, .models, .try { grid-template-columns: minmax(0, 1fr); } .body, .pick { grid-column: auto; } .body { padding-top: 2.2rem; } .talk { gap: 2.2rem; padding: 7vh var(--pad) 14vh; } .talk figure { margin-top: 1.2rem; } .talk blockquote { max-width: none; } .talk .pick { margin-top: .6rem; } .talk > .note { margin-top: 0; }
   .win .text { width: auto; padding-right: var(--pad); } .win h2 { font-size: max(var(--big), min(9.4vw, 2.5rem)); } .win { padding-bottom: 122vw; }
   .rows li { grid-template-columns: minmax(0, .92fr) minmax(0, 1fr); gap: 0 .8rem; padding: .8rem 0; } .rows h3 { font-size: 1.05rem; } .rows h3 small, .rows p small { display: block; margin: 0; line-height: 1.3; } .rows p { font-size: .92rem; line-height: 1.35; }
 
