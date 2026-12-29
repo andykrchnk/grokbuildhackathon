@@ -26,6 +26,15 @@
         U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
 }
 
+/* The typeface of the logo. The landing page has the same file, so whoever comes from there has it already. */
+@font-face {
+    font-family: 'Plus Jakarta Sans';
+    font-style: normal;
+    font-weight: 200 800;
+    font-display: swap;
+    src: url('/welcome/fonts/plus-jakarta-sans.woff2') format('woff2');
+}
+
 @theme inline {
     --font-sans: 'Mona Sans', ui-sans-serif, system-ui, sans-serif;
     --font-heading: 'Mona Sans', ui-sans-serif, system-ui, sans-serif;
@@ -42,6 +51,19 @@
     --color-popover-foreground: var(--foreground);
     --color-destructive: var(--destructive);
     --color-accent: var(--accent);
+}
+
+/* A screen in the typeface of the logo, with headings in the weight of its name. */
+@utility font-brand {
+    --font-heading: 'Plus Jakarta Sans', 'Mona Sans', ui-sans-serif, system-ui, sans-serif;
+    --heading-weight: 520;
+    font-family: var(--font-heading);
+
+    /* Its own space is narrow, so words run together in small text. */
+    &,
+    & * {
+        word-spacing: 0.05em;
+    }
 }
 
 /* Light: cool paper neutrals. Dark: graphite, the demo default. One accent,
@@ -102,7 +124,7 @@ html.dark {
         font-family: var(--font-heading);
         font-variation-settings: normal !important;
         font-synthesis-weight: none;
-        font-weight: 600 !important;
+        font-weight: var(--heading-weight, 600) !important;
         letter-spacing: -0.005em;
     }
     button {

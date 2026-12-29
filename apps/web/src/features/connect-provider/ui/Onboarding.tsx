@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react';
 
 import type { ConnectionStatus, ProviderId } from '@repo/types';
-import { BrandMark } from '@/shared/components/brand-mark';
+import { BrandLogo } from '@/shared/components/brand-logo';
 import { env } from '@/shared/config/env';
 import { typeClass } from '@/shared/lib/size-context';
 import { cn } from '@/shared/lib/utils';
@@ -47,8 +47,8 @@ export function Onboarding({ status, account, onLater }: OnboardingProps) {
             {/* From the top instead of centered, so a longer step does not move the title. */}
             <div className="mx-auto flex w-full max-w-3xl flex-col gap-8 pt-14 pb-16 sm:pt-[12dvh]">
                 <header className="flex flex-col gap-3">
-                    <div className="flex h-8 items-center justify-between gap-4">
-                        <BrandMark size={24} className="text-foreground" label={env.VITE_APP_NAME} />
+                    <div className="mb-2 flex h-8 items-center justify-between gap-4">
+                        <BrandLogo className="h-8" label={env.VITE_APP_NAME} />
                         {account}
                     </div>
                     <h1 className={cn('text-balance', typeClass('display'))}>{option ? formTitle(option) : 'Choose the AI for your designs'}</h1>

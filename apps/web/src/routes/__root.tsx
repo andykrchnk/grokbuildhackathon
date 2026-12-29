@@ -11,11 +11,20 @@ import '@/app/styles/global.css';
 export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()({
     head: () => ({
         links: [
+            { rel: 'icon', sizes: '48x48', href: '/favicon.ico' },
             { rel: 'icon', type: 'image/svg+xml', href: '/favicon.svg' },
+            { rel: 'apple-touch-icon', href: '/apple-touch-icon.png' },
+            { rel: 'manifest', href: '/site.webmanifest' },
             { rel: 'preload', as: 'font', type: 'font/woff2', crossOrigin: 'anonymous', href: '/fonts/mona-sans-latin.woff2' },
             { rel: 'describedby', type: 'text/plain', href: '/llms.txt' },
         ],
-        meta: [{ charSet: 'utf-8' }, { name: 'viewport', content: 'width=device-width, initial-scale=1' }, { title: env.VITE_APP_NAME }, ...shareMeta],
+        meta: [
+            { charSet: 'utf-8' },
+            { name: 'viewport', content: 'width=device-width, initial-scale=1' },
+            { name: 'theme-color', content: '#0b0c0e' },
+            { title: env.VITE_APP_NAME },
+            ...shareMeta,
+        ],
     }),
     component: Root,
     notFoundComponent: NotFound,

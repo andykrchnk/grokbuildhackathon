@@ -1,4 +1,4 @@
-import { BrandMark } from '@/shared/components/brand-mark';
+import { BrandLogo } from '@/shared/components/brand-logo';
 import { env } from '@/shared/config/env';
 import { fontWeights } from '@/shared/lib/font-weight';
 import { typeClass } from '@/shared/lib/size-context';
@@ -10,7 +10,7 @@ export function Unreachable() {
     return (
         <main className="grid min-h-dvh place-items-center bg-background px-6 text-foreground">
             <div role="status" className="flex w-full max-w-80 flex-col gap-3">
-                <BrandMark size={24} className="text-foreground" label={env.VITE_APP_NAME} />
+                <BrandLogo className="mb-2 h-8 self-start" label={env.VITE_APP_NAME} />
                 <h1 className={typeClass('title')} style={{ fontVariationSettings: fontWeights.semibold }}>
                     Can’t reach the server
                 </h1>

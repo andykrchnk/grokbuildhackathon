@@ -130,7 +130,7 @@ Color carries meaning, not decoration. One blue marks selection, live state and 
 - Full-bleed canvas; chrome floats 12px in from every edge.
 - Glass chrome over Fluid surface level 3, opaque under reduced transparency.
 - One accent blue; a five-state status color rule.
-- Mona Sans for every label, JetBrains Mono only for measurements.
+- Mona Sans for every label, JetBrains Mono only for measurements. The sign-in screen alone has the typeface of the logo.
 - Three spring tiers for all motion; reduced motion removes ambient loops.
 
 ## Colors
@@ -139,13 +139,13 @@ Neutral graphite or cool paper, one blue, and a strict status vocabulary.
 
 ### Primary
 
-- **Instrument Blue** (accent-light / accent-dark): `--fluid-accent` and `--focus-ring` (`theme.css:50-51, 64-65`). Selected tree row at 15% tint with a blue part icon (`AssemblyTree.tsx:49,60`), slider fill at 35% and thumb (`SimulationTimeline.tsx:158-159`), the live status dot, focus outlines, text selection at 32% and the caret (`theme.css:111-124`). The viewport's selection glow and pinion are close scene-material blues (`Drive.tsx:19,59`), not UI tokens.
+- **Instrument Blue** (accent-light / accent-dark): `--fluid-accent` and `--focus-ring` (`theme.css:72-73, 86-87`). Selected tree row at 15% tint with a blue part icon (`AssemblyTree.tsx:49,60`), slider fill at 35% and thumb (`SimulationTimeline.tsx:158-159`), the live status dot, focus outlines, text selection at 32% and the caret (`theme.css:133-146`). The viewport's selection glow and pinion are close scene-material blues (`Drive.tsx:19,59`), not UI tokens.
 
 ### Neutral
 
 - **Graphite Stage / Cool Paper Stage** (stage-dark / stage-light): the canvas behind the model (`Workspace.tsx:144`).
 - **Background** (background-*): page body and the primary button's text.
-- **Surface ladder**: dark overrides `--surface-1..4` to `#131417 / #17181b / #1c1d21 / #202126` (`theme.css:75-78`); light uses Fluid's `#fafafa / #fcfcfc / #ffffff / #ffffff` (`fluid.css:180-183`). Floating chrome sits on surface-3.
+- **Surface ladder**: dark overrides `--surface-1..4` to `#131417 / #17181b / #1c1d21 / #202126` (`theme.css:97-100`); light uses Fluid's `#fafafa / #fcfcfc / #ffffff / #ffffff` (`fluid.css:180-183`). Floating chrome sits on surface-3.
 - **Foreground / Muted** (foreground-_, muted-_): primary text; secondary text, inactive icons, meta.
 - **Hairline** (border-*): dividers, outlined cards, the 1px tool-pill separators.
 - **Neutral Fill** (neutral-fill-*, `--accent`): the gray badge's fill and hover-adjacent fills.
@@ -156,7 +156,7 @@ Neutral graphite or cool paper, one blue, and a strict status vocabulary.
 
 **The One Blue Rule.** Blue means "selected, live or focused." Primary actions do not take it: the primary button is a foreground fill (`button.tsx:116-117`).
 
-**The Heat Map Exception.** The stress test draws a measured quantity on the part, from blue through green and yellow to red (`ramp.ts`). This is the only gradient in the workspace. It appears in two places: on the tested part and in the legend that gives it numbers. It is never a background, a button or a decoration. Red with dark stripes means loaded beyond the strength of the material, so the worst state does not depend on color alone.
+**The Heat Map Exception.** The stress test draws a measured quantity on the part, from blue through green and yellow to red (`ramp.ts`). This is the only gradient in the workspace besides the logo. It appears in two places: on the tested part and in the legend that gives it numbers. It is never a background, a button or a decoration. Red with dark stripes means loaded beyond the strength of the material, so the worst state does not depend on color alone.
 
 **Marks of a test** (`widgets/viewport/lib/stress/look.ts`) take colors that the heat map does not have. Loads are violet (`#7d2a94` light, `#dfa0f2` dark). Holds have no hue (`#262b34` light, `#f4f5f7` dark). Both carry an outline in the color of the stage and an icon for their kind.
 
@@ -172,7 +172,7 @@ Neutral graphite or cool paper, one blue, and a strict status vocabulary.
 Fluid's ladder (`src/shared/lib/type-scale.ts`), each role with a compact step one notch down:
 
 - **Display** (600, 28px/34px): page titles. Only the title of the sign-in screen is larger. In the workspace chrome only the safety factor of a stress test has this size, in the mono font.
-- **Title** (600, 16px/22px): dialog and section headings. `h1-h3` are forced to 600 with -0.005em tracking (`theme.css:99-107`).
+- **Title** (600, 16px/22px): dialog and section headings. `h1-h3` are forced to 600 with -0.005em tracking (`theme.css:121-129`), except on the sign-in screen.
 - **Subtitle** (550 variation, 14px/20px): empty-state heading, card titles.
 - **Body** (400, 13px/20px): control labels and running text. The conversation loosens leading to 22px (`AgentDock.tsx:351`).
 - **Caption** (12px/16px): meta rows, tree group labels, timeline text.
@@ -208,7 +208,7 @@ Hybrid: Fluid's tonal surface ladder plus layered shadows, under a glass materia
 - **Light** (`--shadow-N`, `fluid.css:188-204`): a 1px ring at `rgb(0 0 0 / 0.06)` plus stacked soft drops that double in offset per level.
 - **Dark** (`fluid.css:265-285`): an inset top highlight, an inset white hairline ring, an outer black ring and soft drops at `rgba(0,0,0,0.18)`.
 
-### Glass material (`theme.css:137-161`)
+### Glass material (`theme.css:159-183`)
 
 - **`.glass`** for chrome: surface-3 at 68% over `blur(20px) saturate(1.8)`.
 - **`.glass-dense`** for the conversation's running text: surface-3 at 88% over `blur(28px) saturate(1.4)`.
@@ -235,7 +235,7 @@ Tactile and exact: the fill sits 1px inside the hit area with a same-color ring 
 
 ### Chrome pills (ProjectBar, CanvasTools)
 
-40px tall glass pills, 4px inset, 12px radius, shadow level 4. The project pill holds the brand mark and `VITE_APP_NAME` as a ghost link home, a muted "/" and the project switcher (`ProjectBar.tsx:60`). The tool pill groups grid, focus, reset | assembly | theme with 1px × 16px dividers.
+40px tall glass pills, 4px inset, 12px radius, shadow level 4. The project pill holds the logo as a ghost link home, a muted "/" and the project switcher (`ProjectBar.tsx:48`). The tool pill groups grid, focus, reset | assembly | theme with 1px × 16px dividers.
 
 ### Floating window (`src/shared/components/floating-window.tsx`)
 
@@ -326,17 +326,24 @@ Three tiers only: **fast** 80ms (icon swaps, hovers), **moderate** 160ms critica
 
 `src/pages/home/**` shares these tokens, the glass material and Fluid components. Its layout is owned elsewhere and is not specified here.
 
-### Sign-in screen (`src/features/sign-in/ui/SignInScreen.tsx`, `Showcase.tsx`)
+### Logo (`src/shared/components/brand-logo.tsx`, `brand-mark.tsx`)
 
-The machine owns this screen too. It stands on `--stage` across the whole window, and signing in lies on top of it without a panel.
+The symbol is a loaded part in the colors of a stress test. Only this colored version is used, on every screen, in the icons and in the preview picture of a link.
 
-- **Layout:** the `beside:` variant in `global.css` (≥960px wide, or a phone on its side) puts the words and the form at the left and the machine at the right. Otherwise the machine takes the upper 46% of the screen and the form follows below. The brand mark is at the top left, the award at the top right.
-- **Form:** as wide as the paragraph above it, 28rem at most. Google and GitHub are filled buttons without a border, the passkey is an outline.
+- **`BrandLogo`**, the symbol with the name, is the default. It is never narrower than 100px, which is 31px of height. The name is `#0b0c0e` on light and `#f2f3f5` on dark, never another color.
+- **`BrandMark`** is a drawing of the symbol with fewer and wider bands for 16 to 32px. It stands in where the whole logo has no room: the project pill under 640px and the pill of the home screen under 360px. From 48px on use `src/shared/assets/symbol.svg`.
+- Leave room around it, as high as the letter T. Only the 40px pills are tighter, because the logo fills them. Do not stretch, turn or recolor it, and do not put it on a colored surface.
+- **Browser bar:** `theme-color` is the color of the stage and follows the theme (`theme.tsx`).
+- **Icons:** `favicon.ico`, `favicon.svg`, `apple-touch-icon.png` and the pictures of `site.webmanifest` in `public`.
+
+### Sign-in screen (`src/features/sign-in/ui/SignInScreen.tsx`)
+
+A quiet page on `--stage`: the promise, the ways to sign in and the symbol of the logo. Nothing on it moves.
+
+- **Layout:** the `beside:` variant in `global.css` (≥960px wide, or a phone on its side) puts the words and the form at the left, the large symbol at the right and the award at the top right. Otherwise there is no large symbol, and the award stands at the end of the page. The logo is at the top left.
+- **Typeface:** Plus Jakarta Sans, the one of the logo, through the `font-brand` utility in `theme.css`. Headings have the weight of the name in the logo, 520. The file is the one that the landing page loads.
+- **Form:** as wide as the paragraph above it, 30rem at most. Google and GitHub are filled buttons without a border, the passkey is an outline.
 - **Title:** the promise of the product at `clamp(1.75rem, min(3.7vw, 6.6dvh), 4rem)`, the one text above the Display size. "Sign in to TendonAI" is a Title right above the buttons.
-- **Machines:** only designs that people made in the app, with their real request in a glass caption. The crane is built from its ten parts and lifts its hook. The rover repeats its recorded physics run, and the caption counts the meters it really drove.
-- **Order:** the form first, then a still picture of the first moment, then the scene, which fades in over the same picture. Without WebGL, on a computer that is too slow for it, or after a lost context the still picture stays.
-- **Calm:** with reduced motion or Save-Data the scene is not even downloaded until somebody presses play. The button that pauses it is always there. It stops in a hidden tab, and by itself after three minutes.
-- **New pictures:** `scripts/pack-machine.mjs` packs a design. The still pictures come from the scene itself, so a change of the crane, the lamps or the floor needs new ones.
 
 ## Do's and Don'ts
 
@@ -345,7 +352,7 @@ The machine owns this screen too. It stands on `--stage` across the whole window
 - **Do** read the product name from `env.VITE_APP_NAME`.
 - **Do** float every workspace tool over the canvas as `.glass` on `Elevated offset={2}`, 12px from the viewport edge.
 - **Do** keep agent state to the five status colors, shown as a dot or tint behind foreground text.
-- **Do** set times, counts, iteration ids and paths in JetBrains Mono with tabular numerals, and everything else in Mona Sans.
+- **Do** set times, counts, iteration ids and paths in JetBrains Mono with tabular numerals, and everything else in Mona Sans, except on the sign-in screen.
 - **Do** animate with `spring.fast`, `spring.moderate` or `spring.slow`, and keep reduced-motion and reduced-transparency fallbacks.
 - **Do** keep radii concentric: 8px items inside 12px containers, the 12px composer inside the 16px dock.
 

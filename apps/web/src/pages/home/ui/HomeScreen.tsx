@@ -5,12 +5,12 @@ import { motion, useReducedMotion } from 'motion/react';
 import type { DesignRecord } from '@repo/types';
 import { ProviderTool } from '@/features/connect-provider';
 import { AccountMenu } from '@/features/sign-in';
+import { BrandLogo } from '@/shared/components/brand-logo';
 import { BrandMark } from '@/shared/components/brand-mark';
 import { useTheme } from '@/shared/components/theme';
 import { Tool } from '@/shared/components/tool';
 import { env } from '@/shared/config/env';
 import { Elevated } from '@/shared/lib/elevated';
-import { fontWeights } from '@/shared/lib/font-weight';
 import { fluidIcons } from '@/shared/lib/icons-fluid';
 import { KeyCap } from '@/shared/lib/key-cap';
 import { typeClass } from '@/shared/lib/size-context';
@@ -136,16 +136,8 @@ export function HomeScreen({ ref, designs, status, personal, onOpen, onCreate, o
                 left, the theme pill top right, 12px in from the corners. */}
             <header className="pointer-events-none fixed inset-x-0 top-0 z-30 flex items-start justify-between gap-3 p-3">
                 <Elevated offset={2} shadowLevel={4} className="glass pointer-events-auto flex h-10 min-w-0 items-center rounded-xl p-1">
-                    <span className="flex size-8 shrink-0 items-center justify-center">
-                        <BrandMark size={20} className="text-foreground" label={env.VITE_APP_NAME} />
-                    </span>
-                    <span
-                        aria-hidden
-                        className={cn('truncate pr-3 pl-0.5 text-foreground max-[360px]:hidden', typeClass('body'))}
-                        style={{ fontVariationSettings: fontWeights.semibold }}
-                    >
-                        {env.VITE_APP_NAME}
-                    </span>
+                    <BrandLogo className="mx-2 h-[31px] max-[360px]:hidden" label={env.VITE_APP_NAME} />
+                    <BrandMark size={24} className="m-1 min-[360px]:hidden" label={env.VITE_APP_NAME} />
                 </Elevated>
                 <Elevated offset={2} shadowLevel={4} className="glass pointer-events-auto flex h-10 shrink-0 items-center rounded-xl p-1">
                     <Tool label="Switch theme (T)" aria-keyshortcuts="T" className="h-8 w-8 rounded-lg" onClick={toggle}>
