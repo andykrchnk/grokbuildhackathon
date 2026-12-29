@@ -42,6 +42,8 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     useEffect(() => {
 
         document.documentElement.classList.toggle('dark', dark);
+        // The bar of a phone's browser takes the color of the stage.
+        document.querySelector('meta[name="theme-color"]')?.setAttribute('content', dark ? '#0b0c0e' : '#eceef1');
 
         try {
 

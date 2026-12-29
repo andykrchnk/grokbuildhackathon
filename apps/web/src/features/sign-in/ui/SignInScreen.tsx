@@ -3,7 +3,8 @@ import { Link } from '@tanstack/react-router';
 import { KeyRound } from 'lucide-react';
 
 import { DEMO_LIMITS, type SignInProvider } from '@repo/types';
-import { BrandMark } from '@/shared/components/brand-mark';
+import symbol from '@/shared/assets/symbol.svg';
+import { BrandLogo } from '@/shared/components/brand-logo';
 import { env } from '@/shared/config/env';
 import { typeClass } from '@/shared/lib/size-context';
 import { cn } from '@/shared/lib/utils';
@@ -19,7 +20,6 @@ import { backTo, describeFailure } from '../model/callback';
 import { Award } from './Award';
 import { PasswordForm } from './PasswordForm';
 import { ServiceButton, tall } from './ServiceButton';
-import { Showcase } from './Showcase';
 
 const outcomes: Record<Deleted, string> = {
     deleted: 'Your account and everything in it was deleted.',
@@ -110,21 +110,24 @@ export function SignInScreen({ providers, passwords, ended }: SignInScreenProps)
     );
 
     return (
-        <div className="relative isolate min-h-dvh bg-(--stage) text-foreground">
-            {/* Lies over the whole stage, but only its content takes the pointer. */}
-            <div className="pointer-events-none relative z-10 mx-auto flex min-h-dvh max-w-[100rem] flex-col px-6 pb-10 *:pointer-events-auto beside:px-[max(3rem,5vw)]">
+        <div className="min-h-dvh bg-(--stage) font-brand text-foreground">
+            {/* The symbol of the logo stands still next to the words. A narrow screen has no room for it. */}
+            <div aria-hidden className="pointer-events-none fixed inset-0 mx-auto hidden max-w-[100rem] beside:block">
+                <img src={symbol} alt="" className="absolute top-[calc(50%+1.5rem)] left-[76%] h-[min(100dvh-10rem,44vw)] max-w-none -translate-1/2" />
+            </div>
+            <div className="relative mx-auto flex min-h-dvh max-w-[100rem] flex-col px-6 pb-10 beside:px-[max(3rem,5vw)]">
                 {/* From the top instead of centered, so a message or the password form does not move the title. */}
-                <main className="mx-auto flex w-full max-w-100 flex-col pt-[46svh] beside:mx-0 beside:max-w-[40rem] beside:pt-[max(clamp(4.75rem,13dvh,6rem),calc(50dvh-18.5rem))]">
-                    <BrandMark size={28} className="absolute top-6 left-6 text-foreground beside:top-9 beside:left-[max(3rem,5vw)]" label={env.VITE_APP_NAME} />
+                <main className="mx-auto flex w-full max-w-100 flex-col pt-[max(6.5rem,15svh)] beside:mx-0 beside:max-w-[40rem] pb-10 beside:pt-[max(clamp(5.5rem,16dvh,7.5rem),calc(50dvh-17rem))] beside:pb-0">
+                    <BrandLogo className="absolute top-5 left-6 h-8 beside:top-8 beside:left-[max(3rem,5vw)] beside:h-10" label={env.VITE_APP_NAME} />
                     <header className="flex flex-col gap-3 beside:gap-4">
-                        <h1 className="text-[clamp(1.75rem,min(3.7vw,6.6dvh),4rem)] leading-[1.06] tracking-[-0.03em] text-balance">
+                        <h1 className="text-[clamp(1.75rem,min(3.7vw,6.6dvh),4rem)] leading-[1.06] tracking-[-0.038em] text-balance">
                             Describe a machine. <span className="beside:block">Watch it get built.</span>
                         </h1>
-                        <p className="beside:max-w-[min(28rem,46vw)] text-pretty text-muted-foreground text-[14px] leading-5 min-[960px]:text-[16px] min-[960px]:leading-6">
+                        <p className="beside:max-w-[min(30rem,46vw)] text-pretty text-muted-foreground text-[14px] leading-5 min-[960px]:text-[16px] min-[960px]:leading-6">
                             Give your AI agents a 3D workshop with real physics. They build, test and fix your machine until it does what you asked.
                         </p>
                     </header>
-                    <div className="mt-7 flex w-full flex-col gap-4 beside:mt-9 beside:max-w-[min(28rem,46vw)]">
+                    <div className="mt-7 flex w-full flex-col gap-4 beside:mt-9 beside:max-w-[min(30rem,46vw)]">
                         <h2 className={typeClass('title')}>Sign in to {env.VITE_APP_NAME}</h2>
                         {(deleted || ended) && (
                             <Banner status={deleted === 'deleted' ? 'success' : 'info'} size="compact">
@@ -132,7 +135,7 @@ export function SignInScreen({ providers, passwords, ended }: SignInScreenProps)
                             </Banner>
                         )}
                         <div className="flex flex-col gap-3">
-                            <div key={form ? 'form' : 'ways'} className="reveal-product-subtle flex flex-col gap-2">
+                            <div key={form ? 'form' : 'ways'} className="flex flex-col gap-2">
                                 {form ? (
                                     <>
                                         <PasswordForm
@@ -196,10 +199,9 @@ export function SignInScreen({ providers, passwords, ended }: SignInScreenProps)
                         </footer>
                     </div>
                 </main>
-                <Award className="absolute top-3.5 right-6 beside:top-7 beside:right-[max(3rem,5vw)]" />
+                {/* At the end of a narrow screen, where it leaves the logo alone. */}
+                <Award className="mt-auto self-center beside:absolute beside:top-8 beside:right-[max(3rem,5vw)]" />
             </div>
-            {/* After the form, so the keyboard comes to signing in first. */}
-            <Showcase className="absolute inset-x-0 top-0 h-[46svh] beside:fixed beside:inset-0 beside:h-auto" />
         </div>
     );
 }

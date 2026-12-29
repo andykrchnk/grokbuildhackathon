@@ -155,6 +155,19 @@ describe('pages in the repository', () => {
             expect(html).not.toMatch(/\b(?:src|srcset|href|data-still|data-tall)="(?!\/|#|https:)/);
         }
     });
+
+    test('of the app name only icons and fonts that exist', async () => {
+
+        const folder = join(import.meta.dir, '../../web');
+
+        const files = await Promise.all(['src/routes/__root.tsx', 'src/shared/theme.css', 'public/site.webmanifest'].map((name) => readFile(join(folder, name), 'utf8')));
+
+        const addresses = files.flatMap((text) => [...text.matchAll(/["'](\/[^"'\s]+\.\w+)["']/g)].map((match) => match[1]!));
+
+        for (const icon of ['/favicon.ico', '/favicon.svg', '/apple-touch-icon.png', '/site.webmanifest', '/maskable-512.png']) expect(addresses).toContain(icon);
+
+        for (const address of addresses) expect([address, await Bun.file(join(folder, 'public', address)).exists()]).toEqual([address, true]);
+    });
 });
 
 describe('web files', () => {
