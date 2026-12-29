@@ -37,9 +37,9 @@ jobs:
                     - name: harness strength
                       run: cd packages/harness && node --experimental-strip-types --test $(ls src/*.test.ts | grep -E "$STRENGTH_IN_HARNESS")
                     - name: server
-                      run: pnpm --filter @repo/server test $(cd apps/server && ls ./src/*.test.ts | grep -vE "$STRENGTH_IN_SERVER")
+                      run: pnpm --filter @repo/server test $(cd apps/server && find . -name '*.test.*' -not -path '*/node_modules/*' | grep -vE "$STRENGTH_IN_SERVER")
                     - name: server strength
-                      run: pnpm --filter @repo/server test $(cd apps/server && ls ./src/*.test.ts | grep -E "$STRENGTH_IN_SERVER")
+                      run: pnpm --filter @repo/server test $(cd apps/server && find . -name '*.test.*' -not -path '*/node_modules/*' | grep -E "$STRENGTH_IN_SERVER")
                     - name: other tests
                       run: pnpm exec turbo run test --concurrency=1 --filter=!@repo/cad --filter=!@repo/harness --filter=!@repo/server
         steps:
