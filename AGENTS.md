@@ -31,7 +31,7 @@ Start with the [architecture](ARCHITECTURE.md) and [reproducible rover](docs/DEM
 
 Run `pnpm --filter @repo/web dev` with Node 24. For static hosting serve
 `apps/web/dist/client` and rewrite unmatched paths to `/index.html`.
-The included `_redirects` handles hosts supporting that format.
+The included `_redirects` handles hosts supporting that format. The [landing page](docs/engineering.md#landing-page) is plain files in `apps/web/public/welcome`.
 
 - In `apps/web/src`, import downwards through app → pages → widgets → features → entities → shared. Keep file routes thin. Compose providers in app and create Query clients per router. Keep asynchronous server data in Query and interactive state in the owning Zustand slice.
 - Use `@/` for src. Import a slice through its `index.ts`, use relative imports inside it and avoid peer slice imports. Direct shared imports such as `@/shared/ui/button` are fine. Create segments only as needed.

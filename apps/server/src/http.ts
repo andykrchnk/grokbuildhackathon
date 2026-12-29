@@ -1,5 +1,5 @@
 import { chmod, mkdir } from 'node:fs/promises';
-import { normalize, resolve, sep } from 'node:path';
+import { resolve } from 'node:path';
 
 import { $$experiment, $$harness, type DesignSandbox } from '@repo/harness';
 
@@ -12,6 +12,7 @@ import { exportResponse } from './export.ts';
 import { createApp, createContext } from './index.ts';
 import { createPasskeys, type Passkeys } from './passkeys.ts';
 import { clientAddress, createGate, isLoopbackAddress, isLoopbackRequest, readBody } from './request.ts';
+import { createWeb } from './web.ts';
 
 import type { Db } from 'mongodb';
 import type { Workspace } from './access.ts';
@@ -57,54 +58,11 @@ export function exitWith(message: string): never {
     process.exit(1);
 }
 
-async function serveWeb(request: Request, webDist: string | undefined) {
-
-    if (!webDist) return new Response('Not found', { status: 404 });
-
-    let decoded: string;
-
-    try {
-
-        decoded = decodeURIComponent(new URL(request.url).pathname);
-    } catch {
-
-        return new Response('Bad request', { status: 400 });
-    }
-
-    // The system refuses to look for a file with a name that long.
-    if (decoded.includes('\0') || decoded.length > 500) return new Response('Bad request', { status: 400 });
-
-    const path = normalize(decoded).replace(/^[/\\]+/, '');
-
-    const target = resolve(webDist, path);
-
-    const file = target.startsWith(webDist + sep) ? Bun.file(target) : undefined;
-
-    if (file && (await file.exists())) return new Response(file);
-
-    return new Response(Bun.file(resolve(webDist, 'index.html')), { headers: { 'content-type': 'text/html; charset=utf-8' } });
-}
-
-// The built page carries two small inline scripts whose text changes with every build,
-// so their hashes are read from index.html at startup instead of allowing inline scripts.
-async function inlineScriptHashes(webDist: string | undefined) {
-
-    if (!webDist) return '';
-
-    const html = await Bun.file(resolve(webDist, 'index.html'))
-        .text()
-        .catch(() => '');
-
-    return [...html.matchAll(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/g)]
-        .map((match) => `'sha256-${new Bun.CryptoHasher('sha256').update(match[1] ?? '').digest('base64')}'`)
-        .join(' ');
-}
-
-async function securityHeaders(webDist: string | undefined): Promise<Record<string, string>> {
+function securityHeaders(scriptHashes: string): Record<string, string> {
 
     const policy = [
         "default-src 'self'",
-        `script-src 'self' ${await inlineScriptHashes(webDist)}`,
+        `script-src 'self' ${scriptHashes}`,
         "style-src 'self' 'unsafe-inline'",
         "img-src 'self' data: blob:",
         "font-src 'self'",
@@ -268,7 +226,9 @@ export async function createHttpHandler({
     production,
 }: HttpOptions) {
 
-    const headers = production ? Object.entries(await securityHeaders(webDist)) : [];
+    const web = webDist ? createWeb(webDist) : undefined;
+
+    const headers = production ? Object.entries(securityHeaders((await web?.scriptHashes()) ?? '')) : [];
 
     const visitors = createGate(BODIES);
 
@@ -370,7 +330,9 @@ export async function createHttpHandler({
             return auth ? whileSignedIn(request, { auth, places, respond }) : respond(request, 'team');
         }
 
-        return serveWeb(request, webDist);
+        if (!web) return new Response('Not found', { status: 404 });
+
+        return web.serve(request, { visitor: auth !== undefined && !auth.readSession(request) });
     }
 
     return async function handle(request: Request, peer?: string, isOpen = () => false) {

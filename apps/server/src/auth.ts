@@ -9,6 +9,7 @@ import { createFlows, createOAuth, nameOf, pageAddress, readOAuthSettings, type 
 import { clientAddress, readJson } from './request.ts';
 import { createSigner, readCookie } from './signed-cookies.ts';
 import { createTally } from './tally.ts';
+import { opensLanding } from './web.ts';
 
 import type { Db } from 'mongodb';
 import type { Identity, Workspace } from './access.ts';
@@ -437,7 +438,13 @@ export function createAuth(env: Readonly<Record<string, string | undefined>>, { 
 
         const result = await oauthSession(request, flow, answer);
 
-        return 'refused' in result ? refuse(result.refused, flow.back, flows.end()) : leave(flow.account ? '/?account=delete' : flow.back, flows.end(), result.cookie);
+        if ('refused' in result) return refuse(result.refused, flow.back, flows.end());
+
+        const next = flow.account ? '/?account=delete' : flow.back;
+
+        // To the browser this way still starts at the page of the service, so it does not send the strict cookie along,
+        // and the start page would take the person for a visitor.
+        return leave(opensLanding(next) ? '/sign-in' : next, flows.end(), result.cookie);
     }
 
     async function oauthSession(request: Request, flow: Flow, answer: URLSearchParams): Promise<{ cookie: string } | { refused: SignInError }> {

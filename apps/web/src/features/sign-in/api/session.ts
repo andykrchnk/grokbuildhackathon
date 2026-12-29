@@ -261,8 +261,9 @@ function leave(client: QueryClient, deleted?: string) {
     client.setQueryData<Session>(SESSION_KEY, { state: 'leaving' });
     client.removeQueries({ predicate: (query) => query.queryKey[0] !== SESSION_KEY[0] });
     forgetPersonalSettings({ deleted });
-    // A fresh page also drops designs held in memory outside the query cache.
-    window.location.replace('/');
+    // A fresh page also drops designs held in memory outside the query cache. The start page would be the landing page,
+    // which cannot say that an account was deleted.
+    window.location.replace('/sign-in');
 }
 
 /** Gives a page that holds the work of somebody else to the person who is signed in now. */

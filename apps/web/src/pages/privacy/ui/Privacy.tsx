@@ -32,7 +32,8 @@ export function Privacy() {
             <link rel="canonical" href={canonical('/privacy')} />
             <div className="mx-auto flex max-w-prose flex-col gap-10">
                 <div className="flex flex-col items-start gap-6">
-                    <Button variant="ghost" className="-ml-3" leadingIcon={ArrowLeft} nativeButton={false} render={<Link to="/" />}>
+                    {/* Loads the page anew, because the server decides whether the start is the app or the landing page. */}
+                    <Button variant="ghost" className="-ml-3" leadingIcon={ArrowLeft} nativeButton={false} render={<Link to="/" reloadDocument />}>
                         Back to {app}
                     </Button>
                     <h1 className={typeClass('display')}>Privacy</h1>

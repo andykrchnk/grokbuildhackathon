@@ -79,7 +79,7 @@ Then open `https://<your-domain>` in a private window and sign in with each serv
 
 Read `https://<your-domain>/privacy` too. It says that the server and its database run at Railway and sends questions to the issues of this repository. If that is not true for your server, change the text in `apps/web/src/pages/privacy/ui/Privacy.tsx`.
 
-The files for search engines and AI tools in `apps/web/public` name `https://tendon.oryks.org`: `robots.txt`, `sitemap.xml`, `llms.txt` and `llms-full.txt`. Put your own address there, or delete them, and build the web app with it in `VITE_SITE_URL`. The file `google3aceae8ae9bab5c8.html` beside them only proves to Google Search Console who owns that address. Delete it, or replace it with your own.
+The files for search engines and AI tools in `apps/web/public` name `https://tendon.oryks.org`: `robots.txt`, `sitemap.xml`, `llms.txt`, `llms-full.txt` and the two pages in `welcome`. Put your own address there, or delete them, and build the web app with it in `VITE_SITE_URL`. The file `google3aceae8ae9bab5c8.html` beside them only proves to Google Search Console who owns that address. Delete it, or replace it with your own.
 
 ## When it does not work
 
@@ -105,4 +105,4 @@ This is optional. Until Google has checked the app, its page shows your domain a
 3. Open **Branding** again. Add a square logo if you want one and click **Save**.
 4. Click **Verify Branding**. When it says that it is ready, click **Publish branding** within seven days.
 
-Google wants a public home page that describes the app and is more than a sign-in form. TendonAI opens with its sign-in screen, which has one sentence about the app and a link to the privacy page. Google may ask for more than that.
+Google wants a public home page that describes the app and is more than a sign-in form. Somebody who is not signed in gets the landing page of TendonAI there, which describes the app and links to the privacy page. It describes tendon.oryks.org, so change `apps/web/public/welcome/` when you run a server of your own.
