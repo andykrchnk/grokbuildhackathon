@@ -100,7 +100,7 @@ GitHub accounts in `ADMIN_GITHUB_IDS` and usernames in `ALLOWED_USERS` share the
 
 ## Quickstart
 
-Use Node 24, pnpm 9.0.2, Bun and a running Docker engine. The [image](Dockerfile) uses Bun 1.3.14. Version 1.2.20 or newer is enough on your own computer, but a server that others can reach needs [1.3.11 or newer](docs/engineering.md#what-a-server-needs). Run from the repository root.
+Use Node 24, pnpm 9.0.2, Bun 1.2.20 or newer and a running Docker engine. The [image](Dockerfile) uses Bun 1.3.14. Version 1.2.20 or newer is enough on your own computer, but a server that others can reach needs [1.3.11 or newer](docs/engineering.md#what-a-server-needs). Run from the repository root.
 
 ```sh
 pnpm install --frozen-lockfile
