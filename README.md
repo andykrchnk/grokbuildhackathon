@@ -61,7 +61,7 @@ You need [Node 24](https://nodejs.org), [Bun](https://bun.sh) 1.2.20 or newer an
 ```sh
 git clone https://github.com/andykrchnk/grokbuildhackathon.git
 cd grokbuildhackathon
-pnpm install
+pnpm install --frozen-lockfile
 pnpm demo
 ```
 
